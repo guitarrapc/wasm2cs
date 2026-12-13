@@ -25,6 +25,9 @@ const string Usage = """
       -t, --tty               run the command on a terminal (pty) of the guest
           --put <host>:<dir>  copy a host file or directory into a guest directory first (repeatable)
           --get <path>:<host> copy a guest file or directory into a host directory afterwards (repeatable)
+      -p, --publish [<ip>:]<host port>:<guest port>
+                              carry connections to a host port (on 127.0.0.1 unless <ip> is
+                              given) to a TCP port of the guest (repeatable)
           --console           also show the guest's console (boot log) on stderr
           --timeout <sec>     stop the machine after this many seconds
     """;
@@ -36,6 +39,7 @@ string? workdir = null, user = null;
 bool showConsole = false, tty = false;
 var puts = new List<(string Host, string Guest)>();
 var gets = new List<(string Guest, string Host)>();
+var publish = new List<(System.Net.IPEndPoint Host, string Guest)>();
 double? timeout = null;
 try
 {
@@ -54,6 +58,7 @@ try
             case "-e" or "--env": env.Add(Next()); break;
             case "-w" or "--workdir": workdir = Next(); break;
             case "-u" or "--user": user = Next(); break;
+            case "-p" or "--publish": publish.Add(ParsePublish(Next())); break;
             case "--console": showConsole = true; break;
             case "-t" or "--tty": tty = true; break;
             case "--put": { var (a, b) = SplitPair(Next()); puts.Add((a, b)); break; }
@@ -89,13 +94,14 @@ if (program != null)
         Env = env, Dir = workdir, User = user,
         Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
     };
-    return await RunProgram(machine, command, puts, gets, tty, cts.Token);
+    return await RunProgram(machine, command, puts, gets, publish, tty, cts.Token);
 }
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
 try
 {
     var run = machine.RunAsync(cts.Token);
+    using var published = Publish(machine, publish);
     var input = new Thread(() =>
     {
         var stdin = Console.OpenStandardInput();
@@ -140,9 +146,11 @@ finally
 }
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
-static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets, bool tty, CancellationToken ct)
+static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets,
+    List<(System.Net.IPEndPoint Host, string Guest)> publish, bool tty, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
+    using var published = Publish(machine, publish);
     bool raw = false;
     try
     {
@@ -206,6 +214,33 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         Console.Error.WriteLine("linux-dotnet: " + e.Message);
         return 125;
     }
+}
+
+/// <summary>Starts the published ports; disposing the result stops them.</summary>
+static Published Publish(Machine machine, List<(System.Net.IPEndPoint Host, string Guest)> publish)
+{
+    var ports = new List<PublishedPort>();
+    foreach (var (host, guest) in publish)
+    {
+        var port = machine.Publish(host, guest);
+        port.Failed += e => Console.Error.Write($"\r\nlinux-dotnet: {host} -> {guest}: {e.Message}\r\n");
+        ports.Add(port);
+    }
+    return new Published(ports);
+}
+
+/// <summary>Parses <c>[ip:]hostport:guestport</c>.</summary>
+static (System.Net.IPEndPoint, string) ParsePublish(string v)
+{
+    int i = v.LastIndexOf(':');
+    if (i <= 0) throw new ArgumentException($"--publish: expected [ip:]hostport:guestport, got '{v}'");
+    string guestPort = v[(i + 1)..], rest = v[..i];
+    int j = rest.LastIndexOf(':');
+    string ip = j < 0 ? "127.0.0.1" : rest[..j].Trim('[', ']');
+    string hostPort = j < 0 ? rest : rest[(j + 1)..];
+    if (!ushort.TryParse(guestPort, out ushort gp) || gp == 0 || !ushort.TryParse(hostPort, out ushort hp))
+        throw new ArgumentException($"--publish: bad port in '{v}'");
+    return (new System.Net.IPEndPoint(System.Net.IPAddress.Parse(ip), hp), "127.0.0.1:" + gp);
 }
 
 /// <summary>Parses <c>host:guest[:ro]</c>; the host path may hold colons itself (C:\dir).</summary>
@@ -306,5 +341,13 @@ static class Terminal
         {
             return null;
         }
+    }
+}
+
+sealed class Published(List<PublishedPort> ports) : IDisposable
+{
+    public void Dispose()
+    {
+        foreach (var p in ports) p.Dispose();
     }
 }

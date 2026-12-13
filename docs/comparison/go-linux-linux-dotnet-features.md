@@ -43,8 +43,8 @@
 | 機能 | go-linux | linux-dotnet |
 | --- | --- | --- |
 | ゲストからの外向き通信 | ✅ ユーザーモードの TCP/IP、許可リストで制御 | ❌ ネットワークデバイスなし |
-| ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | ❌ |
-| ポート公開 | ✅ `vm.Publish`、CLI `-p` | ❌ |
+| ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | 🟡 `DialAsync`（TCP のみ、ネットワークなしでも可） |
+| ポート公開 | ✅ `vm.Publish`、CLI `-p` | 🟡 `Publish`、CLI `-p`（TCP のみ） |
 | 複数マシンのネットワーク | ✅ `linux.Network` | ❌ |
 | vsock | ✅ `Dial`、ホスト側の待ち受け | ✅ `DialVsockAsync`、`ListenVsock` |
 
