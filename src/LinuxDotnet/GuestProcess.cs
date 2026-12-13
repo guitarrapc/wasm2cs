@@ -16,7 +16,18 @@ public sealed class GuestCommand
     public string? Dir { get; init; }
     /// <summary>The account to run as, a name or a decimal uid; null is the guest's default user.</summary>
     public string? User { get; init; }
+    /// <summary>
+    /// Runs the program on a terminal of the guest (a pty) instead of pipes: its output and
+    /// errors come as one stream, <see cref="GuestProcess.Stdout"/>, and its input has no end.
+    /// </summary>
+    public GuestTerminal? Terminal { get; init; }
 }
+
+/// <summary>The terminal a guest program runs on.</summary>
+/// <param name="Rows">Rows of its window, in characters.</param>
+/// <param name="Cols">Columns of its window, in characters.</param>
+/// <param name="Term">The kind of terminal, the program's TERM; null for the guest's default.</param>
+public sealed record GuestTerminal(ushort Rows = 24, ushort Cols = 80, string? Term = null);
 
 /// <summary>How a guest program ended.</summary>
 /// <param name="ExitCode">The exit code, or -1 when a signal ended the program.</param>
@@ -47,7 +58,7 @@ public sealed class GuestProcess : IAsyncDisposable
     private const byte FlagCritical = 1;
     private const byte FrameOpen = 1, FrameOpened = 1, FrameData = 2, FrameResize = 3, FrameExit = 4, FrameError = 5, FrameSignal = 6, FrameEof = 7, FrameStderr = 8;
     private const ushort ProtocolVersion = 1;
-    private const byte OptionCritical = 0x80, OptionEnv = 2, OptionArg = 3, OptionCwd = 4, OptionPipes = 5, OptionUser = 7;
+    private const byte OptionCritical = 0x80, OptionTerm = 1, OptionEnv = 2, OptionArg = 3, OptionCwd = 4, OptionPipes = 5, OptionUser = 7;
     private const uint FeaturePipes = 1, FeatureUser = 4;
     private const byte ExitedBySignal = 1;
 
@@ -82,7 +93,13 @@ public sealed class GuestProcess : IAsyncDisposable
             Span<byte> u16 = stackalloc byte[2];
             BinaryPrimitives.WriteUInt16LittleEndian(u16, ProtocolVersion);
             open.AddRange(u16);
-            open.AddRange(new byte[8]);
+            var window = new byte[8];
+            if (cmd.Terminal is { } term)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(window, term.Rows);
+                BinaryPrimitives.WriteUInt16LittleEndian(window.AsSpan(2), term.Cols);
+            }
+            open.AddRange(window);
             void Option(byte tag, string value)
             {
                 var bytes = Encoding.UTF8.GetBytes(value);
@@ -92,7 +109,8 @@ public sealed class GuestProcess : IAsyncDisposable
                 open.Add((byte)(bytes.Length >> 8));
                 open.AddRange(bytes);
             }
-            Option(OptionPipes | OptionCritical, "");
+            if (cmd.Terminal is null) Option(OptionPipes | OptionCritical, "");
+            else if (!string.IsNullOrEmpty(cmd.Terminal.Term)) Option(OptionTerm, cmd.Terminal.Term);
             Option(OptionUser | OptionCritical, cmd.User ?? "");
             foreach (var kv in cmd.Env) Option(OptionEnv | OptionCritical, kv);
             foreach (var a in cmd.Args) Option(OptionArg | OptionCritical, a);
@@ -207,6 +225,16 @@ public sealed class GuestProcess : IAsyncDisposable
         {
             // A program that already exited has no input left to close; Exited reports a broken session.
         }
+    }
+
+    /// <summary>Tells the program's terminal the new size of its window; a program on pipes takes no notice.</summary>
+    public void Resize(ushort rows, ushort cols)
+    {
+        Span<byte> size = stackalloc byte[8];
+        size.Clear();
+        BinaryPrimitives.WriteUInt16LittleEndian(size, rows);
+        BinaryPrimitives.WriteUInt16LittleEndian(size[2..], cols);
+        Write(FrameResize, size);
     }
 
     /// <summary>Sends the program a signal, named without "SIG" ("TERM", "KILL").</summary>
