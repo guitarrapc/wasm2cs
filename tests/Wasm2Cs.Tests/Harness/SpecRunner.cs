@@ -44,6 +44,9 @@ public sealed class SpecRunner
         public Type? Type;
     }
 
+    /// <summary>Outlining threshold for the translation (0 turns it off; 1 outlines every block and loop).</summary>
+    public int OutlineThreshold { get; init; } = new TranslateOptions().OutlineThreshold;
+
     public SpecRunner(string jsonPath)
     {
         _dir = Path.GetDirectoryName(jsonPath)!;
@@ -100,7 +103,7 @@ public sealed class SpecRunner
             try
             {
                 var module = Parser.Parse(File.ReadAllBytes(Path.Combine(_dir, file)));
-                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = true });
+                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = true, OutlineThreshold = OutlineThreshold });
                 foreach (var (name, src) in c.Translation.Sources) sources.Add((c.ClassName + "/" + name, src));
                 sources.Add((c.ClassName + "/Adapters.cs", Adapters(c)));
             }

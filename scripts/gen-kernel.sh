@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Downloads unkernel's Linux kernel module (WebAssembly), checks its digest, and translates it
 # into C# with wasm2cs into src/LinuxDotnet.Kernel/Generated, with the initramfs and command line
-# the module carries in its custom sections.
+# the module carries in its custom sections. WASM2CS_OUTLINE=16000 outlines large blocks and loops
+# (faster under the JIT, e.g. `dotnet run`; slower in the published ReadyToRun build).
 set -euo pipefail
 
 UNKERNEL_REPO=${UNKERNEL_REPO:-pithings/unkernel}
@@ -33,6 +34,7 @@ dotnet "$root/src/Wasm2Cs.Cli/bin/Release/net11.0/Wasm2Cs.Cli.dll" \
 	-i "$wasm" -o "$out" \
 	-n LinuxDotnet.Kernel -c Kernel \
 	--no-bounds-checks --data resource \
+	--outline "${WASM2CS_OUTLINE:-0}" \
 	--custom-section unkernel.initrd="$out/initrd.cpio" \
 	--custom-section unkernel.cmdline="$out/cmdline"
 echo "$UNKERNEL_SHA256" > "$out/kernel.sha256"

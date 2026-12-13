@@ -35,6 +35,16 @@ public sealed class TranslateOptions
     /// <summary>Use names from the name section in method names.</summary>
     public bool UseNames { get; set; } = true;
 
+    /// <summary>
+    /// Functions whose body is larger than this many bytes of wasm have their large blocks and
+    /// loops moved into methods of their own, so that no generated method grows past the sizes
+    /// at which .NET's JIT stops optimizing (it compiles such methods with MinOpts). 0 turns
+    /// outlining off (the default): ahead-of-time compiled builds (ReadyToRun, NativeAOT) do not
+    /// fall back to MinOpts, and there the copy in and out of outlined regions only costs time.
+    /// 16000 is a good value for code that runs under the JIT.
+    /// </summary>
+    public int OutlineThreshold { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }
