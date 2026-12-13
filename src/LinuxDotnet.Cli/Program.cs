@@ -2,13 +2,13 @@ using System.Diagnostics;
 using LinuxDotnet;
 
 const string Usage = """
-    usage: linux-dotnet [options]
-           linux-dotnet [options] -c <command>
-           linux-dotnet [options] -- <program> [args...]
+    usage: cslinux [options]
+           cslinux [options] -c <command>
+           cslinux [options] -- <program> [args...]
 
     Boots a Linux machine inside this process. Without a command its console is connected to
     the terminal. With one, the command runs in the guest (through its session service), its
-    output and exit code become linux-dotnet's, and the machine stops.
+    output and exit code become cslinux's, and the machine stops.
 
     options:
       -m, --memory <MiB>      guest memory (default: 256)
@@ -74,7 +74,7 @@ try
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException)
 {
-    Console.Error.WriteLine("linux-dotnet: " + e.Message);
+    Console.Error.WriteLine("cslinux: " + e.Message);
     Console.Error.WriteLine(Usage);
     return 2;
 }
@@ -127,7 +127,7 @@ try
             }
             catch (GuestCommandException e)
             {
-                Console.Error.Write($"\r\nlinux-dotnet: {e.Message}\r\n");
+                Console.Error.Write($"\r\ncslinux: {e.Message}\r\n");
             }
             catch (Exception)
             {
@@ -136,7 +136,7 @@ try
     }
     var exit = await run;
     if (raw) Terminal.Restore();
-    Console.Error.WriteLine($"\n[linux-dotnet: {exit.Kind} (code {exit.Code}) after {sw.Elapsed.TotalSeconds:F1}s]");
+    Console.Error.WriteLine($"\n[cslinux: {exit.Kind} (code {exit.Code}) after {sw.Elapsed.TotalSeconds:F1}s]");
     if (exit.Kind == ExitKind.Panic) Console.Error.WriteLine(exit.Message);
     return exit.Kind == ExitKind.Halt ? 0 : 1;
 }
@@ -203,15 +203,15 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         var exit = run.IsCompletedSuccessfully ? run.Result : null;
         if (exit is { Kind: ExitKind.Panic })
         {
-            Console.Error.WriteLine("linux-dotnet: kernel panic: " + exit.Message);
+            Console.Error.WriteLine("cslinux: kernel panic: " + exit.Message);
             return 125;
         }
         if (ct.IsCancellationRequested)
         {
-            Console.Error.WriteLine("linux-dotnet: timed out");
+            Console.Error.WriteLine("cslinux: timed out");
             return 124;
         }
-        Console.Error.WriteLine("linux-dotnet: " + e.Message);
+        Console.Error.WriteLine("cslinux: " + e.Message);
         return 125;
     }
 }
@@ -223,7 +223,7 @@ static Published Publish(Machine machine, List<(System.Net.IPEndPoint Host, stri
     foreach (var (host, guest) in publish)
     {
         var port = machine.Publish(host, guest);
-        port.Failed += e => Console.Error.Write($"\r\nlinux-dotnet: {host} -> {guest}: {e.Message}\r\n");
+        port.Failed += e => Console.Error.Write($"\r\ncslinux: {host} -> {guest}: {e.Message}\r\n");
         ports.Add(port);
     }
     return new Published(ports);

@@ -11,7 +11,7 @@
 | メモリサイズの指定 | ✅ `Limits.MemoryBytes`（既定 256 MiB） | ✅ `MachineConfig.MemoryBytes`（既定 256 MiB） | |
 | カーネルコマンドライン | ✅（CLI `console -append`） | ✅ `Cmdline` / `--cmdline` | |
 | initramfs の差し替え | ― | ✅ `Initrd` / `--initrd` | |
-| 対話コンソール | ✅ `golinux console` | ✅ `linux-dotnet`（raw 端末、Ctrl-] で停止） | |
+| 対話コンソール | ✅ `golinux console` | ✅ `cslinux`（raw 端末、Ctrl-] で停止） | |
 | コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | ✅ `ExecAsync`、`StartProcessAsync`（stdin/stdout/stderr のストリーム、終了コード、`Terminal` で pty、`Resize`）。CLI は `-c`、`--`、`-t` | |
 | 実行タイムアウト・出力上限 | ✅ `Limits` | ✅ `MachineConfig.ExecTimeout`、`MaxExecOutputBytes`、`CancellationToken` | |
 | 環境変数・作業ディレクトリ・ユーザー | ✅ `Process`、コマンドごとにも指定可 | ✅ `GuestCommand` の `Env` / `Dir` / `User`、CLI `-e` / `-w` / `-u` | |

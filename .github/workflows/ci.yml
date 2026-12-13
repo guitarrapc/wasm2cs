@@ -45,4 +45,4 @@ jobs:
       - name: Publish (ReadyToRun)
         run: dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
       - name: Smoke test
-        run: scripts/smoke-test.sh out/linux-dotnet
+        run: scripts/smoke-test.sh out/cslinux

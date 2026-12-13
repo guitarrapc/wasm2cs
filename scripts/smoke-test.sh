@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Boots linux-dotnet a few times and checks commands run through the guest's session service.
-#   scripts/smoke-test.sh <path to linux-dotnet>
+# Boots linux-dotnet (the cslinux command) a few times and checks commands run through the guest's session service.
+#   scripts/smoke-test.sh <path to cslinux>
 set -euo pipefail
-bin="${1:?usage: smoke-test.sh <linux-dotnet>}"
+bin="${1:?usage: smoke-test.sh <cslinux>}"
 fail() { echo "smoke-test: $*" >&2; exit 1; }
 
 out=$("$bin" --timeout 120 -c 'uname -m')
