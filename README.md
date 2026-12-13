@@ -193,6 +193,12 @@ an outlined region copies the variables it uses in and out of a frame struct, wh
 more than it saves once the code is compiled ahead of time (the shell loop takes 3.8 s
 with ReadyToRun), so the published build does not use it.
 
+`--table-calls <f,...>` puts the named functions in table 0, just past its existing entries,
+and routes every direct call to them through those entries. A host can then replace an entry
+with a function of its own (for example a JIT's run loop for the kernel's `kw_run`) and still
+call the original through the function it replaced. This is what linuxwasm2go's `kwslots`
+does for go-linux.
+
 Times measured inside the guest:
 
 | | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
@@ -260,6 +266,11 @@ wasm2cs には大きなブロックやループを別メソッドに切り出す
 ただし切り出した領域を呼ぶたびに変数をフレーム構造体へ出し入れするため、シェルの
 ループは 3.8 s と遅くなり、ReadyToRun でも 3.8 s になります。そのため公開ビルドでは
 使いません。
+
+`--table-calls <f,...>` は指定した関数をテーブル 0 の既存エントリの直後に置き、その関数への
+直接呼び出しをすべてそのエントリ経由にします。ホストはエントリを自前の関数（たとえばカーネルの
+`kw_run` に対する JIT の実行ループ）に差し替えつつ、差し替え前の関数を呼んで元の処理を
+使えます。go-linux で linuxwasm2go の `kwslots` が行っているのと同じ処理です。
 
 ### wasm2go / go-linux との対比
 

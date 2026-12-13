@@ -2010,6 +2010,12 @@ internal sealed class FunctionEmitter
 
     private void ReturnCall(int f)
     {
+        if (_mod.TableCallSlots.TryGetValue(f, out int slot))
+        {
+            PushI32(slot);
+            ReturnCallIndirect(_m.FuncTypeIndexOf(f), 0);
+            return;
+        }
         if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
         var t = _m.FuncTypeOf(f);
         CheckTailResults(t);
@@ -2052,6 +2058,13 @@ internal sealed class FunctionEmitter
     private void Call(int f)
     {
         if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
+        if (_mod.TableCallSlots.TryGetValue(f, out int slot))
+        {
+            // Through its entry of table 0.
+            PushI32(slot);
+            CallIndirect(_m.FuncTypeIndexOf(f), 0);
+            return;
+        }
         var t = _m.FuncTypeOf(f);
         string call = _mod.FuncName(f) + "(m" + Args(t.Params.Length) + ")";
         EmitCallResult(call, t.Results);
