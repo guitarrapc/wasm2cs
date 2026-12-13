@@ -27,7 +27,7 @@
 | `wasm_switch_to` | 下の「タスク切り替え」を参照 | 下の「タスク切り替え」を参照 |
 | ブロックデバイス | 同期処理。`submit` で全部済ませ、`reap` は 0 | 同じ方式 |
 | ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | `net_init` が -1（デバイスなし） |
-| vsock（`vsock_*`） | 実装あり（virtio-vsock のパケット、クレジット制御） | 初期化だけ成功させ、送受信は捨てる |
+| vsock（`vsock_*`） | `internal/vsock`：virtio-vsock のパケット（44 バイトのヘッダ）、クレジット制御（256 KiB の窓）、shutdown/reset | `Vsock.cs`：go-linux の移植。ゲスト宛てのパケットはキューに積み IRQ 6 を上げる |
 | `snapshot_point` | 実装あり | EBUSY |
 | `kw_host_jit_*` | RegionJIT の実装 | `caps` が 0（JIT なし） |
 | その他のドライバ | ENODEV | ENODEV |
@@ -43,7 +43,7 @@
 | メモリ | `MemoryBytes` を wasm ページに丸めて予約し、そこまで grow して上限を固定する | 同じ方針（`LinearMemory` を予約サイズで作り、grow する） |
 | 境界チェック | ガードページ（フォールトを trap に変換） | `--no-bounds-checks` とガード領域（フォールトはプロセスの終了） |
 | コンソール | WASI の fd 0/1/2 | WASI の fd 0/1/2、CLI が stty で raw 端末にする |
-| コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など） | コンソールにコマンドを入力し、プロンプトを検出して `poweroff -f` を送る |
+| コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など）。拒否されたら 2 ms ごとに再接続 | 同じ（`GuestProcess.cs` が `internal/session` の移植）。pipes モードのみ |
 | ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
 | ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー | なし |
 | スナップショット | IRQ でカーネルを停止させ、空きページ表を受け取って使用中のページだけ保存する。復元は新しいインスタンスに書き戻して `kw_resume` から再開する | なし |

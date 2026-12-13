@@ -8,7 +8,7 @@ namespace LinuxDotnet;
 /// A Linux machine inside the .NET process: unkernel's Linux kernel (an arm64 Linux with an
 /// emulated CPU, built for WebAssembly), translated into C# by wasm2cs.
 /// </summary>
-public sealed unsafe class Machine : IDisposable
+public sealed unsafe partial class Machine : IDisposable
 {
     private const ulong PageSize = 65536;
     /// <summary>Pages of memory the kernel image declares.</summary>
@@ -25,6 +25,8 @@ public sealed unsafe class Machine : IDisposable
     private readonly CancellationTokenSource _done = new();
     private readonly object _inputLock = new();
     private readonly Queue<byte> _input = new();
+    private readonly VsockHost _vsock;
+    private readonly Queue<byte[]> _toGuest = new();
     private int _started;
     private int _pendingIrqs;
     private Exception? _fault;
@@ -41,6 +43,7 @@ public sealed unsafe class Machine : IDisposable
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
         // grow it further, followed by the guard region the unchecked translation relies on.
         _memory = new LinearMemory(KernelImagePages, 65536, reservePages: pages, guarded: true);
+        _vsock = new VsockHost(DeliverVsock);
         _host = new Host(this, _config);
         _tasks = new Tasks(this);
         _kernel = new KernelModule(new KernelModule.Imports
@@ -53,7 +56,11 @@ public sealed unsafe class Machine : IDisposable
             throw new OutOfMemoryException($"cannot give the guest {pages * PageSize} bytes of memory");
     }
 
+    /// <summary>Host interrupt lines: bits of the kernel's wasm_host_irqs word.</summary>
+    private const int IrqVsock = 6;
+
     internal LinearMemory Memory => _memory;
+    internal VsockHost Vsock => _vsock;
     internal Tasks Tasks => _tasks;
     internal KernelModule Kernel => _kernel;
     internal SemaphoreSlim Wake => _wake;
@@ -70,6 +77,23 @@ public sealed unsafe class Machine : IDisposable
         cancellationToken.Register(() => Exit(new MachineExit(ExitKind.Stopped)));
         _tasks.Start(_kernel._start);
         return _exit.Task;
+    }
+
+    /// <summary>Queues a packet for the guest and raises the vsock interrupt; any thread may call it.</summary>
+    private void DeliverVsock(byte[] pkt)
+    {
+        lock (_toGuest) _toGuest.Enqueue(pkt);
+        RaiseIrqs(1 << IrqVsock);
+    }
+
+    internal byte[]? PeekVsockPacket()
+    {
+        lock (_toGuest) return _toGuest.TryPeek(out var p) ? p : null;
+    }
+
+    internal byte[]? TakeVsockPacket()
+    {
+        lock (_toGuest) return _toGuest.TryDequeue(out var p) ? p : null;
     }
 
     /// <summary>Queues bytes for the guest's console input.</summary>
@@ -138,6 +162,7 @@ public sealed unsafe class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _vsock.Close();
         WakeIdle();
         _tasks.DropAll();
     }

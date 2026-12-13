@@ -12,7 +12,7 @@ boots that kernel inside a .NET process, the way
 
 ```
 $ linux-dotnet -c 'uname -a'
-Linux (none) 7.3.8+ #1 ... aarch64 GNU/Linux
+Linux unkernel 7.3.8+ #a9be400c86b1 Sun Dec  6 00:19:17 UTC 2026 aarch64 Linux
 ```
 
 日本語の説明は[下](#日本語)にあります。
@@ -95,16 +95,33 @@ out/linux-dotnet                       # interactive busybox shell; Ctrl-] stops
 | `--cmdline <text>` | kernel command line (default from the kernel bundle) |
 | `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
 | `--disk <file>` / `--disk-ro <file>` | attach a block device |
-| `-c, --command <cmd>` | run a command at the prompt, then power off |
-| `--timeout <sec>` | stop the machine after this many seconds |
+| `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become linux-dotnet's |
+| `-- <program> [args...]` | run a program in the guest the same way |
+| `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
+| `--console` | with a command, also show the guest's console (boot log) on stderr |
+| `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
 The host library `src/LinuxDotnet` (`Machine`, `MachineConfig`) can be used directly:
 
 ```csharp
-using var machine = new LinuxDotnet.Machine(new LinuxDotnet.MachineConfig { Console = Console.OpenStandardOutput() });
-machine.Input.Enqueue("uname -a\n"u8.ToArray());
-var exit = await machine.RunAsync();
+using LinuxDotnet;
+
+using var machine = new Machine(new MachineConfig());
+var run = machine.RunAsync();                       // boots; completes when the machine stops
+
+var r = await machine.ExecAsync("uname", "-a");     // ExecResult(Stdout, Stderr, ExitCode, Signal)
+Console.Write(r.Stdout);
+
+// Streaming: stdin, stdout and stderr of a running program.
+await using var p = await machine.StartProcessAsync(new GuestCommand("sh", "-c", "cat | wc -c") { Env = ["FOO=bar"], Dir = "/tmp" });
+p.WriteStdin("hello"u8);
+p.CloseStdin();
+Console.Write(await new StreamReader(p.Stdout).ReadToEndAsync());
+var status = await p.Exited;                        // GuestExitStatus(ExitCode, Signal)
 ```
+
+Commands go to the session service of the base system (kwtty, AF_VSOCK port 1022) over a
+host-side virtio-vsock implementation, as in go-linux.
 
 ### Host side
 
@@ -115,6 +132,7 @@ The host implements the kernel's imports, the same ABI that go-linux implements:
   `wasm_switch_to`.
 - An IRQ word that the host ORs bits into.
 - Block devices.
+- vsock: the host end of virtio-vsock, which carries the session protocol for commands.
 - Absent devices answer `ENODEV`.
 
 ### Performance
@@ -174,7 +192,8 @@ wasm2cs は WebAssembly モジュールを事前に C# ソースへ変換する�
 scripts/gen-kernel.sh            # カーネル wasm を取得（sha256 固定）して C# に変換
 dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
 out/linux-dotnet                 # busybox シェル。Ctrl-] で停止
-out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了
+out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了（stdout/stderr/終了コードを返す）
+echo hi | out/linux-dotnet -- wc -c
 ```
 
 性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令

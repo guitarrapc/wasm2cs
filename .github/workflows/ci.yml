@@ -44,9 +44,5 @@ jobs:
         run: scripts/gen-kernel.sh
       - name: Publish (ReadyToRun)
         run: dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
-      - name: Boot smoke test
-        run: |
-          out/linux-dotnet --timeout 120 -c 'uname -a; dd if=/dev/zero bs=1M count=8 2>/dev/null | sha256sum' 2>&1 | tee boot.log
-          grep -q 'aarch64' boot.log
-          grep -q '2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74' boot.log
-          grep -q 'Halt (code 0)' boot.log
+      - name: Smoke test
+        run: scripts/smoke-test.sh out/linux-dotnet

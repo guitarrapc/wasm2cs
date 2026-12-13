@@ -93,8 +93,14 @@ public sealed unsafe class LinearMemory : IDisposable
 
     public void Check(ulong addr, ulong length)
     {
+        if (!TryCheck(addr, length)) throw new WasmTrap(WasmTrap.MemoryOutOfBounds);
+    }
+
+    /// <summary>Whether [addr, addr+length) lies inside the memory.</summary>
+    public bool TryCheck(ulong addr, ulong length)
+    {
         ulong size = Size;
-        if (addr > size || length > size - addr) throw new WasmTrap(WasmTrap.MemoryOutOfBounds);
+        return addr <= size && length <= size - addr;
     }
 
     public void Dispose()
