@@ -20,9 +20,14 @@ public static class TypeRegistry
 /// A function reference: a pointer to a static method whose first parameter is the instance it
 /// belongs to, the instance, and the method's canonical type id.
 /// </summary>
-public sealed class FuncRef(nint fn, object instance, int typeId, string? name = null)
+/// <param name="tailFn">
+/// The method a tail call runs (see <see cref="TailCall"/>): for a function that makes tail calls
+/// itself, its body without the loop that runs them. 0 for <paramref name="fn"/>.
+/// </param>
+public sealed class FuncRef(nint fn, object instance, int typeId, string? name = null, nint tailFn = 0)
 {
     public readonly nint Fn = fn;
+    public readonly nint TailFn = tailFn != 0 ? tailFn : fn;
     public readonly object Instance = instance;
     public readonly int TypeId = typeId;
     public string? Name { get; } = name;
@@ -33,6 +38,7 @@ public sealed class FuncRef(nint fn, object instance, int typeId, string? name =
 public struct TableEntry
 {
     public nint Fn;
+    public nint TailFn;
     public object? Instance;
     public int TypeId;
 }
@@ -91,7 +97,7 @@ public sealed class Table
     {
         _refs[index] = value;
         if (value is FuncRef f)
-            _entries[index] = new TableEntry { Fn = f.Fn, Instance = f.Instance, TypeId = f.TypeId };
+            _entries[index] = new TableEntry { Fn = f.Fn, TailFn = f.TailFn, Instance = f.Instance, TypeId = f.TypeId };
         else
             _entries[index] = default;
     }

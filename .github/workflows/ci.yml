@@ -24,7 +24,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache
-          key: spectest-wg-2.0-wabt-1.0.37
+          key: spectest-wg-2.0-testsuite-cbc54d7-wabt-1.0.37
       - name: Prepare spec tests
         run: scripts/prepare-spectest.sh
       - name: Test

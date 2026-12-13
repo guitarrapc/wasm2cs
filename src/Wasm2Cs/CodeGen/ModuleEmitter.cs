@@ -66,6 +66,24 @@ public sealed class ModuleEmitter
 
     public string FuncName(int idx) => _funcNames[idx];
 
+    /// <summary>Functions that make tail calls: their body method is named with <see cref="TailBodySuffix"/>.</summary>
+    internal ConcurrentDictionary<int, bool> TailFuncs { get; } = new();
+
+    /// <summary>The thunks tail calls use, by signature.</summary>
+    private readonly ConcurrentDictionary<string, FuncType> _tailThunks = new();
+
+    internal const string TailBodySuffix = "_tc";
+
+    /// <summary>The thunk that runs the pending tail call to a function of type <paramref name="t"/>.</summary>
+    internal string TailThunk(FuncType t)
+    {
+        string sig = Signature(t);
+        _tailThunks.TryAdd(sig, t);
+        return "TT_" + sig;
+    }
+
+    private string TailEntry(int f) => FuncName(f) + (TailFuncs.ContainsKey(f) ? TailBodySuffix : "");
+
     public string GlobalRef(int idx)
     {
         string g = "m.G" + idx.ToString(CultureInfo.InvariantCulture);
@@ -191,17 +209,18 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
 
     private sealed record ImportGroup(string Module, string Interface, string Field, string Property, List<(int Func, string Method)> Funcs);
 
+    private const ulong LinearMemory64Max = 1UL << 48;
+
     private TranslationResult Run()
     {
         var m = Module;
-        if (m.TotalMemoryCount > 0 && m.MemoryOf(0).Is64) throw new NotSupportedException("memory64 is not supported yet");
 
         // Reserve member names that the class declares.
         for (int i = 0; i < m.TotalGlobalCount; i++) _memberNames.Add("G" + i);
@@ -235,6 +254,14 @@ public sealed class ModuleEmitter
             }
         });
         if (!errors.IsEmpty) throw errors.First();
+
+        // Tail calls name the callee's body method, known only now.
+        for (int i = 0; i < n; i++)
+        {
+            if (!bodies[i].Contains(FunctionEmitter.TailEntryMarker, StringComparison.Ordinal)) continue;
+            bodies[i] = System.Text.RegularExpressions.Regex.Replace(bodies[i], "\u0001TE([0-9]+)\u0001",
+                x => TailEntry(int.Parse(x.Groups[1].Value, CultureInfo.InvariantCulture)));
+        }
 
         var result = new TranslationResult();
         int file = 0;
@@ -426,9 +453,9 @@ public sealed class ModuleEmitter
             {
                 case ExternalKind.Memory:
                     sb.Append($"        Mem{idx} = imports.{prop} ?? throw new ArgumentException(\"missing memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
-                    if (!Options.BoundsChecks)
+                    if (!Options.BoundsChecks && !imp.Memory!.Is64)
                         sb.Append($"        if (!Mem{idx}.Guarded) throw new ArgumentException(\"the module was translated without bounds checks and needs a guarded LinearMemory\", nameof(imports));\n");
-                    sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? 65536}UL) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? (imp.Memory.Is64 ? LinearMemory64Max : 65536)}UL || Mem{idx}.Is64 != {imp.Memory.Is64.ToString().ToLowerInvariant()}) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     break;
                 case ExternalKind.Table:
                     sb.Append($"        Tab{idx} = imports.{prop} ?? throw new ArgumentException(\"missing table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
@@ -442,7 +469,7 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Memories.Count; i++)
         {
             var l = m.Memories[i];
-            sb.Append($"        Mem{m.ImportedMemoryCount + i} = new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()});\n");
+            sb.Append($"        Mem{m.ImportedMemoryCount + i} = new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks && !l.Is64).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
         for (int i = 0; i < m.Tables.Count; i++)
         {
@@ -486,7 +513,9 @@ public sealed class ModuleEmitter
             var d = m.Datas[i];
             string span = $"data.AsSpan({segOffsets[i]}, {d.DataLength})";
             if (d.Mode == SegmentMode.Active)
-                sb.Append($"        W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
+                sb.Append(m.MemoryOf(d.Memory).Is64
+                    ? $"        W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
+                    : $"        W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
             else
                 sb.Append($"        D{i} = {span}.ToArray();\n");
         }
@@ -529,10 +558,35 @@ public sealed class ModuleEmitter
             var t = m.FuncTypeOf(f);
             string fp = FunctionPointerType(t, C);
             string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
-            sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\");\n");
+            string tail = TailFuncs.ContainsKey(f) ? $", (nint)({fp})&{TailEntry(f)}" : "";
+            sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
         }
         sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
         sb.Append("        }\n    }\n\n");
+
+        // ---- tail call thunks ----
+        foreach (var (sig, t) in _tailThunks.OrderBy(x => x.Key, StringComparer.Ordinal))
+        {
+            string ret = ReturnType(t.Results);
+            sb.Append($"    internal static {ret} TT_{sig}()\n    {{\n");
+            var args = new StringBuilder("inst!");
+            for (int i = 0; i < t.Params.Length; i++)
+            {
+                string ix = i.ToString(CultureInfo.InvariantCulture);
+                args.Append(", ").Append(t.Params[i] switch
+                {
+                    ValType.I32 => $"(int)a[{ix}]",
+                    ValType.I64 => $"a[{ix}]",
+                    ValType.F32 => $"BitConverter.Int32BitsToSingle((int)a[{ix}])",
+                    ValType.F64 => $"BitConverter.Int64BitsToDouble(a[{ix}])",
+                    _ => $"o[{ix}]",
+                });
+            }
+            if (t.Params.Any(p => p is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64)) sb.Append("        var a = TailCall.IntArgs;\n");
+            if (t.Params.Any(p => p is not (ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64))) sb.Append("        var o = TailCall.RefArgs;\n");
+            sb.Append("        var inst = TailCall.Instance;\n        TailCall.Instance = null;\n");
+            sb.Append("        ").Append(t.Results.Length == 0 ? "" : "return ").Append($"(({FunctionPointerType(t, "object")})TailCall.Fn)({args});\n    }}\n\n");
+        }
 
         // ---- import wrappers ----
         foreach (var g in groups)

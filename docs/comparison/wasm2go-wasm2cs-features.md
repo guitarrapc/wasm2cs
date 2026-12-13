@@ -15,13 +15,13 @@
 | bulk memory（テーブル操作） | ❌ | ✅ | wasm2go は table.init/copy などをパースするが変換しない |
 | reference types | ❌ | ✅ | funcref/externref、複数テーブル、table.get/set/grow/size/fill |
 | 複数テーブル | ❌ | ✅ | wasm2go はテーブル 0 のみ |
-| multi-memory | ❌ | 🟡 | wasm2cs はメモリ index ごとにフィールドを生成するが、テストしていない |
-| memory64 | ✅ | ❌ | |
+| multi-memory | ❌ | ✅ | wasm2cs は multi-memory の spec テスト 48 本が通る（SIMD を使うモジュールを除く） |
+| memory64 | ✅ | ✅ | wasm2cs は 64-bit メモリを常に境界チェックする（ガード領域を使わない）。spec テスト 8 本が通る |
 | fixed-width SIMD (v128) | ✅ | ❌ | |
 | threads / atomics / shared memory | ✅ | ❌ | wasm2go は wasi-threads をゴルーチンで実行する |
 | 例外処理（旧 proposal: try/catch） | ✅ | ❌ | |
 | 例外処理（exnref / try_table） | ❌ | ❌ | |
-| tail calls | ❌ | ❌ | |
+| tail calls | ❌ | ✅ | wasm2cs はトランポリンで実行し、`return_call_indirect` でモジュールをまたいでもスタックが伸びない |
 | GC / function references / extended const | ❌ | ❌ | |
 
 ## 入出力と API
@@ -65,5 +65,5 @@
 
 | 項目 | wasm2go | wasm2cs |
 | --- | --- | --- |
-| 公式 spec テスト | ❌（手書きの WAT フィクスチャ約 119 本） | ✅ WebAssembly 2.0（`wg-2.0`）の 90 スクリプトがすべて通る |
+| 公式 spec テスト | ❌（手書きの WAT フィクスチャ約 119 本） | ✅ WebAssembly 2.0（`wg-2.0`）の 90 本と、proposal（multi-memory 48 本、memory64 8 本、tail-call 2 本）がすべて通る。アウトライン化した変換でも同じテストを実行する |
 | CI | Linux（amd64 v2）、arm64、カバレッジ 83% 以上 | Linux x64（spec テストと linux-dotnet の起動テスト） |

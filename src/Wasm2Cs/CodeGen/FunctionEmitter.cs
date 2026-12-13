@@ -38,6 +38,10 @@ internal sealed class FunctionEmitter
     private readonly Dictionary<string, ValType> _tempTypes = [];
     private readonly HashSet<int> _memsUsed = [];
     private bool _unreachable;
+    private bool _tailCalls;
+
+    /// <summary>Stands for the method a tail call to function N runs, known once every function is translated.</summary>
+    internal const string TailEntryMarker = "\u0001TE";
     private int _labels;
 
     // Outlining: blocks and loops (by the offset of their opcode) emitted as methods of their own.
@@ -116,6 +120,12 @@ internal sealed class FunctionEmitter
 
         var outSb = new StringBuilder(_sb.Length + 1024);
         string name = _mod.FuncName(_funcIndex);
+        if (_tailCalls)
+        {
+            _mod.TailFuncs.TryAdd(_funcIndex, true);
+            EmitTailWrapper(outSb, name);
+            name += ModuleEmitter.TailBodySuffix;
+        }
         outSb.Append("    internal static ").Append(ModuleEmitter.ReturnType(_type.Results)).Append(' ').Append(name).Append('(');
         outSb.Append(_mod.ClassName).Append(" m");
         for (int i = 0; i < _type.Params.Length; i++)
@@ -939,14 +949,16 @@ internal sealed class FunctionEmitter
             case 0x3F:
                 {
                     int mem = (int)r.ReadU32();
-                    PushEffect($"(int)m.Mem{mem}.Pages", ValType.I32);
+                    if (_m.MemoryOf(mem).Is64) PushEffect($"(long)m.Mem{mem}.Pages", ValType.I64);
+                    else PushEffect($"(int)m.Mem{mem}.Pages", ValType.I32);
                     break;
                 }
             case 0x40:
                 {
                     int mem = (int)r.ReadU32();
                     var d = Pop();
-                    PushEffect($"(int)m.Mem{mem}.Grow((uint){AsValue(d)})", ValType.I32);
+                    if (_m.MemoryOf(mem).Is64) PushEffect($"m.Mem{mem}.Grow((ulong){AsValue(d)})", ValType.I64);
+                    else PushEffect($"(int)m.Mem{mem}.Grow((uint){AsValue(d)})", ValType.I32);
                     break;
                 }
 
@@ -1109,8 +1121,8 @@ internal sealed class FunctionEmitter
             case 0xFE: throw new NotSupportedException($"function {_funcIndex}: atomic instructions are not supported yet");
             case 0x06 or 0x07 or 0x08 or 0x09 or 0x18 or 0x19 or 0x1F:
                 throw new NotSupportedException($"function {_funcIndex}: exception handling is not supported yet");
-            case 0x12 or 0x13:
-                throw new NotSupportedException($"function {_funcIndex}: tail calls are not supported yet");
+            case 0x12: ReturnCall((int)r.ReadU32()); break;
+            case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
             default:
                 throw new WasmFormatException($"function {_funcIndex}: illegal opcode 0x{op:x2}");
         }
@@ -1250,14 +1262,19 @@ internal sealed class FunctionEmitter
         if ((align & 0x40) != 0) mem = (int)r.ReadU32();
         bool is64 = _m.MemoryOf(mem).Is64;
         ulong offset = is64 ? r.ReadU64() : r.ReadU32();
-        if (is64) throw new NotSupportedException("memory64 is not supported yet");
         _memsUsed.Add(mem);
         return (mem, offset);
     }
 
+    /// <summary>The cast that turns an address operand of memory <paramref name="mem"/> into an unsigned offset.</summary>
+    private string AddrCast(int mem) => _m.MemoryOf(mem).Is64 ? "(ulong)" : "(uint)";
+
     private string Address(int mem, string addr, ulong offset, int size)
     {
         string M = mem == 0 ? "M" : "M" + mem.ToString(CultureInfo.InvariantCulture);
+        // A 64-bit memory has no guard region that a 64-bit address could not jump over.
+        if (_m.MemoryOf(mem).Is64)
+            return $"W.Ea64({M}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         if (_mod.Options.BoundsChecks)
             return $"W.Ea({M}, (uint){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         string a = $"{M} + (uint){addr}";
@@ -1282,6 +1299,108 @@ internal sealed class FunctionEmitter
         string val = AsValue(v);
         if (cast != null) val = cast + val;
         Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
+    }
+
+    // ------------------------------------------------------------------ tail calls
+
+    /// <summary>
+    /// The method callers see for a function that makes tail calls: it calls the body and then
+    /// runs the pending tail calls the body leaves behind (see <c>TailCall</c>).
+    /// </summary>
+    private void EmitTailWrapper(StringBuilder sb, string name)
+    {
+        string ret = ModuleEmitter.ReturnType(_type.Results);
+        sb.Append("    internal static ").Append(ret).Append(' ').Append(name).Append('(').Append(_mod.ClassName).Append(" m");
+        var args = new StringBuilder("m");
+        for (int i = 0; i < _type.Params.Length; i++)
+        {
+            sb.Append(", ").Append(ModuleEmitter.CsType(_type.Params[i])).Append(" l").Append(i);
+            args.Append(", l").Append(i);
+        }
+        sb.Append(")\n    {\n");
+        string call = name + ModuleEmitter.TailBodySuffix + "(" + args + ")";
+        if (_type.Results.Length == 0)
+        {
+            sb.Append("        ").Append(call).Append(";\n");
+            sb.Append("        while (TailCall.Thunk != 0) { nint t = TailCall.Thunk; TailCall.Thunk = 0; ((delegate*<void>)t)(); }\n");
+        }
+        else
+        {
+            sb.Append("        var r = ").Append(call).Append(";\n");
+            sb.Append("        while (TailCall.Thunk != 0) { nint t = TailCall.Thunk; TailCall.Thunk = 0; r = ((delegate*<").Append(ret).Append(">)t)(); }\n");
+            sb.Append("        return r;\n");
+        }
+        sb.Append("    }\n\n");
+    }
+
+    private void CheckTailResults(FuncType t)
+    {
+        if (!t.Results.AsSpan().SequenceEqual(_type.Results)) throw new WasmFormatException("type mismatch");
+    }
+
+    /// <summary>Pops the arguments of <paramref name="t"/> into <c>TailCall</c>'s argument arrays.</summary>
+    private string StoreTailArgs(FuncType t)
+    {
+        int n = t.Params.Length;
+        if (n == 0) return "";
+        var vals = new string[n];
+        for (int i = n - 1; i >= 0; i--) vals[i] = AsValue(Pop());
+        var sb = new StringBuilder();
+        bool ints = false, refs = false;
+        for (int i = 0; i < n; i++)
+        {
+            string ix = i.ToString(CultureInfo.InvariantCulture);
+            switch (t.Params[i])
+            {
+                case ValType.I32: sb.Append("ta[").Append(ix).Append("] = (long)(").Append(vals[i]).Append("); "); ints = true; break;
+                case ValType.I64: sb.Append("ta[").Append(ix).Append("] = ").Append(vals[i]).Append("; "); ints = true; break;
+                case ValType.F32: sb.Append("ta[").Append(ix).Append("] = BitConverter.SingleToInt32Bits(").Append(vals[i]).Append("); "); ints = true; break;
+                case ValType.F64: sb.Append("ta[").Append(ix).Append("] = BitConverter.DoubleToInt64Bits(").Append(vals[i]).Append("); "); ints = true; break;
+                default: sb.Append("to[").Append(ix).Append("] = ").Append(vals[i]).Append("; "); refs = true; break;
+            }
+        }
+        string nn = n.ToString(CultureInfo.InvariantCulture);
+        return (ints ? "var ta = TailCall.Ints(" + nn + "); " : "") + (refs ? "var to = TailCall.Refs(" + nn + "); " : "") + sb;
+    }
+
+    private void TailReturn()
+    {
+        foreach (var t in _type.Results) PushPure(ModuleEmitter.Zero(t), t, []);
+        _sb.Append(BranchCode(_ctrls[0]));
+        EnterUnreachable();
+    }
+
+    private void ReturnCall(int f)
+    {
+        if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
+        var t = _m.FuncTypeOf(f);
+        CheckTailResults(t);
+        if (f < _m.ImportedFuncCount)
+        {
+            // Imports run as ordinary calls.
+            Call(f);
+            _sb.Append(BranchCode(_ctrls[0]));
+            EnterUnreachable();
+            return;
+        }
+        _tailCalls = true;
+        string fp = ModuleEmitter.FunctionPointerType(t, _mod.ClassName);
+        string store = StoreTailArgs(t);
+        Line("{ " + store + "TailCall.Fn = (nint)(" + fp + ")&" + TailEntryMarker + f.ToString(CultureInfo.InvariantCulture) + "\u0001; TailCall.Instance = m; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
+        TailReturn();
+    }
+
+    private void ReturnCallIndirect(int typeIndex, int table)
+    {
+        if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
+        var t = _m.Types[typeIndex];
+        CheckTailResults(t);
+        _tailCalls = true;
+        var idx = Pop();
+        string store = StoreTailArgs(t);
+        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {_mod.TypeIdField(t)}); " + store
+            + "TailCall.Fn = ce.TailFn; TailCall.Instance = ce.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
+        TailReturn();
     }
 
     private string Args(int n)
@@ -1379,7 +1498,7 @@ internal sealed class FunctionEmitter
                     int mem = (int)r.ReadU32();
                     _memsUsed.Add(mem);
                     var n = Pop(); var s = Pop(); var d = Pop();
-                    Line($"W.Init(m.Mem{mem}, (uint){AsValue(d)}, m.D{seg}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    Line($"W.Init(m.Mem{mem}, {AddrCast(mem)}{AsValue(d)}, m.D{seg}, (uint){AsValue(s)}, (uint){AsValue(n)});");
                     break;
                 }
             case 9: { int seg = (int)r.ReadU32(); Line($"m.D{seg} = null;"); break; }
@@ -1388,14 +1507,15 @@ internal sealed class FunctionEmitter
                     int dm = (int)r.ReadU32();
                     int sm = (int)r.ReadU32();
                     var n = Pop(); var s = Pop(); var d = Pop();
-                    Line($"W.Copy(m.Mem{dm}, (uint){AsValue(d)}, m.Mem{sm}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    string len = _m.MemoryOf(dm).Is64 && _m.MemoryOf(sm).Is64 ? "(ulong)" : "(uint)";
+                    Line($"W.Copy(m.Mem{dm}, {AddrCast(dm)}{AsValue(d)}, m.Mem{sm}, {AddrCast(sm)}{AsValue(s)}, {len}{AsValue(n)});");
                     break;
                 }
             case 11:
                 {
                     int mem = (int)r.ReadU32();
                     var n = Pop(); var v = Pop(); var d = Pop();
-                    Line($"W.Fill(m.Mem{mem}, (uint){AsValue(d)}, {AsValue(v)}, (uint){AsValue(n)});");
+                    Line($"W.Fill(m.Mem{mem}, {AddrCast(mem)}{AsValue(d)}, {AsValue(v)}, {AddrCast(mem)}{AsValue(n)});");
                     break;
                 }
             case 12:
@@ -1464,7 +1584,7 @@ internal sealed class FunctionEmitter
     {
         switch (op)
         {
-            case 0x0C: case 0x0D: case 0x10: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
+            case 0x0C: case 0x0D: case 0x10: case 0x12: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
             case 0xD2: case 0x3F: case 0x40:
                 r.ReadU32(); break;
             case 0x0E:
@@ -1473,13 +1593,13 @@ internal sealed class FunctionEmitter
                     for (uint i = 0; i <= n; i++) r.ReadU32();
                     break;
                 }
-            case 0x11: r.ReadU32(); r.ReadU32(); break;
+            case 0x11: case 0x13: r.ReadU32(); r.ReadU32(); break;
             case 0x1C: { uint n = r.ReadU32(); for (uint i = 0; i < n; i++) r.ReadValType(); break; }
             case >= 0x28 and <= 0x3E:
                 {
                     uint align = r.ReadU32();
                     if ((align & 0x40) != 0) r.ReadU32();
-                    r.ReadU32();
+                    r.ReadU64(); // a memory64 offset; MemArg checked its width already
                     break;
                 }
             case 0x41: r.ReadS32(); break;

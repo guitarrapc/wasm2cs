@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Wasm2Cs.Runtime;
 
@@ -131,23 +132,35 @@ public static unsafe class W
         return mem.Base + ea;
     }
 
-    public static void Fill(LinearMemory mem, uint dst, int value, uint n)
+    /// <summary>The address of an access to a 64-bit memory, bounds checked.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte* Ea64(LinearMemory mem, ulong addr, ulong offset, ulong size)
     {
-        if ((ulong)dst + n > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
-        Unsafe.InitBlockUnaligned(mem.Base + dst, (byte)value, n);
+        ulong ea = addr + offset;
+        ulong limit = mem.Size;
+        if (ea < addr || size > limit || ea > limit - size) Trap(WasmTrap.MemoryOutOfBounds);
+        return mem.Base + ea;
     }
 
-    public static void Copy(LinearMemory dstMem, uint dst, LinearMemory srcMem, uint src, uint n)
+    private static bool InBounds(ulong addr, ulong n, ulong size) => n <= size && addr <= size - n;
+
+    public static void Fill(LinearMemory mem, ulong dst, int value, ulong n)
     {
-        if ((ulong)dst + n > dstMem.Size || (ulong)src + n > srcMem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        if (!InBounds(dst, n, mem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
+        NativeMemory.Fill(mem.Base + dst, (nuint)n, (byte)value);
+    }
+
+    public static void Copy(LinearMemory dstMem, ulong dst, LinearMemory srcMem, ulong src, ulong n)
+    {
+        if (!InBounds(dst, n, dstMem.Size) || !InBounds(src, n, srcMem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
         Buffer.MemoryCopy(srcMem.Base + src, dstMem.Base + dst, n, n);
     }
 
     /// <summary>memory.init from a data segment (<c>null</c> once dropped).</summary>
-    public static void Init(LinearMemory mem, uint dst, byte[]? data, uint src, uint n)
+    public static void Init(LinearMemory mem, ulong dst, byte[]? data, uint src, uint n)
     {
         ulong len = (ulong)(data?.Length ?? 0);
-        if ((ulong)src + n > len || (ulong)dst + n > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        if ((ulong)src + n > len || !InBounds(dst, n, mem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
         if (n == 0) return;
         fixed (byte* p = &data![src])
             Buffer.MemoryCopy(p, mem.Base + dst, n, n);
@@ -156,7 +169,7 @@ public static unsafe class W
     /// <summary>Writes an active data segment at instantiation.</summary>
     public static void InitActive(LinearMemory mem, ulong dst, ReadOnlySpan<byte> data)
     {
-        if (dst + (ulong)data.Length > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        if (!InBounds(dst, (ulong)data.Length, mem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
         data.CopyTo(new Span<byte>(mem.Base + dst, data.Length));
     }
 
