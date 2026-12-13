@@ -1,0 +1,159 @@
+using System.Runtime.InteropServices;
+
+namespace Wasm2Cs.Runtime;
+
+/// <summary>
+/// A WebAssembly linear memory. Its address never changes: the memory's largest size is reserved
+/// up front and pages are committed as the memory grows, so generated code may keep the base
+/// pointer for the life of the instance.
+/// </summary>
+/// <remarks>
+/// With <see cref="Guarded"/> the reservation is followed by 4 GiB of inaccessible address space,
+/// so that any 32-bit address plus a 32-bit offset lands inside the reservation; an access past
+/// the committed size then faults in hardware instead of needing a check per access. A fault
+/// cannot be caught by .NET and ends the process: guarded memories are for trusted modules
+/// translated without bounds checks. Bounds-checked code uses <see cref="Size"/> instead.
+/// </remarks>
+public sealed unsafe class LinearMemory : IDisposable
+{
+    public const ulong PageSize = 65536;
+    private const ulong GuardSize = 4UL << 30;
+
+    private readonly object _growLock = new();
+    private byte* _base;
+    private ulong _reserved;
+    private ulong _size;
+
+    /// <summary>The first byte of the memory.</summary>
+    public byte* Base => _base;
+
+    /// <summary>The current size in bytes.</summary>
+    public ulong Size => Volatile.Read(ref _size);
+
+    public ulong Pages => Size / PageSize;
+    public ulong MaxPages { get; }
+    public bool Shared { get; }
+    public bool Guarded { get; }
+
+    /// <param name="initialPages">Pages committed at once.</param>
+    /// <param name="maxPages">Largest size, in pages; null for 65536 (4 GiB).</param>
+    /// <param name="reservePages">
+    /// Pages of address space to reserve (no larger than <paramref name="maxPages"/>); growth past it fails.
+    /// Null reserves the whole <paramref name="maxPages"/>.
+    /// </param>
+    /// <param name="guarded">Reserve the 4 GiB guard region after the memory (see remarks).</param>
+    public LinearMemory(ulong initialPages, ulong? maxPages = null, ulong? reservePages = null, bool guarded = false, bool shared = false)
+    {
+        ulong max = Math.Min(maxPages ?? 65536, 65536);
+        if (initialPages > max) throw new ArgumentOutOfRangeException(nameof(initialPages));
+        MaxPages = max;
+        Shared = shared;
+        Guarded = guarded;
+        ulong reserve = Math.Max(Math.Min(reservePages ?? max, max), initialPages) * PageSize;
+        _reserved = reserve;
+        ulong total = reserve + (guarded ? GuardSize : 0);
+        if (total == 0) total = PageSize;
+        _base = (byte*)Native.Reserve(total);
+        if (_base == null) throw new OutOfMemoryException($"cannot reserve {total} bytes of address space for linear memory");
+        _total = total;
+        if (initialPages > 0)
+        {
+            if (!Native.Commit(_base, initialPages * PageSize))
+                throw new OutOfMemoryException("cannot commit linear memory");
+        }
+        _size = initialPages * PageSize;
+    }
+
+    private readonly ulong _total;
+
+    /// <summary>Grows the memory by <paramref name="deltaPages"/>; returns the old size in pages, or -1.</summary>
+    public long Grow(ulong deltaPages)
+    {
+        lock (_growLock)
+        {
+            ulong oldPages = _size / PageSize;
+            if (deltaPages == 0) return (long)oldPages;
+            if (deltaPages > MaxPages || oldPages + deltaPages > MaxPages) return -1;
+            ulong newSize = (oldPages + deltaPages) * PageSize;
+            if (newSize > _reserved) return -1;
+            if (!Native.Commit(_base + _size, newSize - _size)) return -1;
+            Volatile.Write(ref _size, newSize);
+            return (long)oldPages;
+        }
+    }
+
+    /// <summary>The memory as a span; valid until the memory grows.</summary>
+    public Span<byte> Span => new(_base, checked((int)Math.Min(Size, int.MaxValue)));
+
+    public Span<byte> Slice(ulong addr, int length)
+    {
+        Check(addr, (ulong)length);
+        return new Span<byte>(_base + addr, length);
+    }
+
+    public void Check(ulong addr, ulong length)
+    {
+        ulong size = Size;
+        if (addr > size || length > size - addr) throw new WasmTrap(WasmTrap.MemoryOutOfBounds);
+    }
+
+    public void Dispose()
+    {
+        if (_base != null)
+        {
+            Native.Release(_base, _total);
+            _base = null;
+            _size = 0;
+        }
+        GC.SuppressFinalize(this);
+    }
+
+    ~LinearMemory() => Dispose();
+
+    private static class Native
+    {
+        private const int PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2;
+        private const int MAP_PRIVATE = 0x02;
+        private static readonly int MAP_ANONYMOUS = OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD() ? 0x1000 : 0x20;
+        private static readonly int MAP_NORESERVE = OperatingSystem.IsLinux() ? 0x4000 : 0;
+        private const uint MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000, MEM_RELEASE = 0x8000;
+        private const uint PAGE_NOACCESS = 0x01, PAGE_READWRITE = 0x04;
+
+        public static void* Reserve(ulong size)
+        {
+            if (OperatingSystem.IsWindows())
+                return VirtualAlloc(null, (nuint)size, MEM_RESERVE, PAGE_NOACCESS);
+            void* p = mmap(null, (nuint)size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            return p == (void*)-1 ? null : p;
+        }
+
+        public static bool Commit(byte* p, ulong size)
+        {
+            if (size == 0) return true;
+            if (OperatingSystem.IsWindows())
+                return VirtualAlloc(p, (nuint)size, MEM_COMMIT, PAGE_READWRITE) != null;
+            return mprotect(p, (nuint)size, PROT_READ | PROT_WRITE) == 0;
+        }
+
+        public static void Release(byte* p, ulong size)
+        {
+            if (OperatingSystem.IsWindows()) VirtualFree(p, 0, MEM_RELEASE);
+            else munmap(p, (nuint)size);
+        }
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int mprotect(void* addr, nuint length, int prot);
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int munmap(void* addr, nuint length);
+
+        [DllImport("kernel32", SetLastError = true)]
+        private static extern void* VirtualAlloc(void* addr, nuint size, uint type, uint protect);
+
+        [DllImport("kernel32", SetLastError = true)]
+        private static extern int VirtualFree(void* addr, nuint size, uint type);
+    }
+}

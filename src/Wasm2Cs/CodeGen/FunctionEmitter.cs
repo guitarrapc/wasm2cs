@@ -1,0 +1,1179 @@
+using System.Globalization;
+using System.Text;
+using Wasm2Cs.Wasm;
+
+namespace Wasm2Cs.CodeGen;
+
+/// <summary>
+/// Translates one function body into a C# static method.
+/// </summary>
+/// <remarks>
+/// The wasm operand stack is kept at translation time as C# expressions. Expressions without side
+/// effects (constants, local reads, arithmetic that cannot trap) are folded into the expressions
+/// that consume them; anything with an effect or that can trap is assigned at once to the temp of
+/// its stack depth (<c>i3</c>, <c>j3</c>, … by depth and type). Control flow becomes labels and
+/// <c>goto</c>; at every block boundary the stack lives in its depth temps, which is where branch
+/// values are copied.
+///
+/// Invariant: an entry at depth <c>e</c> only reads temps of depth ≥ <c>e</c>. Writing the temp of
+/// depth <c>d</c> therefore can only affect entries below it, which are materialized first.
+/// </remarks>
+internal sealed class FunctionEmitter
+{
+    private const int MaxExprLength = 360;
+
+    private readonly ModuleEmitter _mod;
+    private readonly Module _m;
+    private readonly int _funcIndex;
+    private readonly FuncType _type;
+    private readonly ValType[] _localTypes;
+    private readonly byte[] _code;
+    private readonly int _end;
+    private int _pos;
+
+    private readonly StringBuilder _sb = new();
+    private readonly List<Val> _stack = [];
+    private readonly List<Ctrl> _ctrls = [];
+    private readonly SortedSet<string> _temps = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ValType> _tempTypes = [];
+    private readonly HashSet<int> _memsUsed = [];
+    private bool _unreachable;
+    private int _labels;
+
+    private readonly struct Val(string expr, ValType type, string[] refs, bool isBool = false, bool isConst = false)
+    {
+        public readonly string Expr = expr;
+        public readonly ValType Type = type;
+        public readonly string[] Refs = refs;
+        public readonly bool IsBool = isBool;
+        public readonly bool IsConst = isConst;
+    }
+
+    private enum CtrlKind { Func, Block, Loop, If }
+
+    private sealed class Ctrl
+    {
+        public CtrlKind Kind;
+        public int Height;
+        public ValType[] Params = [];
+        public ValType[] Results = [];
+        public string Label = "";
+        public string ElseLabel = "";
+        public bool Targeted;
+        public bool ElseSeen;
+        public bool Dead;
+        public string[]? SavedParams;
+        public ValType[] BranchTypes => Kind == CtrlKind.Loop ? Params : Results;
+    }
+
+    public FunctionEmitter(ModuleEmitter mod, int funcIndex)
+    {
+        _mod = mod;
+        _m = mod.Module;
+        _funcIndex = funcIndex;
+        var f = _m.Functions[funcIndex - _m.ImportedFuncCount];
+        _type = _m.Types[f.TypeIndex];
+        _localTypes = [.. _type.Params, .. f.Locals];
+        _code = _m.Bytes;
+        _pos = f.BodyStart;
+        _end = f.BodyEnd;
+    }
+
+    public string Emit()
+    {
+        _ctrls.Add(new Ctrl { Kind = CtrlKind.Func, Height = 0, Results = _type.Results });
+        var r = new WasmReader(_code.AsSpan(0, _end), _pos);
+        while (_ctrls.Count > 0)
+        {
+            if (r.AtEnd) throw new WasmFormatException($"function {_funcIndex}: unexpected end of body");
+            Instr(ref r);
+        }
+        if (r.Position != _end) throw new WasmFormatException($"function {_funcIndex}: code after the final end");
+
+        var outSb = new StringBuilder(_sb.Length + 1024);
+        string name = _mod.FuncName(_funcIndex);
+        outSb.Append("    internal static ").Append(ModuleEmitter.ReturnType(_type.Results)).Append(' ').Append(name).Append('(');
+        outSb.Append(_mod.ClassName).Append(" m");
+        for (int i = 0; i < _type.Params.Length; i++)
+            outSb.Append(", ").Append(ModuleEmitter.CsType(_type.Params[i])).Append(" l").Append(i);
+        outSb.Append(")\n    {\n        unchecked\n        {\n");
+        // Locals.
+        for (int i = _type.Params.Length; i < _localTypes.Length; i++)
+        {
+            var t = _localTypes[i];
+            outSb.Append("            ").Append(ModuleEmitter.CsType(t)).Append(" l").Append(i).Append(" = ").Append(ModuleEmitter.Zero(t)).Append(";\n");
+        }
+        foreach (var group in _temps.GroupBy(t => _tempTypes[t]))
+        {
+            outSb.Append("            ").Append(ModuleEmitter.CsType(group.Key)).Append(' ');
+            outSb.Append(string.Join(", ", group.Select(t => t + " = " + ModuleEmitter.Zero(group.Key))));
+            outSb.Append(";\n");
+        }
+        foreach (int mem in _memsUsed.Order())
+        {
+            if (_mod.Options.BoundsChecks)
+                outSb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
+            else
+                outSb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");
+        }
+        outSb.Append(_sb);
+        outSb.Append("        }\n    }\n");
+        return outSb.ToString();
+    }
+
+    // ------------------------------------------------------------------ emission helpers
+
+    private void Line(string s) => _sb.Append("            ").Append(s).Append('\n');
+
+    private string NewLabel() => "L" + (_labels++).ToString(CultureInfo.InvariantCulture);
+
+    private static string Slot(int depth, ValType t) => TempPrefix(t) + depth.ToString(CultureInfo.InvariantCulture);
+
+    private static string TempPrefix(ValType t) => t switch
+    {
+        ValType.I32 => "i",
+        ValType.I64 => "j",
+        ValType.F32 => "f",
+        ValType.F64 => "d",
+        ValType.FuncRef or ValType.ExternRef => "r",
+        _ => throw new NotSupportedException($"value type {t} is not supported"),
+    };
+
+    private string UseTemp(int depth, ValType t)
+    {
+        string s = Slot(depth, t);
+        if (_temps.Add(s)) _tempTypes[s] = t;
+        return s;
+    }
+
+    private static string AsValue(in Val v) => v.IsBool ? "(" + v.Expr + " ? 1 : 0)" : v.Expr;
+
+    private static string AsCond(in Val v) => v.IsBool ? v.Expr : "(" + v.Expr + " != 0)";
+
+    private Val Pop()
+    {
+        if (_stack.Count <= _ctrls[^1].Height) throw new WasmFormatException($"function {_funcIndex}: type mismatch (stack underflow)");
+        var v = _stack[^1];
+        _stack.RemoveAt(_stack.Count - 1);
+        return v;
+    }
+
+    private Val Peek() => _stack[^1];
+
+    private static string[] Union(string[] a, string[] b)
+    {
+        if (a.Length == 0) return b;
+        if (b.Length == 0) return a;
+        if (a.Length == 1 && b.Length == 1) return a[0] == b[0] ? a : [a[0], b[0]];
+        var set = new List<string>(a);
+        foreach (var x in b) if (!set.Contains(x)) set.Add(x);
+        return [.. set];
+    }
+
+    private static string[] Union(string[] a, string[] b, string[] c) => Union(Union(a, b), c);
+
+    /// <summary>Pushes a pure expression.</summary>
+    private void PushPure(string expr, ValType type, string[] refs, bool isBool = false, bool isConst = false)
+    {
+        _stack.Add(new Val(expr, type, refs, isBool, isConst));
+        if (expr.Length > MaxExprLength) Materialize(_stack.Count - 1);
+    }
+
+    /// <summary>Evaluates an expression with an effect now, into the temp of the next depth.</summary>
+    private void PushEffect(string expr, ValType type)
+    {
+        int depth = _stack.Count;
+        string slot = UseTemp(depth, type);
+        BeforeWrite(slot, depth);
+        Line(slot + " = " + expr + ";");
+        _stack.Add(new Val(slot, type, [slot]));
+    }
+
+    /// <summary>Materializes every entry below <paramref name="limit"/> that reads <paramref name="var"/>.</summary>
+    private void BeforeWrite(string var, int limit)
+    {
+        for (int j = Math.Min(limit, _stack.Count) - 1; j >= 0; j--)
+        {
+            var e = _stack[j];
+            if (Array.IndexOf(e.Refs, var) >= 0 && !(e.Expr == Slot(j, e.Type) && !e.IsBool))
+                Materialize(j);
+        }
+    }
+
+    /// <summary>Puts the entry at depth <paramref name="k"/> into its own temp.</summary>
+    private void Materialize(int k)
+    {
+        var v = _stack[k];
+        string slot = UseTemp(k, v.Type);
+        if (!v.IsBool && v.Expr == slot) return;
+        BeforeWrite(slot, k);
+        Line(slot + " = " + AsValue(v) + ";");
+        _stack[k] = new Val(slot, v.Type, [slot]);
+    }
+
+    private void MaterializeAll()
+    {
+        for (int i = 0; i < _stack.Count; i++) Materialize(i);
+    }
+
+    private void WriteLocal(int x, string expr)
+    {
+        string name = "l" + x.ToString(CultureInfo.InvariantCulture);
+        BeforeWrite(name, _stack.Count);
+        Line(name + " = " + expr + ";");
+    }
+
+    // ------------------------------------------------------------------ control flow
+
+    private (ValType[] Params, ValType[] Results) ReadBlockType(ref WasmReader r)
+    {
+        byte b = r.PeekByte();
+        if (b == 0x40) { r.ReadByte(); return ([], []); }
+        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F) { r.ReadByte(); return ([], [(ValType)b]); }
+        long idx = r.ReadS33();
+        if (idx < 0 || idx >= _m.Types.Count) throw new WasmFormatException("unknown type");
+        var t = _m.Types[(int)idx];
+        return (t.Params, t.Results);
+    }
+
+    private void EnterUnreachable()
+    {
+        _unreachable = true;
+        var c = _ctrls[^1];
+        if (_stack.Count > c.Height) _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+    }
+
+    /// <summary>Assigns the branch values on top of the stack to the target's slots (and emits nothing else).</summary>
+    private void CopyBranchValues(Ctrl target)
+    {
+        var types = target.BranchTypes;
+        int n = types.Length;
+        int top = _stack.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var v = _stack[top - n + i];
+            string slot = UseTemp(target.Height + i, types[i]);
+            if (!v.IsBool && v.Expr == slot) continue;
+            Line(slot + " = " + AsValue(v) + ";");
+        }
+    }
+
+    private string ReturnStatement()
+    {
+        int n = _type.Results.Length;
+        int top = _stack.Count;
+        if (n == 0) return "return;";
+        if (n == 1) return "return " + AsValue(_stack[top - 1]) + ";";
+        var parts = new string[n];
+        for (int i = 0; i < n; i++) parts[i] = AsValue(_stack[top - n + i]);
+        return "return (" + string.Join(", ", parts) + ");";
+    }
+
+    private string BranchCode(Ctrl target)
+    {
+        // Emits copies into a buffer so br_if can wrap them.
+        var saved = _sb.Length;
+        if (target.Kind == CtrlKind.Func)
+        {
+            Line(ReturnStatement());
+        }
+        else
+        {
+            CopyBranchValues(target);
+            Line("goto " + target.Label + ";");
+            target.Targeted = true;
+        }
+        string code = _sb.ToString(saved, _sb.Length - saved);
+        _sb.Length = saved;
+        return code;
+    }
+
+    private Ctrl Target(uint depth)
+    {
+        if (depth >= _ctrls.Count) throw new WasmFormatException("unknown label");
+        return _ctrls[_ctrls.Count - 1 - (int)depth];
+    }
+
+    private void Branch(uint depth)
+    {
+        var t = Target(depth);
+        _sb.Append(BranchCode(t));
+        EnterUnreachable();
+    }
+
+    private void BranchIf(uint depth)
+    {
+        var cond = Pop();
+        var t = Target(depth);
+        string code = BranchCode(t);
+        string c = AsCond(cond);
+        int lines = 0;
+        foreach (char ch in code) if (ch == '\n') lines++;
+        if (lines == 1)
+            Line("if " + Paren(c) + " " + code.TrimStart().TrimEnd('\n'));
+        else
+        {
+            Line("if " + Paren(c));
+            Line("{");
+            foreach (var l in code.Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+            Line("}");
+        }
+    }
+
+    private static string Paren(string c) => c.StartsWith('(') && Balanced(c) ? c : "(" + c + ")";
+
+    /// <summary>Whether the first '(' of <paramref name="s"/> closes at its last character.</summary>
+    private static bool Balanced(string s)
+    {
+        int depth = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '(') depth++;
+            else if (s[i] == ')')
+            {
+                depth--;
+                if (depth == 0 && i != s.Length - 1) return false;
+            }
+        }
+        return depth == 0;
+    }
+
+    private void BranchTable(ref WasmReader r)
+    {
+        uint n = r.ReadU32();
+        var depths = new uint[n];
+        for (int i = 0; i < n; i++) depths[i] = r.ReadU32();
+        uint def = r.ReadU32();
+        var index = Pop();
+        var defTarget = Target(def);
+        int arity = defTarget.BranchTypes.Length;
+        if (arity > 0)
+        {
+            // Put the values in their temps once rather than repeating their expressions per case.
+            for (int i = _stack.Count - arity; i < _stack.Count; i++) Materialize(i);
+        }
+        // Group the cases by target.
+        var groups = new Dictionary<uint, List<int>>();
+        var order = new List<uint>();
+        for (int i = 0; i < n; i++)
+        {
+            if (depths[i] == def) continue;
+            if (!groups.TryGetValue(depths[i], out var list))
+            {
+                groups[depths[i]] = list = [];
+                order.Add(depths[i]);
+            }
+            list.Add(i);
+        }
+        if (order.Count == 0)
+        {
+            // Every case is the default.
+            _sb.Append(BranchCode(defTarget));
+            EnterUnreachable();
+            return;
+        }
+        Line("switch (" + AsValue(index) + ")");
+        Line("{");
+        foreach (var d in order)
+        {
+            var sbCase = new StringBuilder();
+            foreach (int i in groups[d]) sbCase.Append("case ").Append(i.ToString(CultureInfo.InvariantCulture)).Append(": ");
+            Line(sbCase.ToString().TrimEnd());
+            Line("{");
+            foreach (var l in BranchCode(Target(d)).Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+            Line("}");
+        }
+        Line("default:");
+        Line("{");
+        foreach (var l in BranchCode(defTarget).Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+        Line("}");
+        Line("}");
+        EnterUnreachable();
+    }
+
+    private void BeginBlock(CtrlKind kind, ValType[] ps, ValType[] rs, ref WasmReader r)
+    {
+        if (_unreachable)
+        {
+            _ctrls.Add(new Ctrl { Kind = kind, Dead = true, Height = _stack.Count, Params = ps, Results = rs });
+            return;
+        }
+        Val cond = default;
+        if (kind == CtrlKind.If) cond = Pop();
+        MaterializeAll();
+        var c = new Ctrl { Kind = kind, Height = _stack.Count - ps.Length, Params = ps, Results = rs, Label = NewLabel() };
+        if (c.Height < _ctrls[^1].Height) throw new WasmFormatException("type mismatch");
+        if (kind == CtrlKind.Loop)
+        {
+            Line(c.Label + ":;");
+        }
+        else if (kind == CtrlKind.If)
+        {
+            c.ElseLabel = NewLabel();
+            // The else branch starts from the parameters as they were: the then branch may
+            // overwrite their temps, so they are saved first (the condition reads no temp below it).
+            if (ps.Length > 0)
+            {
+                c.SavedParams = new string[ps.Length];
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    string p = "p" + c.Label + "_" + i.ToString(CultureInfo.InvariantCulture);
+                    _temps.Add(p);
+                    _tempTypes[p] = ps[i];
+                    c.SavedParams[i] = p;
+                    Line(p + " = " + _stack[c.Height + i].Expr + ";");
+                }
+            }
+            Line("if (!" + Paren(AsCond(cond)) + ") goto " + c.ElseLabel + ";");
+        }
+        _ctrls.Add(c);
+    }
+
+    private void Else()
+    {
+        var c = _ctrls[^1];
+        if (c.Kind != CtrlKind.If || c.ElseSeen) throw new WasmFormatException("else without if");
+        c.ElseSeen = true;
+        if (c.Dead) return;
+        if (!_unreachable)
+        {
+            for (int i = c.Height; i < _stack.Count; i++) Materialize(i);
+            CheckHeight(c, c.Results.Length);
+            Line("goto " + c.Label + ";");
+            c.Targeted = true;
+        }
+        Line(c.ElseLabel + ":;");
+        _unreachable = false;
+        _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+        for (int i = 0; i < c.Params.Length; i++)
+        {
+            string slot = UseTemp(c.Height + i, c.Params[i]);
+            Line(slot + " = " + c.SavedParams![i] + ";");
+            _stack.Add(new Val(slot, c.Params[i], [slot]));
+        }
+    }
+
+    private void CheckHeight(Ctrl c, int n)
+    {
+        if (_stack.Count != c.Height + n)
+            throw new WasmFormatException($"function {_funcIndex}: type mismatch at end of block ({_stack.Count} values, expected {c.Height + n})");
+    }
+
+    private void End()
+    {
+        var c = _ctrls[^1];
+        _ctrls.RemoveAt(_ctrls.Count - 1);
+        if (c.Dead)
+        {
+            // Unreachable before the block started; stays so.
+            return;
+        }
+        if (c.Kind == CtrlKind.Func)
+        {
+            if (!_unreachable)
+            {
+                CheckHeight(c, c.Results.Length);
+                Line(ReturnStatement());
+            }
+            else
+            {
+                Line("throw W.Unreachable();");
+            }
+            return;
+        }
+        bool fallthrough = !_unreachable;
+        if (fallthrough)
+        {
+            for (int i = c.Height; i < _stack.Count; i++) Materialize(i);
+            CheckHeight(c, c.Results.Length);
+        }
+        bool reachable = fallthrough;
+        if (c.Kind == CtrlKind.If && !c.ElseSeen)
+        {
+            Line(c.ElseLabel + ":;");
+            reachable = true;
+        }
+        if (c.Kind != CtrlKind.Loop && c.Targeted)
+        {
+            Line(c.Label + ":;");
+            reachable = true;
+        }
+        _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+        if (reachable)
+        {
+            _unreachable = false;
+            for (int i = 0; i < c.Results.Length; i++)
+            {
+                string slot = UseTemp(c.Height + i, c.Results[i]);
+                _stack.Add(new Val(slot, c.Results[i], [slot]));
+            }
+        }
+        else
+        {
+            _unreachable = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ instructions
+
+    private void Instr(ref WasmReader r)
+    {
+        byte op = r.ReadByte();
+        if (_unreachable)
+        {
+            SkipUnreachable(op, ref r);
+            return;
+        }
+        switch (op)
+        {
+            case 0x00: Line("throw W.Unreachable();"); EnterUnreachable(); break;
+            case 0x01: break;
+            case 0x02: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Block, ps, rs, ref r); break; }
+            case 0x03: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Loop, ps, rs, ref r); break; }
+            case 0x04: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.If, ps, rs, ref r); break; }
+            case 0x05: Else(); break;
+            case 0x0B: End(); break;
+            case 0x0C: Branch(r.ReadU32()); break;
+            case 0x0D: BranchIf(r.ReadU32()); break;
+            case 0x0E: BranchTable(ref r); break;
+            case 0x0F: Line(ReturnStatement()); EnterUnreachable(); break;
+            case 0x10: Call((int)r.ReadU32()); break;
+            case 0x11: CallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
+            case 0x1A: Pop(); break;
+            case 0x1B: Select(); break;
+            case 0x1C:
+                {
+                    uint n = r.ReadU32();
+                    for (uint i = 0; i < n; i++) r.ReadValType();
+                    Select();
+                    break;
+                }
+            case 0x20:
+                {
+                    int x = (int)r.ReadU32();
+                    var t = LocalType(x);
+                    string name = "l" + x.ToString(CultureInfo.InvariantCulture);
+                    PushPure(name, t, [name]);
+                    break;
+                }
+            case 0x21: { int x = (int)r.ReadU32(); LocalType(x); var v = Pop(); WriteLocal(x, AsValue(v)); break; }
+            case 0x22:
+                {
+                    int x = (int)r.ReadU32();
+                    var t = LocalType(x);
+                    var v = Pop();
+                    WriteLocal(x, AsValue(v));
+                    string name = "l" + x.ToString(CultureInfo.InvariantCulture);
+                    PushPure(name, t, [name]);
+                    break;
+                }
+            case 0x23:
+                {
+                    int x = (int)r.ReadU32();
+                    var gt = _m.GlobalTypeOf(x);
+                    PushEffect(_mod.GlobalRef(x), gt.Type);
+                    break;
+                }
+            case 0x24:
+                {
+                    int x = (int)r.ReadU32();
+                    var v = Pop();
+                    Line(_mod.GlobalRef(x) + " = " + AsValue(v) + ";");
+                    break;
+                }
+            case 0x25: { int t = (int)r.ReadU32(); var i = Pop(); PushEffect($"m.Tab{t}.Get((uint){AsValue(i)})", _m.TableTypeOf(t).ElemType); break; }
+            case 0x26: { int t = (int)r.ReadU32(); var v = Pop(); var i = Pop(); Line($"m.Tab{t}.Set((uint){AsValue(i)}, {AsValue(v)});"); break; }
+
+            // Loads.
+            case 0x28: Load(ref r, ValType.I32, "int", 4, null); break;
+            case 0x29: Load(ref r, ValType.I64, "long", 8, null); break;
+            case 0x2A: Load(ref r, ValType.F32, "float", 4, null); break;
+            case 0x2B: Load(ref r, ValType.F64, "double", 8, null); break;
+            case 0x2C: Load(ref r, ValType.I32, "sbyte", 1, "(int)"); break;
+            case 0x2D: Load(ref r, ValType.I32, "byte", 1, "(int)"); break;
+            case 0x2E: Load(ref r, ValType.I32, "short", 2, "(int)"); break;
+            case 0x2F: Load(ref r, ValType.I32, "ushort", 2, "(int)"); break;
+            case 0x30: Load(ref r, ValType.I64, "sbyte", 1, "(long)"); break;
+            case 0x31: Load(ref r, ValType.I64, "byte", 1, "(long)"); break;
+            case 0x32: Load(ref r, ValType.I64, "short", 2, "(long)"); break;
+            case 0x33: Load(ref r, ValType.I64, "ushort", 2, "(long)"); break;
+            case 0x34: Load(ref r, ValType.I64, "int", 4, "(long)"); break;
+            case 0x35: Load(ref r, ValType.I64, "uint", 4, "(long)"); break;
+
+            // Stores.
+            case 0x36: Store(ref r, "int", 4, null); break;
+            case 0x37: Store(ref r, "long", 8, null); break;
+            case 0x38: Store(ref r, "float", 4, null); break;
+            case 0x39: Store(ref r, "double", 8, null); break;
+            case 0x3A: Store(ref r, "byte", 1, "(byte)"); break;
+            case 0x3B: Store(ref r, "short", 2, "(short)"); break;
+            case 0x3C: Store(ref r, "byte", 1, "(byte)"); break;
+            case 0x3D: Store(ref r, "short", 2, "(short)"); break;
+            case 0x3E: Store(ref r, "int", 4, "(int)"); break;
+
+            case 0x3F:
+                {
+                    int mem = (int)r.ReadU32();
+                    PushEffect($"(int)m.Mem{mem}.Pages", ValType.I32);
+                    break;
+                }
+            case 0x40:
+                {
+                    int mem = (int)r.ReadU32();
+                    var d = Pop();
+                    PushEffect($"(int)m.Mem{mem}.Grow((uint){AsValue(d)})", ValType.I32);
+                    break;
+                }
+
+            case 0x41: PushI32(r.ReadS32()); break;
+            case 0x42: PushI64(r.ReadS64()); break;
+            case 0x43: PushEffect(F32Literal(r.ReadFixedU32()), ValType.F32); break;
+            case 0x44: PushEffect(F64Literal(r.ReadFixedU64()), ValType.F64); break;
+
+            // i32 comparisons.
+            case 0x45: { var a = Pop(); PushPure(a.IsBool ? "!" + Paren(a.Expr) : "(" + a.Expr + " == 0)", ValType.I32, a.Refs, isBool: true); break; }
+            case 0x46: Cmp("==", null); break;
+            case 0x47: Cmp("!=", null); break;
+            case 0x48: Cmp("<", null); break;
+            case 0x49: Cmp("<", "(uint)"); break;
+            case 0x4A: Cmp(">", null); break;
+            case 0x4B: Cmp(">", "(uint)"); break;
+            case 0x4C: Cmp("<=", null); break;
+            case 0x4D: Cmp("<=", "(uint)"); break;
+            case 0x4E: Cmp(">=", null); break;
+            case 0x4F: Cmp(">=", "(uint)"); break;
+            // i64 comparisons.
+            case 0x50: { var a = Pop(); PushPure("(" + a.Expr + " == 0L)", ValType.I32, a.Refs, isBool: true); break; }
+            case 0x51: Cmp("==", null); break;
+            case 0x52: Cmp("!=", null); break;
+            case 0x53: Cmp("<", null); break;
+            case 0x54: Cmp("<", "(ulong)"); break;
+            case 0x55: Cmp(">", null); break;
+            case 0x56: Cmp(">", "(ulong)"); break;
+            case 0x57: Cmp("<=", null); break;
+            case 0x58: Cmp("<=", "(ulong)"); break;
+            case 0x59: Cmp(">=", null); break;
+            case 0x5A: Cmp(">=", "(ulong)"); break;
+            // f32/f64 comparisons.
+            case 0x5B: case 0x61: Cmp("==", null); break;
+            case 0x5C: case 0x62: Cmp("!=", null); break;
+            case 0x5D: case 0x63: Cmp("<", null); break;
+            case 0x5E: case 0x64: Cmp(">", null); break;
+            case 0x5F: case 0x65: Cmp("<=", null); break;
+            case 0x60: case 0x66: Cmp(">=", null); break;
+
+            // i32 arithmetic.
+            case 0x67: Unary(ValType.I32, a => $"BitOperations.LeadingZeroCount((uint){a})"); break;
+            case 0x68: Unary(ValType.I32, a => $"BitOperations.TrailingZeroCount({a})"); break;
+            case 0x69: Unary(ValType.I32, a => $"BitOperations.PopCount((uint){a})"); break;
+            case 0x6A: Bin(ValType.I32, "+"); break;
+            case 0x6B: Bin(ValType.I32, "-"); break;
+            case 0x6C: Bin(ValType.I32, "*"); break;
+            case 0x6D: DivRem(ValType.I32, signed: true, rem: false); break;
+            case 0x6E: DivRem(ValType.I32, signed: false, rem: false); break;
+            case 0x6F: DivRem(ValType.I32, signed: true, rem: true); break;
+            case 0x70: DivRem(ValType.I32, signed: false, rem: true); break;
+            case 0x71: Bin(ValType.I32, "&"); break;
+            case 0x72: Bin(ValType.I32, "|"); break;
+            case 0x73: Bin(ValType.I32, "^"); break;
+            case 0x74: Bin(ValType.I32, "<<"); break;
+            case 0x75: Bin(ValType.I32, ">>"); break;
+            case 0x76: Bin(ValType.I32, ">>>"); break;
+            case 0x77: BinFn(ValType.I32, (a, b) => $"(int)BitOperations.RotateLeft((uint){a}, {b})"); break;
+            case 0x78: BinFn(ValType.I32, (a, b) => $"(int)BitOperations.RotateRight((uint){a}, {b})"); break;
+
+            // i64 arithmetic.
+            case 0x79: Unary(ValType.I64, a => $"(long)BitOperations.LeadingZeroCount((ulong){a})"); break;
+            case 0x7A: Unary(ValType.I64, a => $"(long)BitOperations.TrailingZeroCount({a})"); break;
+            case 0x7B: Unary(ValType.I64, a => $"(long)BitOperations.PopCount((ulong){a})"); break;
+            case 0x7C: Bin(ValType.I64, "+"); break;
+            case 0x7D: Bin(ValType.I64, "-"); break;
+            case 0x7E: Bin(ValType.I64, "*"); break;
+            case 0x7F: DivRem(ValType.I64, signed: true, rem: false); break;
+            case 0x80: DivRem(ValType.I64, signed: false, rem: false); break;
+            case 0x81: DivRem(ValType.I64, signed: true, rem: true); break;
+            case 0x82: DivRem(ValType.I64, signed: false, rem: true); break;
+            case 0x83: Bin(ValType.I64, "&"); break;
+            case 0x84: Bin(ValType.I64, "|"); break;
+            case 0x85: Bin(ValType.I64, "^"); break;
+            case 0x86: BinFn(ValType.I64, (a, b) => $"({a} << (int){b})"); break;
+            case 0x87: BinFn(ValType.I64, (a, b) => $"({a} >> (int){b})"); break;
+            case 0x88: BinFn(ValType.I64, (a, b) => $"({a} >>> (int){b})"); break;
+            case 0x89: BinFn(ValType.I64, (a, b) => $"(long)BitOperations.RotateLeft((ulong){a}, (int){b})"); break;
+            case 0x8A: BinFn(ValType.I64, (a, b) => $"(long)BitOperations.RotateRight((ulong){a}, (int){b})"); break;
+
+            // f32 arithmetic.
+            case 0x8B: Unary(ValType.F32, a => $"Math.Abs({a})"); break;
+            case 0x8C: Unary(ValType.F32, a => $"(-{a})"); break;
+            case 0x8D: Unary(ValType.F32, a => $"MathF.Ceiling({a})"); break;
+            case 0x8E: Unary(ValType.F32, a => $"MathF.Floor({a})"); break;
+            case 0x8F: Unary(ValType.F32, a => $"MathF.Truncate({a})"); break;
+            case 0x90: Unary(ValType.F32, a => $"W.Nearest({a})"); break;
+            case 0x91: Unary(ValType.F32, a => $"MathF.Sqrt({a})"); break;
+            case 0x92: Bin(ValType.F32, "+"); break;
+            case 0x93: Bin(ValType.F32, "-"); break;
+            case 0x94: Bin(ValType.F32, "*"); break;
+            case 0x95: Bin(ValType.F32, "/"); break;
+            case 0x96: BinFn(ValType.F32, (a, b) => $"W.Min({a}, {b})"); break;
+            case 0x97: BinFn(ValType.F32, (a, b) => $"W.Max({a}, {b})"); break;
+            case 0x98: BinFn(ValType.F32, (a, b) => $"MathF.CopySign({a}, {b})"); break;
+
+            // f64 arithmetic.
+            case 0x99: Unary(ValType.F64, a => $"Math.Abs({a})"); break;
+            case 0x9A: Unary(ValType.F64, a => $"(-{a})"); break;
+            case 0x9B: Unary(ValType.F64, a => $"Math.Ceiling({a})"); break;
+            case 0x9C: Unary(ValType.F64, a => $"Math.Floor({a})"); break;
+            case 0x9D: Unary(ValType.F64, a => $"Math.Truncate({a})"); break;
+            case 0x9E: Unary(ValType.F64, a => $"W.Nearest({a})"); break;
+            case 0x9F: Unary(ValType.F64, a => $"Math.Sqrt({a})"); break;
+            case 0xA0: Bin(ValType.F64, "+"); break;
+            case 0xA1: Bin(ValType.F64, "-"); break;
+            case 0xA2: Bin(ValType.F64, "*"); break;
+            case 0xA3: Bin(ValType.F64, "/"); break;
+            case 0xA4: BinFn(ValType.F64, (a, b) => $"W.Min({a}, {b})"); break;
+            case 0xA5: BinFn(ValType.F64, (a, b) => $"W.Max({a}, {b})"); break;
+            case 0xA6: BinFn(ValType.F64, (a, b) => $"Math.CopySign({a}, {b})"); break;
+
+            // Conversions.
+            case 0xA7: Unary(ValType.I32, a => $"(int){a}"); break;
+            case 0xA8: Trunc("I32TruncS", ValType.I32); break;
+            case 0xA9: Trunc("I32TruncU", ValType.I32); break;
+            case 0xAA: Trunc("I32TruncS", ValType.I32); break;
+            case 0xAB: Trunc("I32TruncU", ValType.I32); break;
+            case 0xAC: Unary(ValType.I64, a => $"(long){a}"); break;
+            case 0xAD: Unary(ValType.I64, a => $"(long)(uint){a}"); break;
+            case 0xAE: Trunc("I64TruncS", ValType.I64); break;
+            case 0xAF: Trunc("I64TruncU", ValType.I64); break;
+            case 0xB0: Trunc("I64TruncS", ValType.I64); break;
+            case 0xB1: Trunc("I64TruncU", ValType.I64); break;
+            case 0xB2: Unary(ValType.F32, a => $"(float){a}"); break;
+            case 0xB3: Unary(ValType.F32, a => $"(float)(uint){a}"); break;
+            case 0xB4: Unary(ValType.F32, a => $"(float){a}"); break;
+            case 0xB5: Unary(ValType.F32, a => $"(float)(ulong){a}"); break;
+            case 0xB6: Unary(ValType.F32, a => $"W.Demote({a})"); break;
+            case 0xB7: Unary(ValType.F64, a => $"(double){a}"); break;
+            case 0xB8: Unary(ValType.F64, a => $"(double)(uint){a}"); break;
+            case 0xB9: Unary(ValType.F64, a => $"(double){a}"); break;
+            case 0xBA: Unary(ValType.F64, a => $"(double)(ulong){a}"); break;
+            case 0xBB: Unary(ValType.F64, a => $"W.Promote({a})"); break;
+            case 0xBC: Unary(ValType.I32, a => $"BitConverter.SingleToInt32Bits({a})"); break;
+            case 0xBD: Unary(ValType.I64, a => $"BitConverter.DoubleToInt64Bits({a})"); break;
+            case 0xBE: Unary(ValType.F32, a => $"BitConverter.Int32BitsToSingle({a})"); break;
+            case 0xBF: Unary(ValType.F64, a => $"BitConverter.Int64BitsToDouble({a})"); break;
+
+            // Sign extension.
+            case 0xC0: Unary(ValType.I32, a => $"(int)(sbyte){a}"); break;
+            case 0xC1: Unary(ValType.I32, a => $"(int)(short){a}"); break;
+            case 0xC2: Unary(ValType.I64, a => $"(long)(sbyte){a}"); break;
+            case 0xC3: Unary(ValType.I64, a => $"(long)(short){a}"); break;
+            case 0xC4: Unary(ValType.I64, a => $"(long)(int){a}"); break;
+
+            // Reference types.
+            case 0xD0: { var t = r.ReadValType(); PushPure("null", t, [], isConst: true); break; }
+            case 0xD1: { var a = Pop(); PushPure("(" + a.Expr + " is null)", ValType.I32, a.Refs, isBool: true); break; }
+            case 0xD2:
+                {
+                    int f = (int)r.ReadU32();
+                    _mod.NeedRef(f);
+                    PushEffect($"m.Ref({f})", ValType.FuncRef);
+                    break;
+                }
+
+            case 0xFC: Prefixed(ref r); break;
+            case 0xFD: throw new NotSupportedException($"function {_funcIndex}: SIMD (v128) instructions are not supported yet");
+            case 0xFE: throw new NotSupportedException($"function {_funcIndex}: atomic instructions are not supported yet");
+            case 0x06 or 0x07 or 0x08 or 0x09 or 0x18 or 0x19 or 0x1F:
+                throw new NotSupportedException($"function {_funcIndex}: exception handling is not supported yet");
+            case 0x12 or 0x13:
+                throw new NotSupportedException($"function {_funcIndex}: tail calls are not supported yet");
+            default:
+                throw new WasmFormatException($"function {_funcIndex}: illegal opcode 0x{op:x2}");
+        }
+    }
+
+    private ValType LocalType(int x)
+    {
+        if (x < 0 || x >= _localTypes.Length) throw new WasmFormatException("unknown local");
+        return _localTypes[x];
+    }
+
+    private void PushI32(int v)
+    {
+        string s = v switch
+        {
+            int.MinValue => "int.MinValue",
+            < 0 => "(" + v.ToString(CultureInfo.InvariantCulture) + ")",
+            _ => v.ToString(CultureInfo.InvariantCulture),
+        };
+        PushPure(s, ValType.I32, [], isConst: true);
+    }
+
+    private void PushI64(long v)
+    {
+        string s = v switch
+        {
+            long.MinValue => "long.MinValue",
+            < 0 => "(" + v.ToString(CultureInfo.InvariantCulture) + "L)",
+            _ => v.ToString(CultureInfo.InvariantCulture) + "L",
+        };
+        PushPure(s, ValType.I64, [], isConst: true);
+    }
+
+    internal static string F32Literal(uint bits)
+    {
+        float f = BitConverter.UInt32BitsToSingle(bits);
+        if (float.IsFinite(f) && !(f == 0 && (bits >> 31) != 0))
+        {
+            string s = f.ToString("R", CultureInfo.InvariantCulture);
+            if (BitConverter.SingleToUInt32Bits(float.Parse(s, CultureInfo.InvariantCulture)) == bits)
+                return (s.StartsWith('-') ? "(" + s + "f)" : s + "f");
+        }
+        return $"BitConverter.Int32BitsToSingle(unchecked((int)0x{bits:X8}))";
+    }
+
+    internal static string F64Literal(ulong bits)
+    {
+        double d = BitConverter.UInt64BitsToDouble(bits);
+        if (double.IsFinite(d) && !(d == 0 && (bits >> 63) != 0))
+        {
+            string s = d.ToString("R", CultureInfo.InvariantCulture);
+            if (BitConverter.DoubleToUInt64Bits(double.Parse(s, CultureInfo.InvariantCulture)) == bits)
+            {
+                if (!s.Contains('.') && !s.Contains('E')) s += ".0";
+                return s.StartsWith('-') ? "(" + s + ")" : s;
+            }
+        }
+        return $"BitConverter.Int64BitsToDouble(unchecked((long)0x{bits:X16}UL))";
+    }
+
+    private void Unary(ValType result, Func<string, string> f)
+    {
+        var a = Pop();
+        PushPure(f(AsValue(a)), result, a.Refs);
+    }
+
+    private void Bin(ValType t, string op)
+    {
+        var b = Pop();
+        var a = Pop();
+        PushPure("(" + AsValue(a) + " " + op + " " + AsValue(b) + ")", t, Union(a.Refs, b.Refs));
+    }
+
+    private void BinFn(ValType t, Func<string, string, string> f)
+    {
+        var b = Pop();
+        var a = Pop();
+        PushPure(f(AsValue(a), AsValue(b)), t, Union(a.Refs, b.Refs));
+    }
+
+    private void Cmp(string op, string? cast)
+    {
+        var b = Pop();
+        var a = Pop();
+        string l = cast == null ? AsValue(a) : cast + AsValue(a);
+        string rr = cast == null ? AsValue(b) : cast + AsValue(b);
+        PushPure("(" + l + " " + op + " " + rr + ")", ValType.I32, Union(a.Refs, b.Refs), isBool: true);
+    }
+
+    private void DivRem(ValType t, bool signed, bool rem)
+    {
+        var b = Pop();
+        var a = Pop();
+        string A = AsValue(a), B = AsValue(b);
+        bool is32 = t == ValType.I32;
+        if (b.IsConst && (B == "0" || B == "0L"))
+        {
+            PushEffect(is32 ? "W.DivZero32()" : "W.DivZero64()", t);
+            return;
+        }
+        string expr;
+        if (signed)
+        {
+            if (rem) expr = $"W.RemS({A}, {B})";
+            else if (b.IsConst && (B == "(-1)" || B == "(-1L)")) expr = is32 ? $"W.DivS32({A})" : $"W.DivS64({A})";
+            else expr = $"({A} / {B})";
+        }
+        else
+        {
+            string u = is32 ? "(uint)" : "(ulong)";
+            string s = is32 ? "(int)" : "(long)";
+            expr = $"{s}({u}{A} {(rem ? "%" : "/")} {u}{B})";
+        }
+        // Division by a non-zero constant other than -1 cannot trap.
+        if (b.IsConst) PushPure(expr, t, Union(a.Refs, b.Refs));
+        else PushEffect(expr, t);
+    }
+
+    private void Trunc(string helper, ValType result)
+    {
+        var a = Pop();
+        PushEffect("W." + helper + "(" + AsValue(a) + ")", result);
+    }
+
+    private void Select()
+    {
+        var c = Pop();
+        var b = Pop();
+        var a = Pop();
+        PushPure("(" + AsCond(c) + " ? " + AsValue(a) + " : " + AsValue(b) + ")", a.Type, Union(a.Refs, b.Refs, c.Refs));
+    }
+
+    private (int Mem, ulong Offset) MemArg(ref WasmReader r)
+    {
+        uint align = r.ReadU32();
+        int mem = 0;
+        if ((align & 0x40) != 0) mem = (int)r.ReadU32();
+        bool is64 = _m.MemoryOf(mem).Is64;
+        ulong offset = is64 ? r.ReadU64() : r.ReadU32();
+        if (is64) throw new NotSupportedException("memory64 is not supported yet");
+        _memsUsed.Add(mem);
+        return (mem, offset);
+    }
+
+    private string Address(int mem, string addr, ulong offset, int size)
+    {
+        string M = mem == 0 ? "M" : "M" + mem.ToString(CultureInfo.InvariantCulture);
+        if (_mod.Options.BoundsChecks)
+            return $"W.Ea({M}, (uint){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
+        string a = $"{M} + (uint){addr}";
+        if (offset != 0) a += " + " + offset.ToString(CultureInfo.InvariantCulture) + "UL";
+        return "(" + a + ")";
+    }
+
+    private void Load(ref WasmReader r, ValType result, string ptrType, int size, string? cast)
+    {
+        var (mem, offset) = MemArg(ref r);
+        var a = Pop();
+        string expr = "*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size);
+        if (cast != null) expr = cast + expr;
+        PushEffect(expr, result);
+    }
+
+    private void Store(ref WasmReader r, string ptrType, int size, string? cast)
+    {
+        var (mem, offset) = MemArg(ref r);
+        var v = Pop();
+        var a = Pop();
+        string val = AsValue(v);
+        if (cast != null) val = cast + val;
+        Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
+    }
+
+    private string Args(int n)
+    {
+        if (n == 0) return "";
+        var parts = new string[n];
+        for (int i = n - 1; i >= 0; i--) parts[i] = AsValue(Pop());
+        return ", " + string.Join(", ", parts);
+    }
+
+    private void Call(int f)
+    {
+        if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
+        var t = _m.FuncTypeOf(f);
+        string call = _mod.FuncName(f) + "(m" + Args(t.Params.Length) + ")";
+        EmitCallResult(call, t.Results);
+    }
+
+    private void EmitCallResult(string call, ValType[] results)
+    {
+        if (results.Length == 0)
+        {
+            Line(call + ";");
+        }
+        else if (results.Length == 1)
+        {
+            PushEffect(call, results[0]);
+        }
+        else
+        {
+            int depth = _stack.Count;
+            var slots = new string[results.Length];
+            for (int i = 0; i < results.Length; i++)
+            {
+                slots[i] = UseTemp(depth + i, results[i]);
+                BeforeWrite(slots[i], depth);
+            }
+            Line("(" + string.Join(", ", slots) + ") = " + call + ";");
+            for (int i = 0; i < results.Length; i++) _stack.Add(new Val(slots[i], results[i], [slots[i]]));
+        }
+    }
+
+    private void CallIndirect(int typeIndex, int table)
+    {
+        if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
+        var t = _m.Types[typeIndex];
+        var idx = Pop();
+        string args = Args(t.Params.Length);
+        string fp = ModuleEmitter.FunctionPointerType(t, "object");
+        string typeId = _mod.TypeIdField(t);
+        string call = $"(({fp})ce.Fn)(ce.Instance{args})";
+        string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {typeId}); ";
+        if (t.Results.Length == 0)
+        {
+            Line("{ " + prefix + call + "; }");
+        }
+        else if (t.Results.Length == 1)
+        {
+            int depth = _stack.Count;
+            string slot = UseTemp(depth, t.Results[0]);
+            BeforeWrite(slot, depth);
+            Line("{ " + prefix + slot + " = " + call + "; }");
+            _stack.Add(new Val(slot, t.Results[0], [slot]));
+        }
+        else
+        {
+            int depth = _stack.Count;
+            var slots = new string[t.Results.Length];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = UseTemp(depth + i, t.Results[i]);
+                BeforeWrite(slots[i], depth);
+            }
+            Line("{ " + prefix + "(" + string.Join(", ", slots) + ") = " + call + "; }");
+            for (int i = 0; i < slots.Length; i++) _stack.Add(new Val(slots[i], t.Results[i], [slots[i]]));
+        }
+    }
+
+    private void Prefixed(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        switch (sub)
+        {
+            case 0: Unary(ValType.I32, a => $"(int){a}"); break;
+            case 1: Unary(ValType.I32, a => $"(int)(uint){a}"); break;
+            case 2: Unary(ValType.I32, a => $"(int){a}"); break;
+            case 3: Unary(ValType.I32, a => $"(int)(uint){a}"); break;
+            case 4: Unary(ValType.I64, a => $"(long){a}"); break;
+            case 5: Unary(ValType.I64, a => $"(long)(ulong){a}"); break;
+            case 6: Unary(ValType.I64, a => $"(long){a}"); break;
+            case 7: Unary(ValType.I64, a => $"(long)(ulong){a}"); break;
+            case 8:
+                {
+                    int seg = (int)r.ReadU32();
+                    int mem = (int)r.ReadU32();
+                    _memsUsed.Add(mem);
+                    var n = Pop(); var s = Pop(); var d = Pop();
+                    Line($"W.Init(m.Mem{mem}, (uint){AsValue(d)}, m.D{seg}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    break;
+                }
+            case 9: { int seg = (int)r.ReadU32(); Line($"m.D{seg} = null;"); break; }
+            case 10:
+                {
+                    int dm = (int)r.ReadU32();
+                    int sm = (int)r.ReadU32();
+                    var n = Pop(); var s = Pop(); var d = Pop();
+                    Line($"W.Copy(m.Mem{dm}, (uint){AsValue(d)}, m.Mem{sm}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    break;
+                }
+            case 11:
+                {
+                    int mem = (int)r.ReadU32();
+                    var n = Pop(); var v = Pop(); var d = Pop();
+                    Line($"W.Fill(m.Mem{mem}, (uint){AsValue(d)}, {AsValue(v)}, (uint){AsValue(n)});");
+                    break;
+                }
+            case 12:
+                {
+                    int seg = (int)r.ReadU32();
+                    int table = (int)r.ReadU32();
+                    var n = Pop(); var s = Pop(); var d = Pop();
+                    Line($"m.Tab{table}.Init((uint){AsValue(d)}, m.E{seg} ?? [], (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    break;
+                }
+            case 13: { int seg = (int)r.ReadU32(); Line($"m.E{seg} = null;"); break; }
+            case 14:
+                {
+                    int dt = (int)r.ReadU32();
+                    int st = (int)r.ReadU32();
+                    var n = Pop(); var s = Pop(); var d = Pop();
+                    Line($"Table.Copy(m.Tab{dt}, (uint){AsValue(d)}, m.Tab{st}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    break;
+                }
+            case 15:
+                {
+                    int t = (int)r.ReadU32();
+                    var n = Pop(); var v = Pop();
+                    PushEffect($"m.Tab{t}.Grow((uint){AsValue(n)}, {AsValue(v)})", ValType.I32);
+                    break;
+                }
+            case 16: { int t = (int)r.ReadU32(); PushEffect($"(int)m.Tab{t}.Size", ValType.I32); break; }
+            case 17:
+                {
+                    int t = (int)r.ReadU32();
+                    var n = Pop(); var v = Pop(); var d = Pop();
+                    Line($"m.Tab{t}.Fill((uint){AsValue(d)}, {AsValue(v)}, (uint){AsValue(n)});");
+                    break;
+                }
+            default:
+                throw new WasmFormatException($"illegal opcode 0xfc {sub}");
+        }
+    }
+
+    /// <summary>Skips an instruction in unreachable code, tracking nesting.</summary>
+    private void SkipUnreachable(byte op, ref WasmReader r)
+    {
+        switch (op)
+        {
+            case 0x02: case 0x03: case 0x04:
+                {
+                    var (ps, rs) = ReadBlockType(ref r);
+                    _ctrls.Add(new Ctrl { Kind = op == 0x02 ? CtrlKind.Block : op == 0x03 ? CtrlKind.Loop : CtrlKind.If, Dead = true, Height = _stack.Count, Params = ps, Results = rs });
+                    return;
+                }
+            case 0x05:
+                {
+                    var c = _ctrls[^1];
+                    if (c.Dead) { c.ElseSeen = true; return; }
+                    Else();
+                    return;
+                }
+            case 0x0B:
+                End();
+                return;
+        }
+        SkipImmediates(op, ref r);
+    }
+
+    internal static void SkipImmediates(byte op, ref WasmReader r)
+    {
+        switch (op)
+        {
+            case 0x0C: case 0x0D: case 0x10: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
+            case 0xD2: case 0x3F: case 0x40:
+                r.ReadU32(); break;
+            case 0x0E:
+                {
+                    uint n = r.ReadU32();
+                    for (uint i = 0; i <= n; i++) r.ReadU32();
+                    break;
+                }
+            case 0x11: r.ReadU32(); r.ReadU32(); break;
+            case 0x1C: { uint n = r.ReadU32(); for (uint i = 0; i < n; i++) r.ReadValType(); break; }
+            case >= 0x28 and <= 0x3E:
+                {
+                    uint align = r.ReadU32();
+                    if ((align & 0x40) != 0) r.ReadU32();
+                    r.ReadU32();
+                    break;
+                }
+            case 0x41: r.ReadS32(); break;
+            case 0x42: r.ReadS64(); break;
+            case 0x43: r.ReadBytes(4); break;
+            case 0x44: r.ReadBytes(8); break;
+            case 0xD0: r.ReadByte(); break;
+            case 0xFC:
+                {
+                    uint sub = r.ReadU32();
+                    switch (sub)
+                    {
+                        case 8: case 10: case 12: case 14: r.ReadU32(); r.ReadU32(); break;
+                        case 9: case 11: case 13: case 15: case 16: case 17: r.ReadU32(); break;
+                    }
+                    break;
+                }
+            case 0xFD or 0xFE:
+                throw new NotSupportedException("SIMD and atomic instructions are not supported yet");
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>wasm2cs</ToolCommandName>
+    <RootNamespace>Wasm2Cs.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Wasm2Cs/Wasm2Cs.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Wasm2Cs/Wasm2Cs.csproj" />
+    <Project Path="src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+    <Project Path="src/Wasm2Cs.Cli/Wasm2Cs.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Wasm2Cs.Tests/Wasm2Cs.Tests.csproj" />
+  </Folder>
+</Solution>

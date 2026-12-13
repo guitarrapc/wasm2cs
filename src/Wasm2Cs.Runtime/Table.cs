@@ -1,0 +1,139 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+
+namespace Wasm2Cs.Runtime;
+
+/// <summary>
+/// Canonical ids of function types, shared by every module of the process so that a function
+/// reference keeps its type across modules. A signature is written like <c>"ii:l"</c>
+/// (i=i32, l=i64, f=f32, d=f64, r=funcref, x=externref, v=v128).
+/// </summary>
+public static class TypeRegistry
+{
+    private static readonly ConcurrentDictionary<string, int> s_ids = new();
+    private static int s_next;
+
+    public static int Get(string signature) => s_ids.GetOrAdd(signature, _ => Interlocked.Increment(ref s_next));
+}
+
+/// <summary>
+/// A function reference: a pointer to a static method whose first parameter is the instance it
+/// belongs to, the instance, and the method's canonical type id.
+/// </summary>
+public sealed class FuncRef(nint fn, object instance, int typeId, string? name = null)
+{
+    public readonly nint Fn = fn;
+    public readonly object Instance = instance;
+    public readonly int TypeId = typeId;
+    public string? Name { get; } = name;
+    public override string ToString() => Name ?? $"funcref@{Fn:x}";
+}
+
+/// <summary>A table entry in the form call_indirect reads.</summary>
+public struct TableEntry
+{
+    public nint Fn;
+    public object? Instance;
+    public int TypeId;
+}
+
+/// <summary>A WebAssembly table of references.</summary>
+public sealed class Table
+{
+    private TableEntry[] _entries;
+    private object?[] _refs;
+    private uint _size;
+
+    public Table(uint initial, uint? max, bool isFuncRef = true)
+    {
+        _entries = new TableEntry[initial];
+        _refs = new object?[initial];
+        _size = initial;
+        Max = max ?? uint.MaxValue;
+        IsFuncRef = isFuncRef;
+    }
+
+    public uint Max { get; }
+    public bool IsFuncRef { get; }
+    public uint Size => _size;
+
+    /// <summary>The entry call_indirect calls: bounds, null and type checked.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref TableEntry Callee(uint index, int typeId)
+    {
+        if (index >= _size) Throw(WasmTrap.UndefinedElement);
+        ref var e = ref _entries[index];
+        if (e.TypeId != typeId) Mismatch(e);
+        return ref e;
+    }
+
+    private static void Mismatch(in TableEntry e)
+    {
+        if (e.Fn == 0) Throw(WasmTrap.UninitializedElement);
+        Throw(WasmTrap.IndirectCallTypeMismatch);
+    }
+
+    private static void Throw(string m) => throw new WasmTrap(m);
+
+    public object? Get(uint index)
+    {
+        if (index >= _size) Throw(WasmTrap.TableOutOfBounds);
+        return _refs[index];
+    }
+
+    public void Set(uint index, object? value)
+    {
+        if (index >= _size) Throw(WasmTrap.TableOutOfBounds);
+        SetUnchecked(index, value);
+    }
+
+    private void SetUnchecked(uint index, object? value)
+    {
+        _refs[index] = value;
+        if (value is FuncRef f)
+            _entries[index] = new TableEntry { Fn = f.Fn, Instance = f.Instance, TypeId = f.TypeId };
+        else
+            _entries[index] = default;
+    }
+
+    /// <summary>Grows by <paramref name="delta"/> entries set to <paramref name="init"/>; returns the old size or -1.</summary>
+    public int Grow(uint delta, object? init)
+    {
+        uint old = _size;
+        ulong n = (ulong)old + delta;
+        if (n > Max || n > int.MaxValue / 2) return -1;
+        Array.Resize(ref _entries, (int)n);
+        Array.Resize(ref _refs, (int)n);
+        _size = (uint)n;
+        for (uint i = old; i < n; i++) SetUnchecked(i, init);
+        return (int)old;
+    }
+
+    public void Fill(uint dst, object? value, uint n)
+    {
+        if ((ulong)dst + n > _size) Throw(WasmTrap.TableOutOfBounds);
+        for (uint i = 0; i < n; i++) SetUnchecked(dst + i, value);
+    }
+
+    public static void Copy(Table dstT, uint dst, Table srcT, uint src, uint n)
+    {
+        if ((ulong)dst + n > dstT._size || (ulong)src + n > srcT._size) Throw(WasmTrap.TableOutOfBounds);
+        if (n == 0) return;
+        var tmp = new object?[n];
+        Array.Copy(srcT._refs, src, tmp, 0, n);
+        for (uint i = 0; i < n; i++) dstT.SetUnchecked(dst + i, tmp[i]);
+    }
+
+    /// <summary>table.init: copies <paramref name="n"/> items of <paramref name="items"/> from <paramref name="src"/>.</summary>
+    public void Init(uint dst, object?[] items, uint src, uint n)
+    {
+        if ((ulong)dst + n > _size || (ulong)src + n > (ulong)items.Length) Throw(WasmTrap.TableOutOfBounds);
+        for (uint i = 0; i < n; i++) SetUnchecked(dst + i, items[src + i]);
+    }
+}
+
+/// <summary>A global shared between modules (imported or exported mutable globals).</summary>
+public sealed class GlobalCell<T>(T value)
+{
+    public T Value = value;
+}

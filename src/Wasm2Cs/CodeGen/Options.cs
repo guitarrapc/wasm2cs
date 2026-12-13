@@ -1,0 +1,40 @@
+namespace Wasm2Cs.CodeGen;
+
+public enum DataMode
+{
+    /// <summary>Data segments are written into the source as base64 literals.</summary>
+    Inline,
+
+    /// <summary>
+    /// Data segments are written to <c>{ClassName}.data.bin</c>, which the project embeds as a
+    /// resource of that logical name.
+    /// </summary>
+    Resource,
+}
+
+public sealed class TranslateOptions
+{
+    /// <summary>Namespace of the generated code.</summary>
+    public string Namespace { get; set; } = "Wasm";
+
+    /// <summary>Name of the generated module class.</summary>
+    public string ClassName { get; set; } = "Module";
+
+    /// <summary>
+    /// Check every memory access against the memory's size and trap when it is out of bounds.
+    /// Without checks the memory must be a guarded <c>LinearMemory</c> (the generated constructor
+    /// makes one when it defines the memory), and an out of bounds access ends the process.
+    /// </summary>
+    public bool BoundsChecks { get; set; } = true;
+
+    public DataMode DataMode { get; set; } = DataMode.Inline;
+
+    /// <summary>Approximate size in characters of each generated source file of function bodies.</summary>
+    public int MaxFileChars { get; set; } = 4 << 20;
+
+    /// <summary>Use names from the name section in method names.</summary>
+    public bool UseNames { get; set; } = true;
+
+    /// <summary>Make the module class and its import interfaces public.</summary>
+    public bool Public { get; set; } = true;
+}

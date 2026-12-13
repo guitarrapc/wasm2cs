@@ -1,0 +1,649 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
+using Wasm2Cs.Wasm;
+
+namespace Wasm2Cs.CodeGen;
+
+/// <summary>The files a translation produces.</summary>
+public sealed class TranslationResult
+{
+    /// <summary>C# source files by file name.</summary>
+    public Dictionary<string, string> Sources { get; } = [];
+
+    /// <summary>Binary files by file name (the data blob in <see cref="DataMode.Resource"/> mode).</summary>
+    public Dictionary<string, byte[]> Binaries { get; } = [];
+
+    /// <summary>How each imported function is bound: the interface, its property on <c>Imports</c>, and the method.</summary>
+    public List<ImportedFunction> ImportedFunctions { get; } = [];
+
+    /// <summary>Imported memories, tables and globals, by their property on <c>Imports</c>.</summary>
+    public List<ImportedValue> ImportedValues { get; } = [];
+}
+
+public sealed record ImportedValue(string Module, string Name, ExternalKind Kind, string Property, ValType? GlobalType);
+
+public sealed record ImportedFunction(string Module, string Name, string Interface, string Property, string Method, FuncType Type);
+
+/// <summary>Translates a whole module into a C# partial class.</summary>
+public sealed class ModuleEmitter
+{
+    private readonly ConcurrentDictionary<FuncType, string> _typeIds = new();
+    private readonly ConcurrentDictionary<int, bool> _refs = new();
+    private readonly string[] _funcNames;
+    private readonly HashSet<string> _memberNames = new(StringComparer.Ordinal);
+
+    public Module Module { get; }
+    public TranslateOptions Options { get; }
+    public string ClassName => Options.ClassName;
+
+    public ModuleEmitter(Module module, TranslateOptions options)
+    {
+        Module = module;
+        Options = options;
+        _funcNames = new string[module.TotalFuncCount];
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < _funcNames.Length; i++)
+        {
+            string n = "F" + i.ToString(CultureInfo.InvariantCulture);
+            if (options.UseNames && module.FunctionNames.TryGetValue(i, out var name))
+            {
+                string s = Sanitize(name, allowKeyword: true);
+                if (s.Length > 40) s = s[..40];
+                s = s.TrimStart('@');
+                n += "_" + s;
+            }
+            _funcNames[i] = n;
+            used.Add(n);
+        }
+        foreach (var n in used) _memberNames.Add(n);
+    }
+
+    /// <summary>Translates <paramref name="module"/>.</summary>
+    public static TranslationResult Translate(Module module, TranslateOptions options) => new ModuleEmitter(module, options).Run();
+
+    // ------------------------------------------------------------------ naming
+
+    public string FuncName(int idx) => _funcNames[idx];
+
+    public string GlobalRef(int idx)
+    {
+        string g = "m.G" + idx.ToString(CultureInfo.InvariantCulture);
+        return IsCellGlobal(idx) ? g + ".Value" : g;
+    }
+
+    private HashSet<int>? _exportedMutable;
+
+    /// <summary>
+    /// Whether global <paramref name="idx"/> lives in a <c>GlobalCell</c> shared with other modules:
+    /// imported globals, and exported mutable ones.
+    /// </summary>
+    public bool IsCellGlobal(int idx)
+    {
+        if (idx < Module.ImportedGlobalCount) return true;
+        _exportedMutable ??= [.. Module.Exports.Where(x => x.Kind == ExternalKind.Global && Module.GlobalTypeOf(x.Index).Mutable).Select(x => x.Index)];
+        return _exportedMutable.Contains(idx);
+    }
+
+    public void NeedRef(int f) => _refs.TryAdd(f, true);
+
+    public string TypeIdField(FuncType t) => _typeIds.GetOrAdd(t, _ => "T" + Signature(t));
+
+    public static string Signature(FuncType t)
+    {
+        var sb = new StringBuilder();
+        foreach (var p in t.Params) sb.Append(TypeChar(p));
+        sb.Append('_');
+        foreach (var r in t.Results) sb.Append(TypeChar(r));
+        return sb.ToString();
+    }
+
+    private static char TypeChar(ValType t) => t switch
+    {
+        ValType.I32 => 'i',
+        ValType.I64 => 'l',
+        ValType.F32 => 'f',
+        ValType.F64 => 'd',
+        ValType.V128 => 'v',
+        ValType.FuncRef => 'r',
+        ValType.ExternRef => 'x',
+        _ => '?',
+    };
+
+    public static string CsType(ValType t) => t switch
+    {
+        ValType.I32 => "int",
+        ValType.I64 => "long",
+        ValType.F32 => "float",
+        ValType.F64 => "double",
+        ValType.FuncRef or ValType.ExternRef => "object?",
+        _ => throw new NotSupportedException($"value type {t} is not supported"),
+    };
+
+    public static string Zero(ValType t) => t switch
+    {
+        ValType.I32 => "0",
+        ValType.I64 => "0L",
+        ValType.F32 => "0f",
+        ValType.F64 => "0d",
+        _ => "null",
+    };
+
+    public static string ReturnType(ValType[] results) => results.Length switch
+    {
+        0 => "void",
+        1 => CsType(results[0]),
+        _ => "(" + string.Join(", ", results.Select(CsType)) + ")",
+    };
+
+    public static string FunctionPointerType(FuncType t, string first)
+    {
+        var sb = new StringBuilder("delegate*<");
+        sb.Append(first);
+        foreach (var p in t.Params) sb.Append(", ").Append(CsType(p));
+        sb.Append(", ").Append(ReturnType(t.Results)).Append('>');
+        return sb.ToString();
+    }
+
+    private static readonly HashSet<string> s_keywords =
+    [
+        "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const",
+        "continue", "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern",
+        "false", "finally", "fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "int", "interface",
+        "internal", "is", "lock", "long", "namespace", "new", "null", "object", "operator", "out", "override",
+        "params", "private", "protected", "public", "readonly", "ref", "return", "sbyte", "sealed", "short",
+        "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true", "try", "typeof",
+        "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void", "volatile", "while",
+    ];
+
+    public static string Sanitize(string name, bool allowKeyword = false)
+    {
+        var sb = new StringBuilder(name.Length + 1);
+        foreach (char c in name)
+            sb.Append(char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_');
+        if (sb.Length == 0 || char.IsAsciiDigit(sb[0])) sb.Insert(0, '_');
+        string s = sb.ToString();
+        if (s_keywords.Contains(s)) s = allowKeyword ? s + "_" : "@" + s;
+        return s;
+    }
+
+    public static string Pascal(string name)
+    {
+        var parts = name.Split(['_', '-', '.', ' ', '/', ':'], StringSplitOptions.RemoveEmptyEntries);
+        var sb = new StringBuilder();
+        foreach (var p in parts)
+        {
+            var s = Sanitize(p, allowKeyword: true).TrimStart('_');
+            if (s.Length == 0) continue;
+            sb.Append(char.ToUpperInvariant(s[0])).Append(s, 1, s.Length - 1);
+        }
+        if (sb.Length == 0 || char.IsAsciiDigit(sb[0])) sb.Insert(0, '_');
+        return sb.ToString();
+    }
+
+    private string UniqueMember(string name)
+    {
+        string s = name;
+        while (s_reserved.Contains(s) || !_memberNames.Add(s)) s += "_";
+        return s;
+    }
+
+    private static readonly HashSet<string> s_reserved =
+    [
+        "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
+        "GlobalCell", "TypeRegistry", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+    ];
+
+    // ------------------------------------------------------------------ translation
+
+    private sealed record ImportGroup(string Module, string Interface, string Field, string Property, List<(int Func, string Method)> Funcs);
+
+    private TranslationResult Run()
+    {
+        var m = Module;
+        if (m.TotalMemoryCount > 0 && m.MemoryOf(0).Is64) throw new NotSupportedException("memory64 is not supported yet");
+
+        // Reserve member names that the class declares.
+        for (int i = 0; i < m.TotalGlobalCount; i++) _memberNames.Add("G" + i);
+        for (int i = 0; i < m.TotalMemoryCount; i++) _memberNames.Add("Mem" + i);
+        for (int i = 0; i < m.TotalTableCount; i++) _memberNames.Add("Tab" + i);
+        for (int i = 0; i < m.Datas.Count; i++) _memberNames.Add("D" + i);
+        for (int i = 0; i < m.Elems.Count; i++) _memberNames.Add("E" + i);
+
+        // Functions referenced from element segments and globals need FuncRefs.
+        foreach (var e in m.Elems)
+        {
+            if (e.FuncIndices != null) foreach (var f in e.FuncIndices) { if (f >= 0) NeedRef(f); }
+            else foreach (var x in e.Exprs!) ScanConstRefs(x);
+        }
+        foreach (var g in m.Globals) ScanConstRefs(g.Init);
+        foreach (var x in m.Exports) if (x.Kind == ExternalKind.Func) NeedRef(x.Index);
+
+        // Function bodies, in parallel.
+        int n = m.Functions.Count;
+        var bodies = new string[n];
+        var errors = new ConcurrentBag<Exception>();
+        Parallel.For(0, n, i =>
+        {
+            try
+            {
+                bodies[i] = new FunctionEmitter(this, m.ImportedFuncCount + i).Emit();
+            }
+            catch (Exception ex)
+            {
+                errors.Add(new InvalidOperationException($"function {m.ImportedFuncCount + i} ({FuncName(m.ImportedFuncCount + i)}): {ex.Message}", ex));
+            }
+        });
+        if (!errors.IsEmpty) throw errors.First();
+
+        var result = new TranslationResult();
+        int file = 0;
+        var cur = new StringBuilder();
+        void Flush()
+        {
+            if (cur.Length == 0) return;
+            result.Sources[$"{ClassName}.Functions{file.ToString(CultureInfo.InvariantCulture)}.cs"] = FileHeader() + cur + "}\n";
+            file++;
+            cur.Clear();
+        }
+        for (int i = 0; i < n; i++)
+        {
+            if (cur.Length > 0 && cur.Length + bodies[i].Length > Options.MaxFileChars) Flush();
+            cur.Append(bodies[i]).Append('\n');
+            bodies[i] = null!;
+        }
+        Flush();
+
+        result.Sources[$"{ClassName}.cs"] = MainFile(result);
+        return result;
+    }
+
+    private void ScanConstRefs(ConstExpr e)
+    {
+        var r = new WasmReader(e.Code);
+        while (!r.AtEnd)
+        {
+            byte op = r.ReadByte();
+            if (op == 0xD2) NeedRef((int)r.ReadU32());
+            else if (op == 0x0B) break;
+            else FunctionEmitter.SkipImmediates(op, ref r);
+        }
+    }
+
+    private string FileHeader() =>
+        "// <auto-generated>\n// Generated by wasm2cs. Do not edit.\n// </auto-generated>\n" +
+        "#pragma warning disable\n" +
+        "using System;\nusing System.Numerics;\nusing Wasm2Cs.Runtime;\n\n" +
+        $"namespace {Options.Namespace};\n\n" +
+        $"{Visibility} sealed unsafe partial class {ClassName}\n{{\n";
+
+    private string Visibility => Options.Public ? "public" : "internal";
+
+    /// <summary>Renders a constant expression as a C# expression (inside the constructor: <c>m</c> is <c>this</c>).</summary>
+    private string ConstExprCs(ConstExpr e, ValType type)
+    {
+        var stack = new Stack<string>();
+        var r = new WasmReader(e.Code);
+        while (true)
+        {
+            byte op = r.ReadByte();
+            switch (op)
+            {
+                case 0x0B:
+                    if (stack.Count != 1) throw new WasmFormatException("type mismatch in constant expression");
+                    return stack.Pop();
+                case 0x41: stack.Push("unchecked((int)" + r.ReadS32().ToString(CultureInfo.InvariantCulture) + ")"); break;
+                case 0x42: stack.Push("unchecked((long)" + r.ReadS64().ToString(CultureInfo.InvariantCulture) + "L)"); break;
+                case 0x43: stack.Push(FunctionEmitter.F32Literal(r.ReadFixedU32())); break;
+                case 0x44: stack.Push(FunctionEmitter.F64Literal(r.ReadFixedU64())); break;
+                case 0x23:
+                    {
+                        int g = (int)r.ReadU32();
+                        stack.Push(GlobalRef(g).Replace("m.", "this."));
+                        break;
+                    }
+                case 0xD0: r.ReadByte(); stack.Push("null"); break;
+                case 0xD2: stack.Push("this.Ref(" + r.ReadU32().ToString(CultureInfo.InvariantCulture) + ")"); break;
+                case 0x6A: case 0x7C: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} + {b})"); break; }
+                case 0x6B: case 0x7D: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} - {b})"); break; }
+                case 0x6C: case 0x7E: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} * {b})"); break; }
+                default: throw new NotSupportedException($"constant expression opcode 0x{op:x2}");
+            }
+        }
+    }
+
+    private string MainFile(TranslationResult result)
+    {
+        var m = Module;
+        var sb = new StringBuilder();
+        sb.Append(FileHeader());
+        string C = ClassName;
+
+        // ---- imports ----
+        var groups = new List<ImportGroup>();
+        var byModule = new Dictionary<string, ImportGroup>(StringComparer.Ordinal);
+        var ifaceNames = new HashSet<string>(StringComparer.Ordinal);
+        for (int f = 0; f < m.ImportedFuncCount; f++)
+        {
+            var imp = m.FuncImports[f];
+            if (!byModule.TryGetValue(imp.Module, out var g))
+            {
+                string baseName = Pascal(imp.Module);
+                string iface = "I" + baseName;
+                while (!ifaceNames.Add(iface)) iface += "_";
+                g = new ImportGroup(imp.Module, iface, "imp_" + iface[1..], UniqueProp(baseName), []);
+                byModule[imp.Module] = g;
+                groups.Add(g);
+            }
+            string method = Sanitize(imp.Name);
+            while (g.Funcs.Any(x => x.Method == method)) method += "_";
+            g.Funcs.Add((f, method));
+            result.ImportedFunctions.Add(new ImportedFunction(imp.Module, imp.Name, g.Interface, g.Property, method, m.FuncTypeOf(f)));
+        }
+
+        sb.Append("    // ---------------------------------------------------------------- imports\n\n");
+        foreach (var g in groups)
+        {
+            sb.Append($"    /// <summary>Functions the module imports from \"{Escape(g.Module)}\".</summary>\n");
+            sb.Append($"    public interface {g.Interface}\n    {{\n");
+            foreach (var (f, method) in g.Funcs)
+            {
+                var t = m.FuncTypeOf(f);
+                sb.Append($"        /// <summary>\"{Escape(m.FuncImports[f].Name)}\"</summary>\n");
+                sb.Append("        ").Append(ReturnType(t.Results)).Append(' ').Append(method).Append('(').Append(C).Append(" m");
+                for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(CsType(t.Params[i])).Append(" p").Append(i);
+                sb.Append(");\n");
+            }
+            sb.Append("    }\n\n");
+        }
+
+        // The Imports class.
+        sb.Append("    /// <summary>Everything the module imports.</summary>\n");
+        sb.Append("    public sealed class Imports\n    {\n");
+        foreach (var g in groups)
+            sb.Append($"        public {g.Interface}? {g.Property} {{ get; init; }}\n");
+        var otherImports = new List<(Import Imp, string Prop, int Index)>();
+        int mi = 0, ti = 0, gi = 0;
+        foreach (var imp in m.Imports)
+        {
+            switch (imp.Kind)
+            {
+                case ExternalKind.Memory:
+                    {
+                        string p = UniqueProp(Pascal(imp.Module) + "_" + Pascal(imp.Name));
+                        sb.Append($"        /// <summary>Memory \"{Escape(imp.Module)}\".\"{Escape(imp.Name)}\".</summary>\n");
+                        sb.Append($"        public LinearMemory? {p} {{ get; init; }}\n");
+                        otherImports.Add((imp, p, mi++));
+                        result.ImportedValues.Add(new ImportedValue(imp.Module, imp.Name, imp.Kind, p, null));
+                        break;
+                    }
+                case ExternalKind.Table:
+                    {
+                        string p = UniqueProp(Pascal(imp.Module) + "_" + Pascal(imp.Name));
+                        sb.Append($"        public Table? {p} {{ get; init; }}\n");
+                        otherImports.Add((imp, p, ti++));
+                        result.ImportedValues.Add(new ImportedValue(imp.Module, imp.Name, imp.Kind, p, null));
+                        break;
+                    }
+                case ExternalKind.Global:
+                    {
+                        string p = UniqueProp(Pascal(imp.Module) + "_" + Pascal(imp.Name));
+                        sb.Append($"        public GlobalCell<{CsType(imp.Global!.Type)}>? {p} {{ get; init; }}\n");
+                        otherImports.Add((imp, p, gi++));
+                        result.ImportedValues.Add(new ImportedValue(imp.Module, imp.Name, imp.Kind, p, imp.Global.Type));
+                        break;
+                    }
+                case ExternalKind.Tag:
+                    throw new NotSupportedException("tag imports (exception handling) are not supported yet");
+            }
+        }
+        sb.Append("    }\n\n");
+
+        // ---- fields ----
+        sb.Append("    // ---------------------------------------------------------------- state\n\n");
+        foreach (var g in groups) sb.Append($"    internal readonly {g.Interface} {g.Field};\n");
+        for (int i = 0; i < m.TotalMemoryCount; i++) sb.Append($"    internal readonly LinearMemory Mem{i};\n");
+        for (int i = 0; i < m.TotalTableCount; i++) sb.Append($"    internal readonly Table Tab{i};\n");
+        for (int i = 0; i < m.TotalGlobalCount; i++)
+        {
+            var gt = m.GlobalTypeOf(i);
+            if (IsCellGlobal(i)) sb.Append($"    internal readonly GlobalCell<{CsType(gt.Type)}> G{i};\n");
+            else sb.Append($"    internal {CsType(gt.Type)} G{i};\n");
+        }
+        for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal byte[]? D{i};\n");
+        for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
+        sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
+
+        // ---- constructor ----
+        sb.Append("    /// <summary>Instantiates the module: initializes globals, tables and memories and runs the start function.</summary>\n");
+        sb.Append($"    public {C}(Imports imports)\n    {{\n");
+        sb.Append("        ArgumentNullException.ThrowIfNull(imports);\n");
+        foreach (var g in groups)
+            sb.Append($"        {g.Field} = imports.{g.Property} ?? throw new ArgumentException(\"missing import module \\\"{Escape(g.Module)}\\\"\", nameof(imports));\n");
+        foreach (var (imp, prop, idx) in otherImports)
+        {
+            switch (imp.Kind)
+            {
+                case ExternalKind.Memory:
+                    sb.Append($"        Mem{idx} = imports.{prop} ?? throw new ArgumentException(\"missing memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    if (!Options.BoundsChecks)
+                        sb.Append($"        if (!Mem{idx}.Guarded) throw new ArgumentException(\"the module was translated without bounds checks and needs a guarded LinearMemory\", nameof(imports));\n");
+                    sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? 65536}UL) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    break;
+                case ExternalKind.Table:
+                    sb.Append($"        Tab{idx} = imports.{prop} ?? throw new ArgumentException(\"missing table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    sb.Append($"        if (Tab{idx}.Size < {imp.Table!.Limits.Min}U || Tab{idx}.Max > {(imp.Table.Limits.Max ?? uint.MaxValue)}U) throw new ArgumentException(\"incompatible table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    break;
+                case ExternalKind.Global:
+                    sb.Append($"        G{idx} = imports.{prop} ?? throw new ArgumentException(\"missing global import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    break;
+            }
+        }
+        for (int i = 0; i < m.Memories.Count; i++)
+        {
+            var l = m.Memories[i];
+            sb.Append($"        Mem{m.ImportedMemoryCount + i} = new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()});\n");
+        }
+        for (int i = 0; i < m.Tables.Count; i++)
+        {
+            var t = m.Tables[i];
+            sb.Append($"        Tab{m.ImportedTableCount + i} = new Table({t.Limits.Min}U, {(t.Limits.Max.HasValue ? t.Limits.Max + "U" : "null")}, {(t.ElemType == ValType.FuncRef).ToString().ToLowerInvariant()});\n");
+        }
+        for (int i = 0; i < m.Globals.Count; i++)
+        {
+            int gi2 = m.ImportedGlobalCount + i;
+            string init = ConstExprCs(m.Globals[i].Init, m.Globals[i].Type.Type);
+            if (IsCellGlobal(gi2)) init = $"new GlobalCell<{CsType(m.Globals[i].Type.Type)}>({init})";
+            sb.Append($"        G{gi2} = {init};\n");
+        }
+        // Segments.
+        bool hasData = m.Datas.Count > 0;
+        if (hasData) sb.Append("        byte[] data = __Data();\n");
+        for (int i = 0; i < m.Elems.Count; i++)
+        {
+            var e = m.Elems[i];
+            string items = ElemItems(e);
+            switch (e.Mode)
+            {
+                case SegmentMode.Active:
+                    sb.Append($"        W.TableInitActive(Tab{e.Table}, unchecked((uint)({ConstExprCs(e.Offset!, ValType.I32)})), {items});\n");
+                    break;
+                case SegmentMode.Passive:
+                    sb.Append($"        E{i} = {items};\n");
+                    break;
+            }
+        }
+        var blob = new MemoryStream();
+        var segOffsets = new int[m.Datas.Count];
+        for (int i = 0; i < m.Datas.Count; i++)
+        {
+            var d = m.Datas[i];
+            segOffsets[i] = (int)blob.Length;
+            blob.Write(m.Bytes, d.DataStart, d.DataLength);
+        }
+        for (int i = 0; i < m.Datas.Count; i++)
+        {
+            var d = m.Datas[i];
+            string span = $"data.AsSpan({segOffsets[i]}, {d.DataLength})";
+            if (d.Mode == SegmentMode.Active)
+                sb.Append($"        W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
+            else
+                sb.Append($"        D{i} = {span}.ToArray();\n");
+        }
+        if (m.Start is int start)
+            sb.Append($"        {FuncName(start)}(this);\n");
+        sb.Append("    }\n\n");
+
+        // ---- data ----
+        if (hasData)
+        {
+            var bytes = blob.ToArray();
+            if (Options.DataMode == DataMode.Resource)
+            {
+                string res = $"{C}.data.bin";
+                result.Binaries[res] = bytes;
+                sb.Append($"    private static byte[] __Data()\n    {{\n");
+                sb.Append($"        using var s = typeof({C}).Assembly.GetManifestResourceStream(\"{res}\") ?? throw new InvalidOperationException(\"embedded resource {res} is missing\");\n");
+                sb.Append("        var b = new byte[s.Length];\n        s.ReadExactly(b);\n        return b;\n    }\n\n");
+            }
+            else
+            {
+                sb.Append("    private static byte[] __Data() => Convert.FromBase64String(\n");
+                string b64 = Convert.ToBase64String(bytes);
+                const int chunk = 4096;
+                for (int i = 0; i < b64.Length; i += chunk)
+                {
+                    sb.Append("        \"").Append(b64, i, Math.Min(chunk, b64.Length - i)).Append('"');
+                    sb.Append(i + chunk < b64.Length ? " +\n" : ");\n\n");
+                }
+                if (b64.Length == 0) sb.Append("        \"\");\n\n");
+            }
+        }
+
+        // ---- function references ----
+        sb.Append("    /// <summary>The reference to function <paramref name=\"index\"/>.</summary>\n");
+        sb.Append("    internal FuncRef Ref(int index) => _refs[index] ??= MakeRef(index);\n\n");
+        sb.Append("    private FuncRef MakeRef(int index)\n    {\n        switch (index)\n        {\n");
+        foreach (int f in _refs.Keys.Order())
+        {
+            var t = m.FuncTypeOf(f);
+            string fp = FunctionPointerType(t, C);
+            string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
+            sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\");\n");
+        }
+        sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
+        sb.Append("        }\n    }\n\n");
+
+        // ---- import wrappers ----
+        foreach (var g in groups)
+        {
+            foreach (var (f, method) in g.Funcs)
+            {
+                var t = m.FuncTypeOf(f);
+                sb.Append("    internal static ").Append(ReturnType(t.Results)).Append(' ').Append(FuncName(f)).Append('(').Append(C).Append(" m");
+                for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(CsType(t.Params[i])).Append(" p").Append(i);
+                sb.Append(") => m.").Append(g.Field).Append('.').Append(method).Append("(m");
+                for (int i = 0; i < t.Params.Length; i++) sb.Append(", p").Append(i);
+                sb.Append(");\n");
+            }
+        }
+        sb.Append('\n');
+
+        // ---- exports ----
+        sb.Append("    // ---------------------------------------------------------------- exports\n\n");
+        foreach (var x in m.Exports)
+        {
+            string member = UniqueMember(Sanitize(x.Name, allowKeyword: true));
+            sb.Append($"    [WasmExport(\"{Escape(x.Name)}\")]\n");
+            switch (x.Kind)
+            {
+                case ExternalKind.Func:
+                    {
+                        var t = m.FuncTypeOf(x.Index);
+                        sb.Append("    public ").Append(ReturnType(t.Results)).Append(' ').Append(member).Append('(');
+                        sb.Append(string.Join(", ", t.Params.Select((p, i) => CsType(p) + " p" + i)));
+                        sb.Append(") => ").Append(FuncName(x.Index)).Append("(this");
+                        for (int i = 0; i < t.Params.Length; i++) sb.Append(", p").Append(i);
+                        sb.Append(");\n\n");
+                        break;
+                    }
+                case ExternalKind.Global:
+                    {
+                        var gt = m.GlobalTypeOf(x.Index);
+                        string field = IsCellGlobal(x.Index) ? $"G{x.Index}.Value" : $"G{x.Index}";
+                        sb.Append($"    public {CsType(gt.Type)} {member}\n    {{\n        get => {field};\n");
+                        if (gt.Mutable) sb.Append($"        set => {field} = value;\n");
+                        sb.Append("    }\n\n");
+                        break;
+                    }
+                case ExternalKind.Memory:
+                    sb.Append($"    public LinearMemory {member} => Mem{x.Index};\n\n");
+                    break;
+                case ExternalKind.Table:
+                    sb.Append($"    public Table {member} => Tab{x.Index};\n\n");
+                    break;
+            }
+        }
+        sb.Append("    /// <summary>The reference to an exported function, for tables of other modules.</summary>\n");
+        sb.Append("    public FuncRef ExportedFunction(string name) => name switch\n    {\n");
+        foreach (var x in m.Exports.Where(x => x.Kind == ExternalKind.Func))
+            sb.Append($"        \"{Escape(x.Name)}\" => Ref({x.Index}),\n");
+        sb.Append("        _ => throw new ArgumentException(\"no exported function \" + name, nameof(name)),\n    };\n\n");
+
+        sb.Append("    /// <summary>An exported global as a cell another module can import.</summary>\n");
+        sb.Append("    public object ExportedGlobal(string name) => name switch\n    {\n");
+        foreach (var x in m.Exports.Where(x => x.Kind == ExternalKind.Global))
+        {
+            string ct = CsType(m.GlobalTypeOf(x.Index).Type);
+            sb.Append(IsCellGlobal(x.Index)
+                ? $"        \"{Escape(x.Name)}\" => G{x.Index},\n"
+                : $"        \"{Escape(x.Name)}\" => new GlobalCell<{ct}>(G{x.Index}),\n");
+        }
+        sb.Append("        _ => throw new ArgumentException(\"no exported global \" + name, nameof(name)),\n    };\n\n");
+
+        // ---- type ids ----
+        foreach (var (t, field) in _typeIds.OrderBy(kv => kv.Value, StringComparer.Ordinal))
+            sb.Append($"    internal static readonly int {field} = TypeRegistry.Get(\"{Signature(t)}\");\n");
+
+        sb.Append("}\n");
+        return sb.ToString();
+    }
+
+    private string ElemItems(ElemSegment e)
+    {
+        if (e.FuncIndices != null)
+        {
+            if (e.FuncIndices.Length == 0) return "Array.Empty<object?>()";
+            var sb = new StringBuilder("new object?[] { ");
+            for (int i = 0; i < e.FuncIndices.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                int f = e.FuncIndices[i];
+                sb.Append(f < 0 ? "null" : "Ref(" + f.ToString(CultureInfo.InvariantCulture) + ")");
+            }
+            return sb.Append(" }").ToString();
+        }
+        return "new object?[] { " + string.Join(", ", e.Exprs!.Select(x => ConstExprCs(x, e.ElemType))) + " }";
+    }
+
+    private readonly HashSet<string> _props = new(StringComparer.Ordinal);
+
+    private string UniqueProp(string name)
+    {
+        string s = name;
+        while (!_props.Add(s)) s += "_";
+        return s;
+    }
+
+    private static string Escape(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\') sb.Append('\\').Append(c);
+            else if (c < 0x20 || c > 0x7E) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+}
