@@ -38,6 +38,7 @@ public sealed unsafe partial class Machine : IDisposable
         if (pages < KernelImagePages) throw new ArgumentException($"MemoryBytes is below the kernel image size ({KernelImagePages * PageSize} bytes)");
         if (pages > 65536) throw new ArgumentException("MemoryBytes is above 4 GiB");
         if (_config.Disks.Count > 16) throw new ArgumentException("the kernel takes at most 16 disks");
+        ResolveMounts();
 
         // The kernel imports its memory: the host decides its size, and the kernel sizes its RAM
         // from memory.size at boot. The reservation is the configured size, so the kernel cannot
@@ -162,6 +163,7 @@ public sealed unsafe partial class Machine : IDisposable
     private void Shutdown()
     {
         _done.Cancel();
+        _p9Listener?.Dispose();
         _vsock.Close();
         WakeIdle();
         _tasks.DropAll();

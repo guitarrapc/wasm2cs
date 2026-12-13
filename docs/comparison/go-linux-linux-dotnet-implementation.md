@@ -45,7 +45,7 @@
 | コンソール | WASI の fd 0/1/2 | WASI の fd 0/1/2、CLI が stty で raw 端末にする |
 | コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など）。拒否されたら 2 ms ごとに再接続 | 同じ（`GuestProcess.cs` が `internal/session` の移植）。pipes モードのみ |
 | ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
-| ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー | なし |
+| ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー（msize 128 KiB、fid 65,536・開いたファイル 1,024 まで、所有者は uid/gid 1000）。`os.Root` でホストのディレクトリに閉じ込め、inode 番号とリンク数はホストのもの。起動後にゲストの root が `kwbox 9p fsN <path> [ro]` でマウントする | 同じサーバーの移植（`P9Server.cs`）。接続ごとに専用スレッドで応答する。`HostDirFs.cs` は `os.Root` の代わりにパスを 1 要素ずつたどって symlink を拒否し、Linux では開いたファイルを `/proc/self/fd` で確かめる。.NET に inode 番号の API がないので qid はパスのハッシュ、リンク数は 1。rename と hard link は libc を P/Invoke。マウントは最初の `StartProcessAsync` の前に 1 度だけ行う |
 | ファイルのコピー | 埋め込みのゲスト用ヘルパー（Go の arm64 バイナリ）を入れ、その `copy` 役を session で実行する | ゲストの busybox `tar` と `cat` を session で実行する（ヘルパー不要） |
 | pty | session の OPEN で窓の大きさと TERM を渡す。RESIZE フレーム | 同じ。CLI はホストの stdin が尽きたら Ctrl-D を送る |
 | 実行の上限 | `Limits.ExecTimeout`、`MaxExecOutputBytes`（超えたら切断） | `ExecTimeout`、`MaxExecOutputBytes`（超えたら KILL を送り、出力は読み捨てる） |

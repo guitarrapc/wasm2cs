@@ -25,7 +25,7 @@
 | ディストリビューションのイメージ（erofs/ext4、kwroot ラベル） | ✅ `Image`、`OpenImageFile` | 🟡 ディスクとして渡せるが、API は用意していない |
 | ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | 🟡 `ReadFileAsync` / `WriteFileAsync` のみ（ディレクトリ操作、stat、symlink などはなし） |
 | tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
-| ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める） | ❌ |
+| ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める）。任意の `io/fs.FS` もマウントできる | ✅ `MachineConfig.Mounts`（`Mount(hostPath, guestPath, readOnly)`）、CLI `-v <host>:<guest>[:ro]`。9P、パスを 1 要素ずつたどり symlink を通らないことで閉じ込める。ホストのディレクトリのみ（`io/fs.FS` 相当はなし） |
 | ホストの関数をゲストのプログラムとして実行 | ✅ `Program` | ❌ |
 
 ## コンテナと OCI

@@ -39,6 +39,8 @@ public sealed partial class Machine
     public async Task<GuestProcess> StartProcessAsync(GuestCommand command, CancellationToken cancellationToken = default)
     {
         if (Volatile.Read(ref _started) == 0) throw new InvalidOperationException("the machine is not running: call RunAsync first");
+        // The configured mounts are made first, once (their own programs skip this).
+        await PrepareAsync(cancellationToken).ConfigureAwait(false);
         var conn = await DialVsockAsync(GuestProcess.Port, cancellationToken).ConfigureAwait(false);
         using var abandon = cancellationToken.Register(conn.Reset);
         try
