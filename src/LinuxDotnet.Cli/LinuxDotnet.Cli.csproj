@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>linux-dotnet</AssemblyName>
+    <RootNamespace>LinuxDotnet.Cli</RootNamespace>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LinuxDotnet/LinuxDotnet.csproj" />
+  </ItemGroup>
+</Project>
