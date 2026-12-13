@@ -1,0 +1,51 @@
+# wasm2go と wasm2cs の実装対比
+
+仕組みの比較です。何ができるかは [wasm2go-wasm2cs-features.md](wasm2go-wasm2cs-features.md) を参照してください。基準の版は [README](README.md) にあります。
+
+## 変換パイプライン
+
+| 段階 | wasm2go | wasm2cs |
+| --- | --- | --- |
+| バイナリの読み込み | 手書きパーサ。関数本体はバイト列のまま持ち、後で `InstrReader` で読む（`internal/wasm`） | 手書きパーサ。関数本体は範囲（`BodyStart`/`BodyEnd`）だけ持つ（`src/Wasm2Cs/Wasm`） |
+| 中間表現 | SSA。支配木と検証器がある（`internal/ssa`） | なし。命令列から C# を直接出力する（`FunctionEmitter`） |
+| 最適化 | SSA パス群（ConstProp、BranchFold、CSE、MemOpt、DCE など）と葉関数のインライン化 | なし。Roslyn と RyuJIT/ILC に任せる |
+| コードの出力 | SSA → `go/ast` → 整形して出力 | 文字列を組み立てて出力 |
+| 並列化 | なし | 関数本体を `Parallel.For` で並列に生成 |
+| ネイティブ化 | 生成時に `go build -gcflags=-S` を実行し、その出力を `.s` として同梱（gcasm）。独自のレジスタ割り当てを持つ direct-asm もある | 生成物は普通の C#。速度が要るときは ReadyToRun / NativeAOT で事前コンパイルする |
+
+## 関数本体の変換
+
+| 項目 | wasm2go | wasm2cs |
+| --- | --- | --- |
+| オペランドスタック | SSA 値にする。`vN` ローカルに置くか式に埋め込むかは `internal/emit/hoist.go` が決める | 式として畳み込む。副作用や trap があるものは深さごとの一時変数（`i{d}` `j{d}` `f{d}` `d{d}` `r{d}`）に置く |
+| ローカル変数 | SSA 値 | `l{n}` |
+| 制御構造 | if/else、ラベル付き `for`、`switch` に戻す。不可約な CFG や深いネストでは goto に落とす | すべてラベルと `goto`。`br_table` は `switch` |
+| 分岐の値 | SSA の φ | 分岐先の深さの一時変数に代入してから `goto` |
+| 関数の表現 | `FnN(m *Module, ...)` | 静的メソッド `F{index}_{name}(Class m, ...)` |
+| 整数の演算 | ヘルパー（`i32_div_s` など）でゼロ除算とオーバーフローを検査する。定数畳み込みを防ぐ恒等ヘルパーを挟む | `unchecked` の中で C# の演算子を使う。ゼロ除算とオーバーフローは .NET の例外になり、境界で trap に変換する。定数式は `W.DivZero32` などで回避する |
+| 浮動小数→整数（飽和） | ヘルパー | .NET 9 以降の飽和変換をそのまま使う |
+| 浮動小数→整数（trap） | ヘルパーで範囲を検査する | `W` のヘルパーで範囲を検査する |
+| min/max、NaN | ヘルパーで NaN と -0 を扱う | `W.Min` / `W.Max` / `W.Promote` / `W.Demote` で sNaN を quiet にする |
+| 大きな関数 | ループのアウトライン化、大きな定数オフセットを表にまとめる | 特別な処理はない。巨大なメソッドを JIT が最適化しない（MinOpts）問題は ReadyToRun / NativeAOT で避ける |
+
+## メモリ・テーブル・global
+
+| 項目 | wasm2go | wasm2cs |
+| --- | --- | --- |
+| 線形メモリ | `[]byte` と、それを指す `unsafe.Pointer` | `LinearMemory`（mmap または VirtualAlloc で確保したネイティブ領域） |
+| アクセス | `*(*T)(unsafe.Add(base, uintptr(uint32(addr)+off)))`。base はローカルに保持し、grow の後で読み直す | 境界チェックあり：`W.Ea(...)` で検査したアドレス。`--no-bounds-checks`：`*(T*)(M + (uint)a + off)` |
+| ガード領域 | 上限まで PROT_NONE で予約し、さらに 4 GiB + 64 KiB のガードを付ける。フォールトを `debug.SetPanicOnFault` で trap にする | 予約に 4 GiB のガードを付ける。フォールトは trap に変換しない |
+| メモリの拡張 | 予約の中でページを commit する（ヒープ版は配列を伸ばす） | 予約の中で `mprotect` する |
+| テーブル | `[]any`（テーブル 0 のみ） | `Table`。要素は `TableEntry`（関数ポインタ、インスタンス、型 id） |
+| call_indirect | `m.t0[idx].(func(*Module, …) …)(m, …)`。型の不一致は Go の型アサーションの panic | 型 id（`TypeRegistry`）を比べてから `delegate*<object, ...>` で呼ぶ。インスタンスをまたぐ呼び出しもできる |
+| global | `Module` のフィールド `gN` | 普通のフィールド。import するものや、export される mutable なものは `GlobalCell<T>` |
+| データの初期化 | `data.bin` を `//go:embed` | base64、または埋め込みリソースからコンストラクタでコピー |
+
+## import / export と trap
+
+| 項目 | wasm2go | wasm2cs |
+| --- | --- | --- |
+| import | import モジュールごとの interface（例 `EnvImports`）。関数 import のみ | import モジュールごとのネストした interface（例 `IUnkernel`）。メモリ・テーブル・global は `Imports` クラスのプロパティ |
+| export | メソッド。エラーを返すラッパーは mutable global を退避・復元して `recover` する | `[WasmExport("name")]` 付きのインスタンスメンバー |
+| trap の表現 | 文字列の panic、`memoryOutOfBounds{}` | `WasmTrap`。.NET の例外（ゼロ除算、オーバーフロー、範囲外）は呼び出し側が `WasmTrap.From` で変換する |
+| 例外処理 | `panic(&wasmExc{...})` と保留フラグ | 未対応 |

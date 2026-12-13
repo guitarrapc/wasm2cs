@@ -1,0 +1,196 @@
+# wasm2cs
+
+wasm2cs translates a WebAssembly module into C# source code, ahead of time, in the
+spirit of [wasm2go](https://github.com/goccy/wasm2go). The output is plain C# that the
+.NET compiler and runtime optimize like any other code: no interpreter and no runtime
+code generation.
+
+The main use is **linux-dotnet**. It translates [unkernel](https://github.com/pithings/unkernel)'s
+Linux kernel, an arm64 Linux with an emulated CPU built as WebAssembly, into C#. It then
+boots that kernel inside a .NET process, the way
+[go-linux](https://github.com/goccy/go-linux) does for Go.
+
+```
+$ linux-dotnet -c 'uname -a'
+Linux (none) 7.3.8+ #1 ... aarch64 GNU/Linux
+```
+
+日本語の説明は[下](#日本語)にあります。
+
+## Requirements
+
+- .NET 11 SDK
+- Linux, macOS or Windows on x64 or arm64. Linear memory is reserved with mmap or
+  VirtualAlloc.
+
+## wasm2cs
+
+```
+dotnet run --project src/Wasm2Cs.Cli -- -i module.wasm -o Generated -n MyApp.Wasm -c Module
+```
+
+| option | meaning |
+| --- | --- |
+| `-i <file>` | input `.wasm` |
+| `-o <dir>` | output directory, one main file plus `{Class}.Functions{N}.cs` parts |
+| `-n <ns>` / `-c <class>` | namespace and class name of the generated module |
+| `--no-bounds-checks` | access memory without bounds checks; requires a guarded `LinearMemory` (reservation plus 4 GiB guard) |
+| `--data inline\|resource` | data segments as base64 in source, or as an embedded resource `{Class}.data.bin` |
+| `--custom-section name=file` | also write a custom section's bytes to a file |
+| `--internal` | make the generated types internal |
+| `--no-names` | do not use the name section for method names |
+| `--max-file-size <MiB>` | split output files at about this size (default 4) |
+
+The generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
+the following:
+
+- linear memory
+- tables and typed function references
+- traps
+- numeric helpers with wasm semantics
+
+### Supported features
+
+- WebAssembly 2.0 core: mutable globals, non-trapping float-to-int conversion, sign
+  extension, multi-value, bulk memory and reference types.
+- Imports and exports of functions, memories, tables and globals.
+- Not yet supported: threads, SIMD, exception handling, GC, tail calls and memory64.
+
+### How it is translated
+
+- Each function becomes a static method.
+- The operand stack is folded into C# expressions. Values that must be kept are
+  stored in typed temporaries.
+- Blocks, loops and branches become labels and `goto`. `br_table` becomes `switch`.
+- Bodies run inside `unchecked`. .NET's saturating float-to-int conversion
+  provides `trunc_sat`.
+- Division-by-zero and overflow exceptions are mapped to wasm traps.
+- `call_indirect` checks the signature id and calls through a function pointer.
+- Imports become interfaces that the host implements. Exports become instance members
+  marked `[WasmExport]`.
+
+### Tests
+
+The tests run the official WebAssembly 2.0 core spec scripts (tag `wg-2.0`, converted with
+wabt's `wast2json`) against translated and Roslyn-compiled modules:
+
+```
+scripts/prepare-spectest.sh            # writes .cache/spectest
+WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
+```
+
+All 90 scripts pass. Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.
+
+## linux-dotnet
+
+```
+scripts/gen-kernel.sh                  # download unkernel (sha256 pinned), translate into src/LinuxDotnet.Kernel/Generated
+dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
+out/linux-dotnet                       # interactive busybox shell; Ctrl-] stops the machine
+```
+
+| option | meaning |
+| --- | --- |
+| `-m <MiB>` | guest memory (default 256) |
+| `--cmdline <text>` | kernel command line (default from the kernel bundle) |
+| `--initrd <file>` | initramfs (cpio) instead of the bundled busybox one |
+| `--disk <file>` / `--disk-ro <file>` | attach a block device |
+| `-c, --command <cmd>` | run a command at the prompt, then power off |
+| `--timeout <sec>` | stop the machine after this many seconds |
+
+The host library `src/LinuxDotnet` (`Machine`, `MachineConfig`) can be used directly:
+
+```csharp
+using var machine = new LinuxDotnet.Machine(new LinuxDotnet.MachineConfig { Console = Console.OpenStandardOutput() });
+machine.Input.Enqueue("uname -a\n"u8.ToArray());
+var exit = await machine.RunAsync();
+```
+
+### Host side
+
+The host implements the kernel's imports, the same ABI that go-linux implements:
+
+- A WASI subset: console, clock, random, the initrd file, and idle poll.
+- Context switches: one .NET thread per kernel stack, with a semaphore handoff in
+  `wasm_switch_to`.
+- An IRQ word that the host ORs bits into.
+- Block devices.
+- Absent devices answer `ENODEV`.
+
+### Performance
+
+The kernel is 15,395 wasm functions, about 53 MB of C#. Roslyn compiles it in about 75
+seconds.
+
+Use `dotnet publish` (ReadyToRun) rather than `dotnet run`. The emulator's
+dispatch functions are very large, and the JIT compiles methods over its size limits
+without optimization (MinOpts). ReadyToRun compiles them ahead of time with full
+optimization. NativeAOT also works and produces a single binary of about 20 MB:
+
+```
+dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 -p:PublishAot=true -o out-aot
+```
+
+Times measured inside the guest:
+
+| | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
+| --- | --- | --- |
+| linux-dotnet, `dotnet run` (JIT) | 3.5 s | 1.8 s |
+| linux-dotnet, published (ReadyToRun) | 2.2 s | 1.0 s |
+| linux-dotnet, NativeAOT (`-p:PublishAot=true`) | 2.3 s | 1.0 s |
+| go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
+
+## Comparison with wasm2go and go-linux
+
+Feature and implementation tables (in Japanese) are in [docs/comparison](docs/comparison/README.md). They are updated together with the code.
+
+## Layout
+
+| path | contents |
+| --- | --- |
+| `src/Wasm2Cs` | parser and C# code generator (library) |
+| `src/Wasm2Cs.Cli` | `wasm2cs` command-line tool |
+| `src/Wasm2Cs.Runtime` | runtime used by generated code |
+| `src/LinuxDotnet.Kernel` | the translated kernel (generated by `scripts/gen-kernel.sh`) |
+| `src/LinuxDotnet` | host: devices, tasks, `Machine` |
+| `src/LinuxDotnet.Cli` | `linux-dotnet` command |
+| `tests/Wasm2Cs.Tests` | spec test runner |
+
+---
+
+## 日本語
+
+wasm2cs は WebAssembly モジュールを事前に C# ソースへ変換するツールです。発想は
+[wasm2go](https://github.com/goccy/wasm2go) と同じです。生成されるのは普通の C# で、
+.NET のコンパイラと JIT/AOT がそのまま最適化します。
+
+**linux-dotnet** は [go-linux](https://github.com/goccy/go-linux) の .NET 版です。
+[unkernel](https://github.com/pithings/unkernel) の Linux カーネル（arm64 の CPU
+エミュレータ込みの wasm）を wasm2cs で C# に変換し、.NET プロセスの中で起動します。
+
+### 使い方
+
+```
+scripts/gen-kernel.sh            # カーネル wasm を取得（sha256 固定）して C# に変換
+dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
+out/linux-dotnet                 # busybox シェル。Ctrl-] で停止
+out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了
+```
+
+性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
+デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で
+コンパイルします。ReadyToRun なら事前コンパイル時に完全に最適化されます。この
+構成では go-linux より速く動きます（上の表を参照）。
+
+### wasm2go / go-linux との対比
+
+機能対比表と実装対比表を [docs/comparison](docs/comparison/README.md) に置いています。実装を進めるたびに更新します。
+
+### テスト
+
+```
+scripts/prepare-spectest.sh
+WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
+```
+
+WebAssembly 2.0 コア仕様のテストスクリプト 90 本がすべて通ります。

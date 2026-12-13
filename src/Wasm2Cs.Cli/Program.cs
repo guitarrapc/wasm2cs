@@ -1,0 +1,86 @@
+using System.Diagnostics;
+using Wasm2Cs;
+using Wasm2Cs.CodeGen;
+using Wasm2Cs.Wasm;
+
+const string Usage = """
+    usage: wasm2cs -i <module.wasm> -o <output directory> [options]
+
+    options:
+      -n, --namespace <ns>        namespace of the generated code (default: Wasm)
+      -c, --class <name>          name of the generated class (default: Module)
+          --no-bounds-checks      trust the module: no check per memory access; the memory
+                                  is a guarded reservation and an out of bounds access
+                                  ends the process
+          --data <inline|resource>
+                                  where data segments go (default: inline); resource writes
+                                  <class>.data.bin, to embed with that LogicalName
+          --custom-section <name>=<file>
+                                  also write the custom section <name> to <file>
+          --internal              make the generated types internal
+          --no-names              do not use the name section for method names
+          --max-file-size <MiB>   approximate size of each generated file (default: 4)
+    """;
+
+string? input = null, output = null;
+var options = new TranslateOptions();
+var customs = new List<(string Name, string File)>();
+try
+{
+    for (int i = 0; i < args.Length; i++)
+    {
+        string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
+        switch (args[i])
+        {
+            case "-i" or "--input": input = Next(); break;
+            case "-o" or "--output": output = Next(); break;
+            case "-n" or "--namespace": options.Namespace = Next(); break;
+            case "-c" or "--class": options.ClassName = Next(); break;
+            case "--no-bounds-checks": options.BoundsChecks = false; break;
+            case "--data":
+                options.DataMode = Next() switch
+                {
+                    "inline" => DataMode.Inline,
+                    "resource" => DataMode.Resource,
+                    var v => throw new ArgumentException($"unknown data mode {v}"),
+                };
+                break;
+            case "--custom-section":
+                {
+                    var v = Next();
+                    int eq = v.IndexOf('=');
+                    if (eq <= 0) throw new ArgumentException("--custom-section takes <name>=<file>");
+                    customs.Add((v[..eq], v[(eq + 1)..]));
+                    break;
+                }
+            case "--internal": options.Public = false; break;
+            case "--no-names": options.UseNames = false; break;
+            case "--max-file-size": options.MaxFileChars = int.Parse(Next()) << 20; break;
+            case "-h" or "--help": Console.WriteLine(Usage); return 0;
+            default: throw new ArgumentException($"unknown argument {args[i]}");
+        }
+    }
+    if (input == null || output == null) throw new ArgumentException("-i and -o are required");
+}
+catch (ArgumentException e)
+{
+    Console.Error.WriteLine("wasm2cs: " + e.Message);
+    Console.Error.WriteLine(Usage);
+    return 2;
+}
+
+var sw = Stopwatch.StartNew();
+var bytes = File.ReadAllBytes(input);
+var module = Parser.Parse(bytes);
+foreach (var (name, file) in customs)
+{
+    var section = module.Customs.FirstOrDefault(c => c.Name == name) ?? throw new InvalidOperationException($"no custom section {name}");
+    File.WriteAllBytes(file, module.CustomSectionBytes(section).ToArray());
+}
+var result = ModuleEmitter.Translate(module, options);
+Directory.CreateDirectory(output);
+foreach (var (name, text) in result.Sources) File.WriteAllText(Path.Combine(output, name), text);
+foreach (var (name, data) in result.Binaries) File.WriteAllBytes(Path.Combine(output, name), data);
+long chars = result.Sources.Values.Sum(s => (long)s.Length);
+Console.Error.WriteLine($"wasm2cs: {module.Functions.Count} functions -> {result.Sources.Count} files, {chars / 1024} KiB of C# in {sw.Elapsed.TotalSeconds:F1}s");
+return 0;

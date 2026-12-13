@@ -1,0 +1,52 @@
+# go-linux と linux-dotnet の実装対比
+
+仕組みの比較です。何ができるかは [go-linux-linux-dotnet-features.md](go-linux-linux-dotnet-features.md) を参照してください。基準の版は [README](README.md) にあります。
+
+## カーネルの用意
+
+| 項目 | go-linux | linux-dotnet |
+| --- | --- | --- |
+| 元の wasm | unkernel `unkernel-up.wasm` v0.3.0-261207-8a09fc1（SHA-256 で固定） | 同じ |
+| 前処理 | linux-wasm の `kwslots` で `kw_run` や TLB フラッシュを差し替え可能なテーブルスロット（8622–8625）経由に書き換える | なし（そのまま変換） |
+| 変換 | wasm2go v0.7.0 → `github.com/goccy/linuxwasm2go`（p0–p6 の約 480 MB の Go） | `scripts/gen-kernel.sh` で wasm2cs → `src/LinuxDotnet.Kernel/Generated`（約 53 MB の C#、14 ファイル） |
+| 配布 | 生成済みの Go モジュールを依存として取得 | 生成物はリポジトリに入れず、ビルド前に生成する |
+| initramfs とコマンドライン | カスタムセクションから取り出して埋め込む | 同じ（埋め込みリソース） |
+| ビルド時間 | Go コンパイラによる | Roslyn で約 75 s、ReadyToRun 込みの publish で約 2 分 |
+
+## ホスト ABI
+
+| import | go-linux | linux-dotnet |
+| --- | --- | --- |
+| `fd_write` | fd 1/2 をコンソールへ | fd 1 をコンソールへ、fd 2 はパニック文として保持 |
+| `fd_read` | キューにあるコンソール入力 | 同じ（空なら EAGAIN） |
+| `path_open` など | 読み取り専用の preopen ディレクトリに "initrd" だけを置く | 同じ（fd 3） |
+| `clock_time_get` | 時計、停止点、IRQ 配送点を兼ねる | 時計と IRQ 配送 |
+| `poll_oneoff` | アイドル待ち（タイマー、wake チャネル、done を select） | アイドル待ち（`SemaphoreSlim` をタイムアウト付きで待つ） |
+| `random_get` | crypto/rand | `RandomNumberGenerator` |
+| `proc_exit` | 停止またはパニック | 同じ（253 はパニック） |
+| `wasm_switch_to` | 下の「タスク切り替え」を参照 | 下の「タスク切り替え」を参照 |
+| ブロックデバイス | 同期処理。`submit` で全部済ませ、`reap` は 0 | 同じ方式 |
+| ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | `net_init` が -1（デバイスなし） |
+| vsock（`vsock_*`） | 実装あり（virtio-vsock のパケット、クレジット制御） | 初期化だけ成功させ、送受信は捨てる |
+| `snapshot_point` | 実装あり | EBUSY |
+| `kw_host_jit_*` | RegionJIT の実装 | `caps` が 0（JIT なし） |
+| その他のドライバ | ENODEV | ENODEV |
+
+## 実行の仕組み
+
+| 項目 | go-linux | linux-dotnet |
+| --- | --- | --- |
+| タスク切り替え | カーネルのスタックごとに `iter.Pull` のコルーチン。ドライバのループが次のスタックを再開する | カーネルのスタックごとに OS スレッド（スタック 256 MB）。`SemaphoreSlim` で実行権を渡す |
+| 新しいタスク | 新しいコルーチンで `RetFromFork` を呼ぶ | 新しいスレッドで `ret_from_fork(prev, next)` を呼ぶ |
+| 停止 | `stackDropped` の panic で各スタックを巻き戻す。ステップ上限（65,536）で割り込む | `StackDropped` 例外で各スレッドを巻き戻す |
+| IRQ | ホストのゴルーチンがアトミック変数に OR し、時計・poll・yield のときにゲストの IRQ ワードへ写す | ホスト側でビットを貯め、カーネルスレッドがゲストの IRQ ワードへ OR する |
+| メモリ | `MemoryBytes` を wasm ページに丸めて予約し、そこまで grow して上限を固定する | 同じ方針（`LinearMemory` を予約サイズで作り、grow する） |
+| 境界チェック | ガードページ（フォールトを trap に変換） | `--no-bounds-checks` とガード領域（フォールトはプロセスの終了） |
+| コンソール | WASI の fd 0/1/2 | WASI の fd 0/1/2、CLI が stty で raw 端末にする |
+| コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など） | コンソールにコマンドを入力し、プロンプトを検出して `poweroff -f` を送る |
+| ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
+| ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー | なし |
+| スナップショット | IRQ でカーネルを停止させ、空きページ表を受け取って使用中のページだけ保存する。復元は新しいインスタンスに書き戻して `kw_resume` から再開する | なし |
+| OCI イメージ | レジストリクライアント、レイヤーを erofs に変換してキャッシュ | なし |
+| ゲスト用 JIT | RegionJIT：kwemu が出す wasm をホストが arm64 にコンパイル。BasicBlockJIT：ゲストの arm64 ブロックをホストの arm64 に変換 | なし |
+| ホスト側コードの最適化 | Go コンパイラ（gcasm でアセンブリとして同梱） | ReadyToRun または NativeAOT。JIT だけだと巨大メソッドが MinOpts になり約 1.6 倍遅い |

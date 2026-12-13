@@ -1,0 +1,172 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+
+namespace Wasm2Cs.Runtime;
+
+/// <summary>Helpers that generated code calls (imported with <c>using static</c>).</summary>
+public static unsafe class W
+{
+    // ---- traps ----
+
+    public static WasmTrap Unreachable() => new(WasmTrap.Unreachable);
+
+    [DoesNotReturn]
+    public static void Trap(string message) => throw new WasmTrap(message);
+
+    [DoesNotReturn]
+    public static T Trap<T>(string message) => throw new WasmTrap(message);
+
+    // ---- integer arithmetic ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int RemS(int a, int b) => b == -1 ? 0 : a % b;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long RemS(long a, long b) => b == -1 ? 0 : a % b;
+
+    /// <summary>Signed division by the constant -1.</summary>
+    public static int DivS32(int a) => a == int.MinValue ? throw new WasmTrap(WasmTrap.IntegerOverflow) : -a;
+
+    /// <summary>Signed division by the constant -1.</summary>
+    public static long DivS64(long a) => a == long.MinValue ? throw new WasmTrap(WasmTrap.IntegerOverflow) : -a;
+
+    public static int DivZero32() => throw new WasmTrap(WasmTrap.IntegerDivideByZero);
+    public static long DivZero64() => throw new WasmTrap(WasmTrap.IntegerDivideByZero);
+
+    // ---- trapping float to integer conversions ----
+
+    public static int I32TruncS(float x)
+    {
+        if (float.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 2147483648f || x < -2147483648f) Trap(WasmTrap.IntegerOverflow);
+        return (int)x;
+    }
+
+    public static int I32TruncU(float x)
+    {
+        if (float.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 4294967296f || x <= -1f) Trap(WasmTrap.IntegerOverflow);
+        return (int)(uint)x;
+    }
+
+    public static int I32TruncS(double x)
+    {
+        if (double.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 2147483648d || x <= -2147483649d) Trap(WasmTrap.IntegerOverflow);
+        return (int)x;
+    }
+
+    public static int I32TruncU(double x)
+    {
+        if (double.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 4294967296d || x <= -1d) Trap(WasmTrap.IntegerOverflow);
+        return (int)(uint)x;
+    }
+
+    public static long I64TruncS(float x)
+    {
+        if (float.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 9223372036854775808f || x < -9223372036854775808f) Trap(WasmTrap.IntegerOverflow);
+        return (long)x;
+    }
+
+    public static long I64TruncU(float x)
+    {
+        if (float.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 18446744073709551616f || x <= -1f) Trap(WasmTrap.IntegerOverflow);
+        return (long)(ulong)x;
+    }
+
+    public static long I64TruncS(double x)
+    {
+        if (double.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 9223372036854775808d || x < -9223372036854775808d) Trap(WasmTrap.IntegerOverflow);
+        return (long)x;
+    }
+
+    public static long I64TruncU(double x)
+    {
+        if (double.IsNaN(x)) Trap(WasmTrap.InvalidConversion);
+        if (x >= 18446744073709551616d || x <= -1d) Trap(WasmTrap.IntegerOverflow);
+        return (long)(ulong)x;
+    }
+
+    // ---- float helpers with wasm semantics ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Nearest(float x) => MathF.Round(x, MidpointRounding.ToEven);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Nearest(double x) => Math.Round(x, MidpointRounding.ToEven);
+
+    // NaN results must be quiet (arithmetic) NaNs: Math.Min/Max return a NaN operand as is, and
+    // the JIT may fold float→double→float away, so these quiet them explicitly.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Min(float a, float b) => float.IsNaN(a) || float.IsNaN(b) ? a + b : Math.Min(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Max(float a, float b) => float.IsNaN(a) || float.IsNaN(b) ? a + b : Math.Max(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Min(double a, double b) => double.IsNaN(a) || double.IsNaN(b) ? a + b : Math.Min(a, b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Max(double a, double b) => double.IsNaN(a) || double.IsNaN(b) ? a + b : Math.Max(a, b);
+
+    public static double Promote(float x) =>
+        float.IsNaN(x) ? BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(x) | 0x0008000000000000) : x;
+
+    public static float Demote(double x) =>
+        double.IsNaN(x) ? BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits((float)x) | 0x00400000) : (float)x;
+
+    // ---- memory ----
+
+    /// <summary>The address of an access of <paramref name="size"/> bytes, bounds checked.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte* Ea(LinearMemory mem, uint addr, ulong offset, ulong size)
+    {
+        ulong ea = addr + offset;
+        if (ea + size > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        return mem.Base + ea;
+    }
+
+    public static void Fill(LinearMemory mem, uint dst, int value, uint n)
+    {
+        if ((ulong)dst + n > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        Unsafe.InitBlockUnaligned(mem.Base + dst, (byte)value, n);
+    }
+
+    public static void Copy(LinearMemory dstMem, uint dst, LinearMemory srcMem, uint src, uint n)
+    {
+        if ((ulong)dst + n > dstMem.Size || (ulong)src + n > srcMem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        Buffer.MemoryCopy(srcMem.Base + src, dstMem.Base + dst, n, n);
+    }
+
+    /// <summary>memory.init from a data segment (<c>null</c> once dropped).</summary>
+    public static void Init(LinearMemory mem, uint dst, byte[]? data, uint src, uint n)
+    {
+        ulong len = (ulong)(data?.Length ?? 0);
+        if ((ulong)src + n > len || (ulong)dst + n > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        if (n == 0) return;
+        fixed (byte* p = &data![src])
+            Buffer.MemoryCopy(p, mem.Base + dst, n, n);
+    }
+
+    /// <summary>Writes an active data segment at instantiation.</summary>
+    public static void InitActive(LinearMemory mem, ulong dst, ReadOnlySpan<byte> data)
+    {
+        if (dst + (ulong)data.Length > mem.Size) Trap(WasmTrap.MemoryOutOfBounds);
+        data.CopyTo(new Span<byte>(mem.Base + dst, data.Length));
+    }
+
+    // ---- tables ----
+
+    public static void TableInitActive(Table t, uint dst, object?[] items)
+    {
+        if ((ulong)dst + (ulong)items.Length > t.Size) Trap(WasmTrap.TableOutOfBounds);
+        t.Init(dst, items, 0, (uint)items.Length);
+    }
+
+    public static int RefIsNull(object? r) => r is null ? 1 : 0;
+}
