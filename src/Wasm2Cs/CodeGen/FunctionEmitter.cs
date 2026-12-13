@@ -31,7 +31,7 @@ internal sealed class FunctionEmitter
     private readonly int _end;
     private int _pos;
 
-    private readonly StringBuilder _sb = new();
+    private StringBuilder _sb = new();
     private readonly List<Val> _stack = [];
     private readonly List<Ctrl> _ctrls = [];
     private readonly SortedSet<string> _temps = new(StringComparer.Ordinal);
@@ -39,6 +39,32 @@ internal sealed class FunctionEmitter
     private readonly HashSet<int> _memsUsed = [];
     private bool _unreachable;
     private int _labels;
+
+    // Outlining: blocks and loops (by the offset of their opcode) emitted as methods of their own.
+    private HashSet<int> _outline = [];
+    private int _noOutlineAt = -1;
+    private readonly List<Region> _regions = [];
+    private int _regionCount;
+    private readonly StringBuilder _extra = new();
+    private readonly SortedSet<string> _frameVars = new(StringComparer.Ordinal);
+    private const string SyncMarker = "\u0001SYNC\u0001";
+    private const string MemsMarker = "\u0001MEMS\u0001";
+
+    /// <summary>A block or loop being emitted as a method of its own.</summary>
+    private sealed class Region
+    {
+        public int Boundary;              // _ctrls below this index are outside the region
+        public string Name = "";
+        public readonly List<Ctrl> Exits = []; // outside targets, exit code = index + 1
+        public bool Returns;              // the region returns from the function (exit code -1)
+
+        public int ExitCode(Ctrl target)
+        {
+            int i = Exits.IndexOf(target);
+            if (i < 0) { Exits.Add(target); i = Exits.Count - 1; }
+            return i + 1;
+        }
+    }
 
     private readonly struct Val(string expr, ValType type, string[] refs, bool isBool = false, bool isConst = false)
     {
@@ -82,12 +108,10 @@ internal sealed class FunctionEmitter
     public string Emit()
     {
         _ctrls.Add(new Ctrl { Kind = CtrlKind.Func, Height = 0, Results = _type.Results });
+        if (_mod.Options.OutlineThreshold > 0 && _end - _pos > _mod.Options.OutlineThreshold)
+            _outline = SelectRegions(_mod.Options.OutlineThreshold);
         var r = new WasmReader(_code.AsSpan(0, _end), _pos);
-        while (_ctrls.Count > 0)
-        {
-            if (r.AtEnd) throw new WasmFormatException($"function {_funcIndex}: unexpected end of body");
-            Instr(ref r);
-        }
+        while (_ctrls.Count > 0) Step(ref r);
         if (r.Position != _end) throw new WasmFormatException($"function {_funcIndex}: code after the final end");
 
         var outSb = new StringBuilder(_sb.Length + 1024);
@@ -109,16 +133,263 @@ internal sealed class FunctionEmitter
             outSb.Append(string.Join(", ", group.Select(t => t + " = " + ModuleEmitter.Zero(group.Key))));
             outSb.Append(";\n");
         }
+        string mems = MemoryDeclarations();
+        outSb.Append(mems);
+        if (_regionCount > 0) outSb.Append("            ").Append(FrameName).Append(" f = default;\n");
+        outSb.Append(_sb);
+        outSb.Append("        }\n    }\n");
+        if (_regionCount > 0)
+        {
+            outSb.Append(_extra.Replace(MemsMarker, mems));
+            outSb.Append("    internal struct ").Append(FrameName).Append("\n    {\n");
+            foreach (var v in _frameVars)
+                outSb.Append("        public ").Append(ModuleEmitter.CsType(VarType(v))).Append(' ').Append(v).Append(";\n");
+            for (int i = 0; i < _type.Results.Length; i++)
+                outSb.Append("        public ").Append(ModuleEmitter.CsType(_type.Results[i])).Append(" ret").Append(i).Append(";\n");
+            outSb.Append("    }\n");
+        }
+        return outSb.ToString();
+    }
+
+    private string MemoryDeclarations()
+    {
+        var sb = new StringBuilder();
         foreach (int mem in _memsUsed.Order())
         {
             if (_mod.Options.BoundsChecks)
-                outSb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
+                sb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
             else
-                outSb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");
+                sb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");
         }
-        outSb.Append(_sb);
-        outSb.Append("        }\n    }\n");
-        return outSb.ToString();
+        return sb.ToString();
+    }
+
+    // ------------------------------------------------------------------ outlining
+
+    private string FrameName => _mod.FuncName(_funcIndex) + "_Frame";
+    private const string RegionExit = "Lexit";
+
+    private void Step(ref WasmReader r)
+    {
+        if (r.AtEnd) throw new WasmFormatException($"function {_funcIndex}: unexpected end of body");
+        if (!_unreachable && _outline.Count > 0 && r.Position != _noOutlineAt && _outline.Contains(r.Position))
+            EmitRegion(ref r);
+        else
+            Instr(ref r);
+    }
+
+    private ValType VarType(string v) =>
+        _tempTypes.TryGetValue(v, out var t) ? t : _localTypes[int.Parse(v.AsSpan(1), CultureInfo.InvariantCulture)];
+
+    /// <summary>The locals and temps a piece of emitted code names, in order.</summary>
+    private List<string> VarsIn(string code)
+    {
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+        int i = 0;
+        while (i < code.Length)
+        {
+            char ch = code[i];
+            if (char.IsAsciiLetter(ch) || ch == '_')
+            {
+                int s = i;
+                while (i < code.Length && (char.IsAsciiLetterOrDigit(code[i]) || code[i] == '_')) i++;
+                if (s > 0 && code[s - 1] == '.') continue; // a member, as in f.l3 or m.Mem0
+                var id = code.AsSpan(s, i - s);
+                if (id.Length >= 2 && id[0] == 'l' && int.TryParse(id[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int x) && x < _localTypes.Length)
+                    found.Add(id.ToString());
+                else if (_temps.Contains(id.ToString()))
+                    found.Add(id.ToString());
+            }
+            else if (char.IsAsciiDigit(ch))
+            {
+                while (i < code.Length && (char.IsAsciiLetterOrDigit(code[i]) || code[i] == '_' || code[i] == '.')) i++;
+            }
+            else if (ch == '"')
+            {
+                i++;
+                while (i < code.Length && code[i] != '"') i += code[i] == '\\' ? 2 : 1;
+                i++;
+            }
+            else i++;
+        }
+        return [.. found];
+    }
+
+    /// <summary>
+    /// Emits the block or loop that starts at the reader as a method of its own, and a call to it
+    /// here. The function's locals and temps reach it through a frame struct passed by reference:
+    /// the caller stores those the region names before the call and loads them after. A branch out
+    /// of the region returns its target's exit code, which the caller turns into the branch.
+    /// </summary>
+    private void EmitRegion(ref WasmReader r)
+    {
+        MaterializeAll();
+        var reg = new Region { Boundary = _ctrls.Count, Name = _mod.FuncName(_funcIndex) + "_o" + (_regionCount++).ToString(CultureInfo.InvariantCulture) };
+        var outer = _sb;
+        var sb = new StringBuilder();
+        _sb = sb;
+        _regions.Add(reg);
+        _noOutlineAt = r.Position;
+        Instr(ref r);
+        _noOutlineAt = -1;
+        while (_ctrls.Count > reg.Boundary) Step(ref r);
+        bool falls = !_unreachable;
+        if (falls) Line("rc = 0;");
+        else Line("throw W.Unreachable();");
+        Line(RegionExit + ":;");
+        Line(SyncMarker + "return rc;");
+        _regions.RemoveAt(_regions.Count - 1);
+        _sb = outer;
+
+        string body = sb.ToString();
+        var vars = VarsIn(body);
+        _frameVars.UnionWith(vars);
+        string store = string.Concat(vars.Select(v => "f." + v + " = " + v + "; "));
+        string load = string.Concat(vars.Select(v => v + " = f." + v + "; "));
+        body = body.Replace(SyncMarker, store);
+
+        _extra.Append("    internal static int ").Append(reg.Name).Append('(').Append(_mod.ClassName).Append(" m, ref ").Append(FrameName).Append(" f)\n    {\n        unchecked\n        {\n");
+        foreach (var v in vars)
+            _extra.Append("            ").Append(ModuleEmitter.CsType(VarType(v))).Append(' ').Append(v).Append(" = f.").Append(v).Append(";\n");
+        _extra.Append("            int rc;\n").Append(MemsMarker).Append(body).Append("        }\n    }\n");
+
+        string code = "rc" + reg.Name[(reg.Name.LastIndexOf('_') + 2)..];
+        if (store.Length > 0) Line(store.TrimEnd());
+        Line("int " + code + " = " + reg.Name + "(m, ref f);");
+        if (load.Length > 0) Line(load.TrimEnd());
+        if (reg.Exits.Count > 0 || reg.Returns)
+        {
+            Line("switch (" + code + ")");
+            Line("{");
+            for (int i = 0; i < reg.Exits.Count; i++)
+                Line("case " + (i + 1).ToString(CultureInfo.InvariantCulture) + ": " + JumpTo(reg.Exits[i]));
+            if (reg.Returns) Line("case -1: " + JumpTo(_ctrls[0]));
+            Line("}");
+        }
+    }
+
+    /// <summary>
+    /// The jump to a target after a region returned its exit code: the region has already put
+    /// the branch values (or the function's results) in place.
+    /// </summary>
+    private string JumpTo(Ctrl target)
+    {
+        if (_regions.Count > 0 && _ctrls.IndexOf(target) < _regions[^1].Boundary)
+        {
+            var reg = _regions[^1];
+            // Every exit shares the region's one epilogue, which stores the frame: braced, since a
+            // br_if puts this on one line.
+            string code = target.Kind == CtrlKind.Func ? "-1" : reg.ExitCode(target).ToString(CultureInfo.InvariantCulture);
+            if (target.Kind == CtrlKind.Func) reg.Returns = true;
+            return "{ rc = " + code + "; goto " + RegionExit + "; }";
+        }
+        if (target.Kind == CtrlKind.Func)
+        {
+            int n = _type.Results.Length;
+            if (n == 0) return "return;";
+            if (n == 1) return "return f.ret0;";
+            return "return (" + string.Join(", ", Enumerable.Range(0, n).Select(i => "f.ret" + i.ToString(CultureInfo.InvariantCulture))) + ");";
+        }
+        target.Targeted = true;
+        return "goto " + target.Label + ";";
+    }
+
+    private sealed class Node(int start, byte op)
+    {
+        public readonly int Start = start;
+        public readonly byte Op = op;
+        public int End;
+        public readonly List<Node> Children = [];
+        public int Size => End - Start;
+    }
+
+    /// <summary>Picks the blocks and loops to outline.</summary>
+    private HashSet<int> SelectRegions(int threshold)
+    {
+        var chosen = new HashSet<int>();
+        var root = new Node(_pos, 0);
+        var open = new List<Node> { root };
+        var r = new WasmReader(_code.AsSpan(0, _end), _pos);
+        try
+        {
+            while (!r.AtEnd && open.Count > 0)
+            {
+                int at = r.Position;
+                byte op = r.ReadByte();
+                switch (op)
+                {
+                    case 0x02: case 0x03: case 0x04:
+                        {
+                            byte b = r.PeekByte();
+                            if (b == 0x40 || b >= 0x6F) r.ReadByte(); else r.ReadS33();
+                            open.Add(new Node(at, op));
+                            break;
+                        }
+                    case 0x05: break;
+                    case 0x0B:
+                        {
+                            var n = open[^1];
+                            open.RemoveAt(open.Count - 1);
+                            n.End = r.Position;
+                            if (open.Count > 0) open[^1].Children.Add(n);
+                            break;
+                        }
+                    default: SkipImmediates(op, ref r); break;
+                }
+            }
+        }
+        catch (NotSupportedException)
+        {
+            return [];
+        }
+        if (threshold <= 1)
+        {
+            // Every block and loop: the stress mode of the tests.
+            Every(root);
+            return chosen;
+        }
+        // Greedy, largest first: whole loops and blocks that fit under the threshold move out in
+        // one piece (so a hot loop runs inside one call), until what is left fits too. A chosen
+        // node's descendants are not considered: regions do not nest.
+        var nodes = new List<Node>();
+        Collect(root, nodes);
+        nodes.Sort((x, y) => y.Size.CompareTo(x.Size));
+        var inside = new HashSet<Node>();
+        int left = root.Size;
+        foreach (var n in nodes)
+        {
+            if (left <= threshold) break;
+            if (n.Size > threshold || n.Op == 0x04 || inside.Contains(n)) continue;
+            if (n.Size < threshold / 16) break;
+            chosen.Add(n.Start);
+            left -= n.Size - 16;
+            Mark(n);
+        }
+        return chosen;
+
+        void Every(Node n)
+        {
+            foreach (var c in n.Children) Every(c);
+            if (n != root && n.Op != 0x04) chosen.Add(n.Start);
+        }
+
+        static void Collect(Node n, List<Node> into)
+        {
+            foreach (var c in n.Children)
+            {
+                into.Add(c);
+                Collect(c, into);
+            }
+        }
+
+        void Mark(Node n)
+        {
+            foreach (var c in n.Children)
+            {
+                inside.Add(c);
+                Mark(c);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ emission helpers
@@ -273,7 +544,21 @@ internal sealed class FunctionEmitter
     {
         // Emits copies into a buffer so br_if can wrap them.
         var saved = _sb.Length;
-        if (target.Kind == CtrlKind.Func)
+        if (_regions.Count > 0 && _ctrls.IndexOf(target) < _regions[^1].Boundary)
+        {
+            // A branch out of the region being outlined: values in place, then its exit code.
+            if (target.Kind == CtrlKind.Func)
+            {
+                int n = _type.Results.Length, top = _stack.Count;
+                for (int i = 0; i < n; i++) Line("f.ret" + i.ToString(CultureInfo.InvariantCulture) + " = " + AsValue(_stack[top - n + i]) + ";");
+            }
+            else
+            {
+                CopyBranchValues(target);
+            }
+            Line(JumpTo(target));
+        }
+        else if (target.Kind == CtrlKind.Func)
         {
             Line(ReturnStatement());
         }
@@ -536,7 +821,7 @@ internal sealed class FunctionEmitter
             case 0x0C: Branch(r.ReadU32()); break;
             case 0x0D: BranchIf(r.ReadU32()); break;
             case 0x0E: BranchTable(ref r); break;
-            case 0x0F: Line(ReturnStatement()); EnterUnreachable(); break;
+            case 0x0F: _sb.Append(BranchCode(_ctrls[0])); EnterUnreachable(); break;
             case 0x10: Call((int)r.ReadU32()); break;
             case 0x11: CallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
             case 0x1A: Pop(); break;

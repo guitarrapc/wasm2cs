@@ -20,6 +20,7 @@ const string Usage = """
           --internal              make the generated types internal
           --no-names              do not use the name section for method names
           --max-file-size <MiB>   approximate size of each generated file (default: 4)
+          --outline <bytes>       outline blocks and loops of functions above this wasm size (default: 16000; 0: off)
     """;
 
 string? input = null, output = null;
@@ -55,6 +56,7 @@ try
                 }
             case "--internal": options.Public = false; break;
             case "--no-names": options.UseNames = false; break;
+            case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--max-file-size": options.MaxFileChars = int.Parse(Next()) << 20; break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");

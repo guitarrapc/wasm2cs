@@ -30,7 +30,14 @@ public sealed class SpecTests(ITestOutputHelper output)
 
     [Theory]
     [MemberData(nameof(Scripts))]
-    public void Run(string name)
+    public void Run(string name) => RunScript(name, outline: false);
+
+    /// <summary>The same scripts with every block and loop outlined into a method of its own.</summary>
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public void RunOutlined(string name) => RunScript(name, outline: true);
+
+    private void RunScript(string name, bool outline)
     {
         if (name.Length == 0 || SpecDir is not { } dir)
         {
@@ -38,7 +45,7 @@ public sealed class SpecTests(ITestOutputHelper output)
             return;
         }
         if (s_unsupported.Contains(name)) return;
-        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")).Run();
+        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")) { OutlineThreshold = outline ? 1 : 0 }.Run();
         output.WriteLine($"{name}: {result}");
         foreach (var u in result.Unsupported) output.WriteLine("unsupported: " + u);
         foreach (var f in result.Failures) output.WriteLine(f);
