@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Json;
 using Wasm2Cs.CodeGen;
@@ -131,7 +132,7 @@ public sealed class SpecRunner
 
     private static string Adapters(Compiled c)
     {
-        var sb = new StringBuilder("#pragma warning disable\nusing Wasm2Cs.Runtime;\nnamespace Spec;\n");
+        var sb = new StringBuilder("#pragma warning disable\nusing System.Runtime.Intrinsics;\nusing Wasm2Cs.Runtime;\nnamespace Spec;\n");
         foreach (var g in c.Translation!.ImportedFunctions.GroupBy(f => f.Interface))
         {
             sb.Append($"public sealed unsafe class {c.ClassName}_{g.Key} : {c.ClassName}.{g.Key}\n{{\n");
@@ -441,9 +442,55 @@ public sealed class SpecRunner
         return [ret];
     }
 
+    /// <summary>The 16 bytes of a v128 given lane by lane.</summary>
+    private static Vector128<byte> ParseV128(JsonElement v)
+    {
+        string lane = v.GetProperty("lane_type").GetString()!;
+        var lanes = v.GetProperty("value").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        var bytes = new byte[16];
+        int size = 16 / lanes.Length;
+        for (int i = 0; i < lanes.Length; i++)
+        {
+            ulong x = lanes[i].StartsWith("nan", StringComparison.Ordinal)
+                ? (lane == "f32" ? 0x7FC00000UL : 0x7FF8000000000000UL)
+                : ulong.Parse(lanes[i], CultureInfo.InvariantCulture);
+            for (int b = 0; b < size; b++) bytes[i * size + b] = (byte)(x >> (8 * b));
+        }
+        return Vector128.Create(bytes);
+    }
+
+    private static bool MatchesV128(JsonElement expected, Vector128<byte> actual)
+    {
+        string lane = expected.GetProperty("lane_type").GetString()!;
+        var lanes = expected.GetProperty("value").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        int size = 16 / lanes.Length;
+        for (int i = 0; i < lanes.Length; i++)
+        {
+            ulong got = 0;
+            for (int b = 0; b < size; b++) got |= (ulong)actual.GetElement(i * size + b) << (8 * b);
+            string e = lanes[i];
+            if (lane == "f32" && e.StartsWith("nan", StringComparison.Ordinal))
+            {
+                if (e == "nan:canonical" ? (got & 0x7FFFFFFF) != 0x7FC00000 : !float.IsNaN(BitConverter.UInt32BitsToSingle((uint)got)) || (got & 0x00400000) == 0) return false;
+            }
+            else if (lane == "f64" && e.StartsWith("nan", StringComparison.Ordinal))
+            {
+                if (e == "nan:canonical" ? (got & 0x7FFFFFFFFFFFFFFF) != 0x7FF8000000000000 : !double.IsNaN(BitConverter.UInt64BitsToDouble(got)) || (got & 0x0008000000000000) == 0) return false;
+            }
+            else
+            {
+                ulong want = ulong.Parse(e, CultureInfo.InvariantCulture);
+                ulong mask = size == 8 ? ulong.MaxValue : (1UL << (8 * size)) - 1;
+                if ((got & mask) != (want & mask)) return false;
+            }
+        }
+        return true;
+    }
+
     private static object? ParseValue(JsonElement v)
     {
         string type = v.GetProperty("type").GetString()!;
+        if (type == "v128") return ParseV128(v);
         string s = v.GetProperty("value").GetString()!;
         return type switch
         {
@@ -461,6 +508,7 @@ public sealed class SpecRunner
     private static bool Matches(JsonElement expected, object? actual)
     {
         string type = expected.GetProperty("type").GetString()!;
+        if (type == "v128") return actual is Vector128<byte> vec && MatchesV128(expected, vec);
         if (!expected.TryGetProperty("value", out var vv))
         {
             // Reference types without a value: any non-null reference.
@@ -503,6 +551,7 @@ public sealed class SpecRunner
         null => "null",
         float f => $"f32 {f} (0x{BitConverter.SingleToUInt32Bits(f):x8})",
         double d => $"f64 {d} (0x{BitConverter.DoubleToUInt64Bits(d):x16})",
+        Vector128<byte> vec => "v128 " + vec.AsUInt32(),
         _ => v.GetType().Name + " " + v,
     };
 }

@@ -479,6 +479,7 @@ internal sealed class FunctionEmitter
         ValType.F32 => "f",
         ValType.F64 => "d",
         ValType.FuncRef or ValType.ExternRef or ValType.ExnRef => "r",
+        ValType.V128 => "v",
         _ => throw new NotSupportedException($"value type {t} is not supported"),
     };
 
@@ -1167,7 +1168,7 @@ internal sealed class FunctionEmitter
                 }
 
             case 0xFC: Prefixed(ref r); break;
-            case 0xFD: throw new NotSupportedException($"function {_funcIndex}: SIMD (v128) instructions are not supported yet");
+            case 0xFD: SimdInstr(ref r); break;
             case 0xFE: throw new NotSupportedException($"function {_funcIndex}: atomic instructions are not supported yet");
             case 0x12: ReturnCall((int)r.ReadU32()); break;
             case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
@@ -1349,6 +1350,354 @@ internal sealed class FunctionEmitter
         Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
     }
 
+    // ------------------------------------------------------------------ SIMD (v128)
+
+    /// <summary>The v128 operations without immediates: helper of <c>Simd</c> and operand shape
+    /// (u: v128 → v128, b: v128 v128 → v128, t: three v128, i: v128 → i32, s: v128 i32 → v128,
+    /// sp:T: T → v128).</summary>
+    private static readonly Dictionary<uint, (string Name, string Kind)> s_simdOps = new()
+    {
+        [14] = ("Swizzle", "b"),
+        [15] = ("SplatI8", "sp:I32"),
+        [16] = ("SplatI16", "sp:I32"),
+        [17] = ("SplatI32", "sp:I32"),
+        [18] = ("SplatI64", "sp:I64"),
+        [19] = ("SplatF32", "sp:F32"),
+        [20] = ("SplatF64", "sp:F64"),
+        [35] = ("I8Eq", "b"),
+        [36] = ("I8Ne", "b"),
+        [37] = ("I8LtS", "b"),
+        [38] = ("I8LtU", "b"),
+        [39] = ("I8GtS", "b"),
+        [40] = ("I8GtU", "b"),
+        [41] = ("I8LeS", "b"),
+        [42] = ("I8LeU", "b"),
+        [43] = ("I8GeS", "b"),
+        [44] = ("I8GeU", "b"),
+        [45] = ("I16Eq", "b"),
+        [46] = ("I16Ne", "b"),
+        [47] = ("I16LtS", "b"),
+        [48] = ("I16LtU", "b"),
+        [49] = ("I16GtS", "b"),
+        [50] = ("I16GtU", "b"),
+        [51] = ("I16LeS", "b"),
+        [52] = ("I16LeU", "b"),
+        [53] = ("I16GeS", "b"),
+        [54] = ("I16GeU", "b"),
+        [55] = ("I32Eq", "b"),
+        [56] = ("I32Ne", "b"),
+        [57] = ("I32LtS", "b"),
+        [58] = ("I32LtU", "b"),
+        [59] = ("I32GtS", "b"),
+        [60] = ("I32GtU", "b"),
+        [61] = ("I32LeS", "b"),
+        [62] = ("I32LeU", "b"),
+        [63] = ("I32GeS", "b"),
+        [64] = ("I32GeU", "b"),
+        [65] = ("F32Eq", "b"),
+        [66] = ("F32Ne", "b"),
+        [67] = ("F32Lt", "b"),
+        [68] = ("F32Gt", "b"),
+        [69] = ("F32Le", "b"),
+        [70] = ("F32Ge", "b"),
+        [71] = ("F64Eq", "b"),
+        [72] = ("F64Ne", "b"),
+        [73] = ("F64Lt", "b"),
+        [74] = ("F64Gt", "b"),
+        [75] = ("F64Le", "b"),
+        [76] = ("F64Ge", "b"),
+        [77] = ("Not", "u"),
+        [78] = ("And", "b"),
+        [79] = ("AndNot", "b"),
+        [80] = ("Or", "b"),
+        [81] = ("Xor", "b"),
+        [82] = ("BitSelect", "t"),
+        [83] = ("AnyTrue", "i"),
+        [94] = ("F32DemoteF64Zero", "u"),
+        [95] = ("F64PromoteLowF32", "u"),
+        [96] = ("I8Abs", "u"),
+        [97] = ("I8Neg", "u"),
+        [98] = ("I8Popcnt", "u"),
+        [99] = ("I8AllTrue", "i"),
+        [100] = ("I8Bitmask", "i"),
+        [101] = ("I8NarrowI16S", "b"),
+        [102] = ("I8NarrowI16U", "b"),
+        [103] = ("F32Ceil", "u"),
+        [104] = ("F32Floor", "u"),
+        [105] = ("F32Trunc", "u"),
+        [106] = ("F32Nearest", "u"),
+        [107] = ("I8Shl", "s"),
+        [108] = ("I8ShrS", "s"),
+        [109] = ("I8ShrU", "s"),
+        [110] = ("I8Add", "b"),
+        [111] = ("I8AddSatS", "b"),
+        [112] = ("I8AddSatU", "b"),
+        [113] = ("I8Sub", "b"),
+        [114] = ("I8SubSatS", "b"),
+        [115] = ("I8SubSatU", "b"),
+        [116] = ("F64Ceil", "u"),
+        [117] = ("F64Floor", "u"),
+        [118] = ("I8MinS", "b"),
+        [119] = ("I8MinU", "b"),
+        [120] = ("I8MaxS", "b"),
+        [121] = ("I8MaxU", "b"),
+        [122] = ("F64Trunc", "u"),
+        [123] = ("I8AvgrU", "b"),
+        [124] = ("I16ExtaddPairwiseI8S", "u"),
+        [125] = ("I16ExtaddPairwiseI8U", "u"),
+        [126] = ("I32ExtaddPairwiseI16S", "u"),
+        [127] = ("I32ExtaddPairwiseI16U", "u"),
+        [128] = ("I16Abs", "u"),
+        [129] = ("I16Neg", "u"),
+        [130] = ("I16Q15MulrSatS", "b"),
+        [131] = ("I16AllTrue", "i"),
+        [132] = ("I16Bitmask", "i"),
+        [133] = ("I16NarrowI32S", "b"),
+        [134] = ("I16NarrowI32U", "b"),
+        [135] = ("I16ExtendLowI8S", "u"),
+        [136] = ("I16ExtendHighI8S", "u"),
+        [137] = ("I16ExtendLowI8U", "u"),
+        [138] = ("I16ExtendHighI8U", "u"),
+        [139] = ("I16Shl", "s"),
+        [140] = ("I16ShrS", "s"),
+        [141] = ("I16ShrU", "s"),
+        [142] = ("I16Add", "b"),
+        [143] = ("I16AddSatS", "b"),
+        [144] = ("I16AddSatU", "b"),
+        [145] = ("I16Sub", "b"),
+        [146] = ("I16SubSatS", "b"),
+        [147] = ("I16SubSatU", "b"),
+        [148] = ("F64Nearest", "u"),
+        [149] = ("I16Mul", "b"),
+        [150] = ("I16MinS", "b"),
+        [151] = ("I16MinU", "b"),
+        [152] = ("I16MaxS", "b"),
+        [153] = ("I16MaxU", "b"),
+        [155] = ("I16AvgrU", "b"),
+        [156] = ("I16ExtmulLowI8S", "b"),
+        [157] = ("I16ExtmulHighI8S", "b"),
+        [158] = ("I16ExtmulLowI8U", "b"),
+        [159] = ("I16ExtmulHighI8U", "b"),
+        [160] = ("I32Abs", "u"),
+        [161] = ("I32Neg", "u"),
+        [163] = ("I32AllTrue", "i"),
+        [164] = ("I32Bitmask", "i"),
+        [167] = ("I32ExtendLowI16S", "u"),
+        [168] = ("I32ExtendHighI16S", "u"),
+        [169] = ("I32ExtendLowI16U", "u"),
+        [170] = ("I32ExtendHighI16U", "u"),
+        [171] = ("I32Shl", "s"),
+        [172] = ("I32ShrS", "s"),
+        [173] = ("I32ShrU", "s"),
+        [174] = ("I32Add", "b"),
+        [177] = ("I32Sub", "b"),
+        [181] = ("I32Mul", "b"),
+        [182] = ("I32MinS", "b"),
+        [183] = ("I32MinU", "b"),
+        [184] = ("I32MaxS", "b"),
+        [185] = ("I32MaxU", "b"),
+        [186] = ("I32DotI16S", "b"),
+        [188] = ("I32ExtmulLowI16S", "b"),
+        [189] = ("I32ExtmulHighI16S", "b"),
+        [190] = ("I32ExtmulLowI16U", "b"),
+        [191] = ("I32ExtmulHighI16U", "b"),
+        [192] = ("I64Abs", "u"),
+        [193] = ("I64Neg", "u"),
+        [195] = ("I64AllTrue", "i"),
+        [196] = ("I64Bitmask", "i"),
+        [199] = ("I64ExtendLowI32S", "u"),
+        [200] = ("I64ExtendHighI32S", "u"),
+        [201] = ("I64ExtendLowI32U", "u"),
+        [202] = ("I64ExtendHighI32U", "u"),
+        [203] = ("I64Shl", "s"),
+        [204] = ("I64ShrS", "s"),
+        [205] = ("I64ShrU", "s"),
+        [206] = ("I64Add", "b"),
+        [209] = ("I64Sub", "b"),
+        [213] = ("I64Mul", "b"),
+        [214] = ("I64Eq", "b"),
+        [215] = ("I64Ne", "b"),
+        [216] = ("I64LtS", "b"),
+        [217] = ("I64GtS", "b"),
+        [218] = ("I64LeS", "b"),
+        [219] = ("I64GeS", "b"),
+        [220] = ("I64ExtmulLowI32S", "b"),
+        [221] = ("I64ExtmulHighI32S", "b"),
+        [222] = ("I64ExtmulLowI32U", "b"),
+        [223] = ("I64ExtmulHighI32U", "b"),
+        [224] = ("F32Abs", "u"),
+        [225] = ("F32Neg", "u"),
+        [227] = ("F32Sqrt", "u"),
+        [228] = ("F32Add", "b"),
+        [229] = ("F32Sub", "b"),
+        [230] = ("F32Mul", "b"),
+        [231] = ("F32Div", "b"),
+        [232] = ("F32Min", "b"),
+        [233] = ("F32Max", "b"),
+        [234] = ("F32Pmin", "b"),
+        [235] = ("F32Pmax", "b"),
+        [236] = ("F64Abs", "u"),
+        [237] = ("F64Neg", "u"),
+        [239] = ("F64Sqrt", "u"),
+        [240] = ("F64Add", "b"),
+        [241] = ("F64Sub", "b"),
+        [242] = ("F64Mul", "b"),
+        [243] = ("F64Div", "b"),
+        [244] = ("F64Min", "b"),
+        [245] = ("F64Max", "b"),
+        [246] = ("F64Pmin", "b"),
+        [247] = ("F64Pmax", "b"),
+        [248] = ("I32TruncSatF32S", "u"),
+        [249] = ("I32TruncSatF32U", "u"),
+        [250] = ("F32ConvertI32S", "u"),
+        [251] = ("F32ConvertI32U", "u"),
+        [252] = ("I32TruncSatF64SZero", "u"),
+        [253] = ("I32TruncSatF64UZero", "u"),
+        [254] = ("F64ConvertLowI32S", "u"),
+        [255] = ("F64ConvertLowI32U", "u"),
+    };
+
+    private static readonly Dictionary<uint, (string Name, int Size)> s_simdLoads = new()
+    {
+        [0] = ("Load", 16), [1] = ("Load8x8S", 8), [2] = ("Load8x8U", 8), [3] = ("Load16x4S", 8), [4] = ("Load16x4U", 8),
+        [5] = ("Load32x2S", 8), [6] = ("Load32x2U", 8), [7] = ("Load8Splat", 1), [8] = ("Load16Splat", 2),
+        [9] = ("Load32Splat", 4), [10] = ("Load64Splat", 8), [92] = ("Load32Zero", 4), [93] = ("Load64Zero", 8),
+    };
+
+    private static string SimdConst(ReadOnlySpan<byte> b) =>
+        "Simd.Const(0x" + BitConverter.ToUInt64(b[..8]).ToString("X16", CultureInfo.InvariantCulture) + "UL, 0x"
+        + BitConverter.ToUInt64(b[8..]).ToString("X16", CultureInfo.InvariantCulture) + "UL)";
+
+    private void SimdInstr(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        if (s_simdLoads.TryGetValue(sub, out var ld))
+        {
+            var (mem, offset) = MemArg(ref r);
+            var a = Pop();
+            PushEffect("Simd." + ld.Name + "(" + Address(mem, AsValue(a), offset, ld.Size) + ")", ValType.V128);
+            return;
+        }
+        if (s_simdOps.TryGetValue(sub, out var op))
+        {
+            switch (op.Kind)
+            {
+                case "u": { var a = Pop(); PushPure("Simd." + op.Name + "(" + a.Expr + ")", ValType.V128, a.Refs); break; }
+                case "b": { var b = Pop(); var a = Pop(); PushPure("Simd." + op.Name + "(" + a.Expr + ", " + b.Expr + ")", ValType.V128, Union(a.Refs, b.Refs)); break; }
+                case "t": { var c = Pop(); var b = Pop(); var a = Pop(); PushPure("Simd." + op.Name + "(" + a.Expr + ", " + b.Expr + ", " + c.Expr + ")", ValType.V128, Union(a.Refs, b.Refs, c.Refs)); break; }
+                case "i": { var a = Pop(); PushPure("Simd." + op.Name + "(" + a.Expr + ")", ValType.I32, a.Refs); break; }
+                case "s": { var n = Pop(); var a = Pop(); PushPure("Simd." + op.Name + "(" + a.Expr + ", " + AsValue(n) + ")", ValType.V128, Union(a.Refs, n.Refs)); break; }
+                default: { var a = Pop(); PushPure("Simd." + op.Name + "(" + AsValue(a) + ")", ValType.V128, a.Refs); break; }
+            }
+            return;
+        }
+        switch (sub)
+        {
+            case 11:
+                {
+                    var (mem, offset) = MemArg(ref r);
+                    var v = Pop();
+                    var a = Pop();
+                    Line("Simd.Store(" + Address(mem, AsValue(a), offset, 16) + ", " + v.Expr + ");");
+                    return;
+                }
+            case 12:
+                PushPure(SimdConst(r.ReadBytes(16)), ValType.V128, [], isConst: true);
+                return;
+            case 13:
+                {
+                    var lanes = r.ReadBytes(16);
+                    foreach (var l in lanes) if (l >= 32) throw new WasmFormatException("invalid lane index");
+                    var b = Pop();
+                    var a = Pop();
+                    PushPure("Simd.Shuffle(" + a.Expr + ", " + b.Expr + ", 0x" + BitConverter.ToUInt64(lanes[..8]).ToString("X16", CultureInfo.InvariantCulture)
+                        + "UL, 0x" + BitConverter.ToUInt64(lanes[8..]).ToString("X16", CultureInfo.InvariantCulture) + "UL)", ValType.V128, Union(a.Refs, b.Refs));
+                    return;
+                }
+            case >= 21 and <= 34:
+                {
+                    int lane = r.ReadByte();
+                    var (name, lanes, type, replace) = sub switch
+                    {
+                        21 => ("ExtractI8S", 16, ValType.I32, false),
+                        22 => ("ExtractI8U", 16, ValType.I32, false),
+                        23 => ("ReplaceI8", 16, ValType.I32, true),
+                        24 => ("ExtractI16S", 8, ValType.I32, false),
+                        25 => ("ExtractI16U", 8, ValType.I32, false),
+                        26 => ("ReplaceI16", 8, ValType.I32, true),
+                        27 => ("ExtractI32", 4, ValType.I32, false),
+                        28 => ("ReplaceI32", 4, ValType.I32, true),
+                        29 => ("ExtractI64", 2, ValType.I64, false),
+                        30 => ("ReplaceI64", 2, ValType.I64, true),
+                        31 => ("ExtractF32", 4, ValType.F32, false),
+                        32 => ("ReplaceF32", 4, ValType.F32, true),
+                        33 => ("ExtractF64", 2, ValType.F64, false),
+                        _ => ("ReplaceF64", 2, ValType.F64, true),
+                    };
+                    if (lane >= lanes) throw new WasmFormatException("invalid lane index");
+                    string l = lane.ToString(CultureInfo.InvariantCulture);
+                    if (replace)
+                    {
+                        var x = Pop();
+                        var v = Pop();
+                        PushPure("Simd." + name + "(" + v.Expr + ", " + l + ", " + AsValue(x) + ")", ValType.V128, Union(v.Refs, x.Refs));
+                    }
+                    else
+                    {
+                        var v = Pop();
+                        PushPure("Simd." + name + "(" + v.Expr + ", " + l + ")", type, v.Refs);
+                    }
+                    return;
+                }
+            case >= 84 and <= 91:
+                {
+                    var (mem, offset) = MemArg(ref r);
+                    int lane = r.ReadByte();
+                    int size = 1 << (int)((sub - 84) & 3);
+                    if (lane >= 16 / size) throw new WasmFormatException("invalid lane index");
+                    string l = lane.ToString(CultureInfo.InvariantCulture);
+                    string bits = (size * 8).ToString(CultureInfo.InvariantCulture);
+                    var v = Pop();
+                    var a = Pop();
+                    if (sub <= 87)
+                        PushEffect("Simd.Load" + bits + "Lane(" + Address(mem, AsValue(a), offset, size) + ", " + v.Expr + ", " + l + ")", ValType.V128);
+                    else
+                        Line("Simd.Store" + bits + "Lane(" + Address(mem, AsValue(a), offset, size) + ", " + v.Expr + ", " + l + ");");
+                    return;
+                }
+        }
+        throw new NotSupportedException($"function {_funcIndex}: SIMD instruction 0xfd {sub} is not supported");
+    }
+
+    /// <summary>Skips the immediates of a SIMD instruction.</summary>
+    internal static void SkipSimdImmediates(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        switch (sub)
+        {
+            case <= 11 or 92 or 93:
+                SkipMemArg(ref r);
+                break;
+            case 12 or 13:
+                r.ReadBytes(16);
+                break;
+            case >= 21 and <= 34:
+                r.ReadByte();
+                break;
+            case >= 84 and <= 91:
+                SkipMemArg(ref r);
+                r.ReadByte();
+                break;
+        }
+    }
+
+    private static void SkipMemArg(ref WasmReader r)
+    {
+        uint align = r.ReadU32();
+        if ((align & 0x40) != 0) r.ReadU32();
+        r.ReadU64();
+    }
+
     // ------------------------------------------------------------------ exception handling
 
     private List<(byte Kind, int Tag, Ctrl Target)> ReadCatches(ref WasmReader r)
@@ -1384,7 +1733,7 @@ internal sealed class FunctionEmitter
         {
             string v = ex + ".Values[" + i.ToString(CultureInfo.InvariantCulture) + "]";
             var pt = t.Params[i];
-            PushPure(pt is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 ? "((" + ModuleEmitter.CsType(pt) + ")" + v + "!)" : v, pt, []);
+            PushPure(pt is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.V128 ? "((" + ModuleEmitter.CsType(pt) + ")" + v + "!)" : v, pt, []);
         }
     }
 
@@ -1847,8 +2196,11 @@ internal sealed class FunctionEmitter
                     }
                     break;
                 }
-            case 0xFD or 0xFE:
-                throw new NotSupportedException("SIMD and atomic instructions are not supported yet");
+            case 0xFD:
+                SkipSimdImmediates(ref r);
+                break;
+            case 0xFE:
+                throw new NotSupportedException("atomic instructions are not supported yet");
         }
     }
 }
