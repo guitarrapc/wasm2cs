@@ -125,6 +125,7 @@ public sealed class ModuleEmitter
         ValType.V128 => 'v',
         ValType.FuncRef => 'r',
         ValType.ExternRef => 'x',
+        ValType.ExnRef => 'e',
         _ => '?',
     };
 
@@ -134,7 +135,7 @@ public sealed class ModuleEmitter
         ValType.I64 => "long",
         ValType.F32 => "float",
         ValType.F64 => "double",
-        ValType.FuncRef or ValType.ExternRef => "object?",
+        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef => "object?",
         _ => throw new NotSupportedException($"value type {t} is not supported"),
     };
 
@@ -209,7 +210,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Tag", "WasmException", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -227,6 +228,7 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.TotalMemoryCount; i++) _memberNames.Add("Mem" + i);
         for (int i = 0; i < m.TotalTableCount; i++) _memberNames.Add("Tab" + i);
         for (int i = 0; i < m.Datas.Count; i++) _memberNames.Add("D" + i);
+        for (int i = 0; i < m.TotalTagCount; i++) _memberNames.Add("Tag" + i);
         for (int i = 0; i < m.Elems.Count; i++) _memberNames.Add("E" + i);
 
         // Functions referenced from element segments and globals need FuncRefs.
@@ -390,7 +392,7 @@ public sealed class ModuleEmitter
         foreach (var g in groups)
             sb.Append($"        public {g.Interface}? {g.Property} {{ get; init; }}\n");
         var otherImports = new List<(Import Imp, string Prop, int Index)>();
-        int mi = 0, ti = 0, gi = 0;
+        int mi = 0, ti = 0, gi = 0, xi = 0;
         foreach (var imp in m.Imports)
         {
             switch (imp.Kind)
@@ -421,7 +423,14 @@ public sealed class ModuleEmitter
                         break;
                     }
                 case ExternalKind.Tag:
-                    throw new NotSupportedException("tag imports (exception handling) are not supported yet");
+                    {
+                        string p = UniqueProp(Pascal(imp.Module) + "_" + Pascal(imp.Name));
+                        sb.Append($"        /// <summary>Tag \"{Escape(imp.Module)}\".\"{Escape(imp.Name)}\".</summary>\n");
+                        sb.Append($"        public Tag? {p} {{ get; init; }}\n");
+                        otherImports.Add((imp, p, xi++));
+                        result.ImportedValues.Add(new ImportedValue(imp.Module, imp.Name, imp.Kind, p, null));
+                        break;
+                    }
             }
         }
         sb.Append("    }\n\n");
@@ -437,6 +446,7 @@ public sealed class ModuleEmitter
             if (IsCellGlobal(i)) sb.Append($"    internal readonly GlobalCell<{CsType(gt.Type)}> G{i};\n");
             else sb.Append($"    internal {CsType(gt.Type)} G{i};\n");
         }
+        for (int i = 0; i < m.TotalTagCount; i++) sb.Append($"    internal readonly Tag Tag{i};\n");
         for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal byte[]? D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
@@ -464,6 +474,10 @@ public sealed class ModuleEmitter
                 case ExternalKind.Global:
                     sb.Append($"        G{idx} = imports.{prop} ?? throw new ArgumentException(\"missing global import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     break;
+                case ExternalKind.Tag:
+                    sb.Append($"        Tag{idx} = imports.{prop} ?? throw new ArgumentException(\"missing tag import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    sb.Append($"        if (Tag{idx}.TypeId != {TypeIdField(m.TagTypeOf(idx))}) throw new ArgumentException(\"incompatible tag import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    break;
             }
         }
         for (int i = 0; i < m.Memories.Count; i++)
@@ -471,6 +485,8 @@ public sealed class ModuleEmitter
             var l = m.Memories[i];
             sb.Append($"        Mem{m.ImportedMemoryCount + i} = new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks && !l.Is64).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
+        for (int i = m.ImportedTagCount; i < m.TotalTagCount; i++)
+            sb.Append($"        Tag{i} = new Tag({TypeIdField(m.TagTypeOf(i))});\n");
         for (int i = 0; i < m.Tables.Count; i++)
         {
             var t = m.Tables[i];
@@ -635,6 +651,9 @@ public sealed class ModuleEmitter
                     break;
                 case ExternalKind.Table:
                     sb.Append($"    public Table {member} => Tab{x.Index};\n\n");
+                    break;
+                case ExternalKind.Tag:
+                    sb.Append($"    public Tag {member} => Tag{x.Index};\n\n");
                     break;
             }
         }

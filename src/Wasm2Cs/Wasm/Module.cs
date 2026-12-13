@@ -10,6 +10,8 @@ public enum ValType : byte
     V128 = 0x7B,
     FuncRef = 0x70,
     ExternRef = 0x6F,
+    /// <summary>A caught exception (exception handling with exnref).</summary>
+    ExnRef = 0x69,
 }
 
 public enum ExternalKind : byte
@@ -131,6 +133,8 @@ public sealed class Module
     public List<TableType> Tables { get; } = [];
     public List<Limits> Memories { get; } = [];
     public List<Global> Globals { get; } = [];
+    /// <summary>The type index of each tag the module defines (exception handling).</summary>
+    public List<int> Tags { get; } = [];
     public List<Export> Exports { get; } = [];
     public int? Start { get; set; }
     public List<ElemSegment> Elems { get; } = [];
@@ -145,16 +149,19 @@ public sealed class Module
     public int ImportedTableCount { get; set; }
     public int ImportedMemoryCount { get; set; }
     public int ImportedGlobalCount { get; set; }
+    public int ImportedTagCount { get; set; }
 
     public int TotalFuncCount => ImportedFuncCount + Functions.Count;
     public int TotalGlobalCount => ImportedGlobalCount + Globals.Count;
     public int TotalTableCount => ImportedTableCount + Tables.Count;
     public int TotalMemoryCount => ImportedMemoryCount + Memories.Count;
+    public int TotalTagCount => ImportedTagCount + Tags.Count;
 
     public List<Import> FuncImports { get; } = [];
     public List<Import> TableImports { get; } = [];
     public List<Import> MemoryImports { get; } = [];
     public List<Import> GlobalImports { get; } = [];
+    public List<Import> TagImports { get; } = [];
 
     internal void FinishImports()
     {
@@ -166,12 +173,14 @@ public sealed class Module
                 case ExternalKind.Table: TableImports.Add(i); break;
                 case ExternalKind.Memory: MemoryImports.Add(i); break;
                 case ExternalKind.Global: GlobalImports.Add(i); break;
+                case ExternalKind.Tag: TagImports.Add(i); break;
             }
         }
         ImportedFuncCount = FuncImports.Count;
         ImportedTableCount = TableImports.Count;
         ImportedMemoryCount = MemoryImports.Count;
         ImportedGlobalCount = GlobalImports.Count;
+        ImportedTagCount = TagImports.Count;
     }
 
     public FuncType FuncTypeOf(int funcIndex)
@@ -186,6 +195,15 @@ public sealed class Module
 
     public TableType TableTypeOf(int tableIndex) =>
         tableIndex < ImportedTableCount ? TableImports[tableIndex].Table! : Tables[tableIndex - ImportedTableCount];
+
+    /// <summary>The function type of tag <paramref name="tagIndex"/>: its parameters are the exception's values.</summary>
+    public FuncType TagTypeOf(int tagIndex)
+    {
+        if ((uint)tagIndex >= (uint)TotalTagCount) throw new WasmFormatException("unknown tag");
+        int ti = tagIndex < ImportedTagCount ? TagImports[tagIndex].TypeIndex : Tags[tagIndex - ImportedTagCount];
+        if ((uint)ti >= (uint)Types.Count) throw new WasmFormatException("unknown type");
+        return Types[ti];
+    }
 
     public Limits MemoryOf(int memIndex) =>
         memIndex < ImportedMemoryCount ? MemoryImports[memIndex].Memory! : Memories[memIndex - ImportedMemoryCount];

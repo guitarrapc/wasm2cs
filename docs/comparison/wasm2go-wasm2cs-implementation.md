@@ -50,4 +50,4 @@
 | import | import モジュールごとの interface（例 `EnvImports`）。関数 import のみ | import モジュールごとのネストした interface（例 `IUnkernel`）。メモリ・テーブル・global は `Imports` クラスのプロパティ |
 | export | メソッド。エラーを返すラッパーは mutable global を退避・復元して `recover` する | `[WasmExport("name")]` 付きのインスタンスメンバー |
 | trap の表現 | 文字列の panic、`memoryOutOfBounds{}` | `WasmTrap`。.NET の例外（ゼロ除算、オーバーフロー、範囲外）は呼び出し側が `WasmTrap.From` で変換する |
-| 例外処理 | `panic(&wasmExc{...})` と保留フラグ | 未対応 |
+| 例外処理 | `panic(&wasmExc{...})` と保留フラグ | .NET の例外 `WasmException`（tag と値の配列）を投げる。`try_table` と旧 `try` は C# の `try`/`catch` にし、tag を例外フィルタ（`when`）で比べる。catch 節は値を分岐先の一時変数に入れて `goto` する。`exnref` は例外オブジェクトそのもの。旧 `delegate` は例外に行き先の try の id を書いて投げ直し、途中の try はフィルタで素通りさせる（呼び出し元への delegate は関数全体を try で囲んで id を消す）。trap は `WasmTrap` なので wasm の catch には掛からない。例外処理を含む関数はアウトライン化しない |

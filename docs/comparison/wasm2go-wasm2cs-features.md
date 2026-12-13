@@ -19,8 +19,8 @@
 | memory64 | ✅ | ✅ | wasm2cs は 64-bit メモリを常に境界チェックする（ガード領域を使わない）。spec テスト 8 本が通る |
 | fixed-width SIMD (v128) | ✅ | ❌ | |
 | threads / atomics / shared memory | ✅ | ❌ | wasm2go は wasi-threads をゴルーチンで実行する |
-| 例外処理（旧 proposal: try/catch） | ✅ | ❌ | |
-| 例外処理（exnref / try_table） | ❌ | ❌ | |
+| 例外処理（旧 proposal: try/catch） | ✅ | ✅ | `try`/`catch`/`catch_all`/`rethrow`/`delegate`。wasm2cs は spec テスト（legacy 4 本）が通る |
+| 例外処理（exnref / try_table） | ❌ | ✅ | `try_table`、`throw_ref`、`exnref`、tag の import/export。wasm2cs は spec テスト 8 本が通る |
 | tail calls | ❌ | ✅ | wasm2cs はトランポリンで実行し、`return_call_indirect` でモジュールをまたいでもスタックが伸びない |
 | GC / function references / extended const | ❌ | ❌ | |
 
@@ -65,5 +65,5 @@
 
 | 項目 | wasm2go | wasm2cs |
 | --- | --- | --- |
-| 公式 spec テスト | ❌（手書きの WAT フィクスチャ約 119 本） | ✅ WebAssembly 2.0（`wg-2.0`）の 90 本と、proposal（multi-memory 48 本、memory64 8 本、tail-call 2 本）がすべて通る。アウトライン化した変換でも同じテストを実行する |
+| 公式 spec テスト | ❌（手書きの WAT フィクスチャ約 119 本） | ✅ WebAssembly 2.0（`wg-2.0`）の 90 本と、proposal（multi-memory 48 本、memory64 8 本、tail-call 2 本、例外処理 12 本）がすべて通る。アウトライン化した変換でも同じテストを実行する |
 | CI | Linux（amd64 v2）、arm64、カバレッジ 83% 以上 | Linux x64（spec テストと linux-dotnet の起動テスト） |

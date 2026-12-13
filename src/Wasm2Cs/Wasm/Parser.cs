@@ -81,9 +81,12 @@ public static class Parser
                 case 12: m.DataCount = (int)s.ReadU32(); break;
                 case 13:
                     {
-                        // Tags (exception handling): recorded only to keep index spaces right.
                         uint n = s.ReadU32();
-                        for (uint i = 0; i < n; i++) { s.ReadByte(); s.ReadU32(); }
+                        for (uint i = 0; i < n; i++)
+                        {
+                            if (s.ReadByte() != 0) throw new WasmFormatException("malformed tag attribute");
+                            m.Tags.Add((int)s.ReadU32());
+                        }
                         break;
                     }
                 default: throw new WasmFormatException($"malformed section id {id}");
@@ -192,7 +195,7 @@ public static class Parser
                     m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Global, Global = new GlobalType(s.ReadValType(), ReadMut(ref s)) });
                     break;
                 case 4:
-                    s.ReadByte();
+                    if (s.ReadByte() != 0) throw new WasmFormatException("malformed tag attribute");
                     m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Tag, TypeIndex = (int)s.ReadU32() });
                     break;
                 default:

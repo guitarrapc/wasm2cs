@@ -16,6 +16,7 @@ public sealed class WasmTrap : Exception
     public const string IntegerOverflow = "integer overflow";
     public const string InvalidConversion = "invalid conversion to integer";
     public const string NullReference = "null reference";
+    public const string NullExceptionReference = "null exception reference";
 
     /// <summary>
     /// Maps an exception escaping generated code to the trap it stands for: .NET raises its own

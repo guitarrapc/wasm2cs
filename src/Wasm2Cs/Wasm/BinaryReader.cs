@@ -168,7 +168,7 @@ public ref struct WasmReader
         byte b = ReadByte();
         return b switch
         {
-            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F => (ValType)b,
+            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 => (ValType)b,
             _ => throw new WasmFormatException($"unsupported value type 0x{b:x2}"),
         };
     }
