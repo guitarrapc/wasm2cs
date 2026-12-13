@@ -5,7 +5,9 @@
 #   WASM2CS_SPECTEST_DIR=.cache/spectest dotnet test Wasm2Cs.slnx
 #
 # Downloads wabt (wast2json) and the spec repository at tag wg-2.0, then converts
-# every test/core/*.wast into outdir/<name>/<name>.json plus its modules.
+# every test/core/*.wast into outdir/<name>/<name>.json plus its modules. Tests of later
+# proposals come from WebAssembly/testsuite at the commit wabt pins, into
+# outdir/<proposal>.<name>/.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +15,8 @@ out="${1:-$root/.cache/spectest}"
 cache="$root/.cache"
 wabt_ver="1.0.37"
 spec_tag="wg-2.0"
+# third_party/testsuite of wabt 1.0.37
+testsuite_rev="cbc54d77065e5202bcb69e0d1c53ceccc29a7984"
 
 mkdir -p "$cache" "$out"
 
@@ -38,4 +42,34 @@ for wast in "$cache/spec-$spec_tag"/test/core/*.wast; do
   "$wast2json" "$wast" -o "$out/$name/$name.json" >/dev/null
   n=$((n + 1))
 done
+if [ ! -d "$cache/testsuite-$testsuite_rev" ]; then
+  echo "fetching testsuite $testsuite_rev"
+  git init --quiet "$cache/testsuite-$testsuite_rev"
+  git -C "$cache/testsuite-$testsuite_rev" fetch --quiet --depth 1 https://github.com/WebAssembly/testsuite.git "$testsuite_rev"
+  git -C "$cache/testsuite-$testsuite_rev" checkout --quiet FETCH_HEAD
+fi
+proposals="$cache/testsuite-$testsuite_rev/proposals"
+
+# convert <prefix> <wast> <wast2json flags...>
+convert() {
+  local prefix="$1" wast="$2"
+  shift 2
+  local name
+  name="$prefix.$(basename "$wast" .wast)"
+  mkdir -p "$out/$name"
+  "$wast2json" "$@" "$wast" -o "$out/$name/$name.json" >/dev/null
+  n=$((n + 1))
+}
+
+for wast in "$proposals"/multi-memory/*.wast; do
+  convert multi-memory "$wast" --enable-multi-memory
+done
+# memory64.wast uses "module definition", which wabt cannot parse.
+for t in address64 align64 endianness64 float_memory64 load64 memory_grow64 memory_redundancy64 memory_trap64; do
+  convert memory64 "$proposals/wasm-3.0/$t.wast" --enable-memory64
+done
+for wast in "$proposals"/tail-call/*.wast; do
+  convert tail-call "$wast" --enable-tail-call
+done
+
 echo "converted $n scripts into $out"

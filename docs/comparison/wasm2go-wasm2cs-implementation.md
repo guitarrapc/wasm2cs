@@ -22,6 +22,7 @@
 | 制御構造 | if/else、ラベル付き `for`、`switch` に戻す。不可約な CFG や深いネストでは goto に落とす | すべてラベルと `goto`。`br_table` は `switch` |
 | 分岐の値 | SSA の φ | 分岐先の深さの一時変数に代入してから `goto` |
 | 関数の表現 | `FnN(m *Module, ...)` | 静的メソッド `F{index}_{name}(Class m, ...)` |
+| tail call | 未対応 | トランポリン。`return_call` を含む関数は本体 `{関数}_tc` とラッパーに分ける。本体は呼び先と引数をスレッドごとの `TailCall` に置いて return し、ラッパーが保留中の呼び出しをループで実行する。呼び先には本体側（`FuncRef.TailFn`）を使うので、連鎖が何段でもスタックは伸びない。引数を読み戻して呼ぶのはシグネチャごとのサンク `TT_{sig}` |
 | 整数の演算 | ヘルパー（`i32_div_s` など）でゼロ除算とオーバーフローを検査する。定数畳み込みを防ぐ恒等ヘルパーを挟む | `unchecked` の中で C# の演算子を使う。ゼロ除算とオーバーフローは .NET の例外になり、境界で trap に変換する。定数式は `W.DivZero32` などで回避する |
 | 浮動小数→整数（飽和） | ヘルパー | .NET 9 以降の飽和変換をそのまま使う |
 | 浮動小数→整数（trap） | ヘルパーで範囲を検査する | `W` のヘルパーで範囲を検査する |
@@ -33,7 +34,8 @@
 | 項目 | wasm2go | wasm2cs |
 | --- | --- | --- |
 | 線形メモリ | `[]byte` と、それを指す `unsafe.Pointer` | `LinearMemory`（mmap または VirtualAlloc で確保したネイティブ領域） |
-| アクセス | `*(*T)(unsafe.Add(base, uintptr(uint32(addr)+off)))`。base はローカルに保持し、grow の後で読み直す | 境界チェックあり：`W.Ea(...)` で検査したアドレス。`--no-bounds-checks`：`*(T*)(M + (uint)a + off)` |
+| アクセス | `*(*T)(unsafe.Add(base, uintptr(uint32(addr)+off)))`。base はローカルに保持し、grow の後で読み直す | 境界チェックあり：`W.Ea(...)` で検査したアドレス。`--no-bounds-checks`：`*(T*)(M + (uint)a + off)`。memory64 は常に `W.Ea64(...)`（アドレス＋オフセットの桁あふれも検査） |
+| memory64 の予約 | ― | 上限は 2^48 ページ。予約は既定で最大 64 GiB で、それを超える grow は -1 を返す |
 | ガード領域 | 上限まで PROT_NONE で予約し、さらに 4 GiB + 64 KiB のガードを付ける。フォールトを `debug.SetPanicOnFault` で trap にする | 予約に 4 GiB のガードを付ける。フォールトは trap に変換しない |
 | メモリの拡張 | 予約の中でページを commit する（ヒープ版は配列を伸ばす） | 予約の中で `mprotect` する |
 | テーブル | `[]any`（テーブル 0 のみ） | `Table`。要素は `TableEntry`（関数ポインタ、インスタンス、型 id） |

@@ -35,21 +35,37 @@ public sealed unsafe class LinearMemory : IDisposable
     public bool Shared { get; }
     public bool Guarded { get; }
 
+    /// <summary>Whether the memory uses 64-bit addresses (memory64).</summary>
+    public bool Is64 { get; }
+
+    /// <summary>The most pages a 64-bit memory can have: 2^48.</summary>
+    public const ulong MaxPages64 = 1UL << 48;
+
+    /// <summary>Address space a 64-bit memory reserves when not told otherwise: 64 GiB.</summary>
+    public const ulong DefaultReserve64Pages = 1UL << 20;
+
     /// <param name="initialPages">Pages committed at once.</param>
     /// <param name="maxPages">Largest size, in pages; null for 65536 (4 GiB).</param>
     /// <param name="reservePages">
     /// Pages of address space to reserve (no larger than <paramref name="maxPages"/>); growth past it fails.
     /// Null reserves the whole <paramref name="maxPages"/>.
     /// </param>
-    /// <param name="guarded">Reserve the 4 GiB guard region after the memory (see remarks).</param>
-    public LinearMemory(ulong initialPages, ulong? maxPages = null, ulong? reservePages = null, bool guarded = false, bool shared = false)
+    /// <param name="guarded">Reserve the 4 GiB guard region after the memory (see remarks). Not for 64-bit memories.</param>
+    /// <param name="is64">
+    /// A memory64 memory, addressed with 64-bit addresses: up to 2^48 pages. Without
+    /// <paramref name="reservePages"/> it reserves no more than <see cref="DefaultReserve64Pages"/>.
+    /// </param>
+    public LinearMemory(ulong initialPages, ulong? maxPages = null, ulong? reservePages = null, bool guarded = false, bool shared = false, bool is64 = false)
     {
-        ulong max = Math.Min(maxPages ?? 65536, 65536);
+        if (is64 && guarded) throw new ArgumentException("a 64-bit memory cannot be guarded", nameof(guarded));
+        ulong limit = is64 ? MaxPages64 : 65536;
+        ulong max = Math.Min(maxPages ?? limit, limit);
         if (initialPages > max) throw new ArgumentOutOfRangeException(nameof(initialPages));
         MaxPages = max;
         Shared = shared;
         Guarded = guarded;
-        ulong reserve = Math.Max(Math.Min(reservePages ?? max, max), initialPages) * PageSize;
+        Is64 = is64;
+        ulong reserve = Math.Max(Math.Min(reservePages ?? (is64 ? Math.Min(max, DefaultReserve64Pages) : max), max), initialPages) * PageSize;
         _reserved = reserve;
         ulong total = reserve + (guarded ? GuardSize : 0);
         if (total == 0) total = PageSize;
@@ -73,7 +89,7 @@ public sealed unsafe class LinearMemory : IDisposable
         {
             ulong oldPages = _size / PageSize;
             if (deltaPages == 0) return (long)oldPages;
-            if (deltaPages > MaxPages || oldPages + deltaPages > MaxPages) return -1;
+            if (deltaPages > MaxPages - oldPages) return -1;
             ulong newSize = (oldPages + deltaPages) * PageSize;
             if (newSize > _reserved) return -1;
             if (!Native.Commit(_base + _size, newSize - _size)) return -1;
