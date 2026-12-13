@@ -148,10 +148,38 @@ internal sealed unsafe partial class Host
     public long wasm_driver_sound_read(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_sound_read));
     public long wasm_driver_sound_write(KernelModule m, long p0, long p1) => Absent<long>(nameof(wasm_driver_sound_write));
 
-    /// <summary>vsock: the guest announces itself; this host sends it nothing and drops what it sends.</summary>
-    public int wasm_driver_vsock_init(KernelModule m, int guestCid, int maxPacket) => 0;
-    public int wasm_driver_vsock_send(KernelModule m, long hdr, long data, int length) => 0;
-    public int wasm_driver_vsock_rx_len(KernelModule m) => 0;
-    public int wasm_driver_vsock_recv(KernelModule m, long buf, int max) => 0;
+    /// <summary>vsock: the driver's probe, with the guest's CID and the largest packet it takes.</summary>
+    public int wasm_driver_vsock_init(KernelModule m, int guestCid, int maxPacket)
+    {
+        machine.Vsock.GuestReady((uint)guestCid, (int)(uint)maxPacket);
+        return 0;
+    }
+
+    /// <summary>Takes one packet from the guest: header and payload are copied before the call returns.</summary>
+    public int wasm_driver_vsock_send(KernelModule m, long hdr, long data, int length)
+    {
+        if (!machine.Memory.TryCheck((ulong)hdr, VsockHost.HeaderSize) || !machine.Memory.TryCheck((ulong)data, (uint)length)) return Eio;
+        var pkt = new byte[VsockHost.HeaderSize + length];
+        new ReadOnlySpan<byte>(Mem + hdr, VsockHost.HeaderSize).CopyTo(pkt);
+        new ReadOnlySpan<byte>(Mem + data, length).CopyTo(pkt.AsSpan(VsockHost.HeaderSize));
+        machine.Vsock.HandlePacket(pkt);
+        return 0;
+    }
+
+    /// <summary>The length of the next packet for the guest, or 0 when none waits.</summary>
+    public int wasm_driver_vsock_rx_len(KernelModule m) => machine.PeekVsockPacket()?.Length ?? 0;
+
+    /// <summary>Hands the next packet to the guest: at most max bytes of it are copied, and its length is returned.</summary>
+    public int wasm_driver_vsock_recv(KernelModule m, long buf, int max)
+    {
+        var pkt = machine.TakeVsockPacket();
+        if (pkt is null) return 0;
+        int n = Math.Min(pkt.Length, (int)(uint)max);
+        if (!machine.Memory.TryCheck((ulong)buf, (uint)n)) return Eio;
+        pkt.AsSpan(0, n).CopyTo(new Span<byte>(Mem + buf, n));
+        return pkt.Length;
+    }
+
+    /// <summary>Whether a connection survives a snapshot restore: none does.</summary>
     public int wasm_driver_vsock_keep(KernelModule m, int p0, int p1) => 0;
 }

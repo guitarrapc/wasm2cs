@@ -12,10 +12,10 @@
 | カーネルコマンドライン | ✅（CLI `console -append`） | ✅ `Cmdline` / `--cmdline` | |
 | initramfs の差し替え | ― | ✅ `Initrd` / `--initrd` | |
 | 対話コンソール | ✅ `golinux console` | ✅ `linux-dotnet`（raw 端末、Ctrl-] で停止） | |
-| コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | 🟡 `-c` でプロンプトにコマンドを入力するだけ。終了コードや stdout/stderr を分けて受け取れない | |
-| 実行タイムアウト・出力上限 | ✅ `Limits` | 🟡 マシン全体の `--timeout` のみ | |
-| 環境変数・作業ディレクトリ・ユーザー | ✅ `Process`、コマンドごとにも指定可 | ❌ | |
-| シグナル送信 | ✅ | ❌ | |
+| コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | ✅ `ExecAsync`、`StartProcessAsync`（stdin/stdout/stderr のストリーム、終了コード）。CLI は `-c` と `--` | pty は linux-dotnet 未対応 |
+| 実行タイムアウト・出力上限 | ✅ `Limits` | 🟡 `CancellationToken` でキャンセル（KILL を送る）。出力上限はなし | |
+| 環境変数・作業ディレクトリ・ユーザー | ✅ `Process`、コマンドごとにも指定可 | ✅ `GuestCommand` の `Env` / `Dir` / `User`、CLI `-e` / `-w` / `-u` | |
+| シグナル送信 | ✅ | ✅ `GuestProcess.Signal` | |
 
 ## ファイルとディスク
 
@@ -46,7 +46,7 @@
 | ゲストのポートへ接続 | ✅ `vm.Dial`（ネットワークなしでも可） | ❌ |
 | ポート公開 | ✅ `vm.Publish`、CLI `-p` | ❌ |
 | 複数マシンのネットワーク | ✅ `linux.Network` | ❌ |
-| vsock | ✅ | 🟡 初期化に応えるだけで通信しない |
+| vsock | ✅ `Dial`、ホスト側の待ち受け | ✅ `DialVsockAsync`、`ListenVsock` |
 
 ## スナップショットと性能
 
@@ -54,6 +54,7 @@
 | --- | --- | --- |
 | スナップショット・復元 | ✅（復元 2–3 ms） | ❌ `snapshot_point` は EBUSY を返す |
 | ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | ❌ `jit_caps` は 0 を返す |
+| 1 回の Exec | 0.9 ms と README に記載 | 約 4 ms（起動済みのマシンで `true` を 20 回） |
 | 起動時間（シェルの準備まで） | 約 23 ms と README に記載（スナップショットを含む計測） | 約 0.1–1 s（事前コンパイルの有無による） |
 | ゲストの速度（JIT なし、同じカーネル） | シェルのループ 2.5 s、`dd 8M \| sha256sum` 1.3 s | ReadyToRun で 2.2 s / 1.0 s、JIT のみで 3.5 s / 1.8 s |
 
@@ -63,4 +64,4 @@
 | --- | --- | --- |
 | 完全対応 | Linux、macOS（amd64、arm64） | Linux x64 で確認済み |
 | 一部対応 | Windows（ガードページなし、JIT なし） | macOS、Windows、arm64 は未確認（ランタイムは mmap / VirtualAlloc の両方に対応） |
-| テスト | 各パッケージの単体テスト、ベンチマーク、3 OS の CI、カバレッジ 90% 以上 | CI で起動テストを 1 本（`uname`、`sha256sum`、正常終了） |
+| テスト | 各パッケージの単体テスト、ベンチマーク、3 OS の CI、カバレッジ 90% 以上 | CI でスモークテスト（`scripts/smoke-test.sh`：出力、終了コード、stdin、環境変数、タイムアウト） |
