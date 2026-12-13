@@ -29,4 +29,16 @@ code=$?
 set -e
 [ "$code" = 124 ] || fail "timeout: got exit code $code"
 
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/in/sub" "$tmp/out"
+echo hello > "$tmp/in/sub/a.txt"
+out=$("$bin" --timeout 120 --put "$tmp/in:/work" -c 'cat /work/in/sub/a.txt; echo made > /work/in/new.txt' --get "/work/in:$tmp/out")
+[ "$out" = hello ] || fail "put: got '$out'"
+[ "$(cat "$tmp/out/in/new.txt")" = made ] || fail "get: new.txt missing"
+[ "$(cat "$tmp/out/in/sub/a.txt")" = hello ] || fail "get: a.txt missing"
+
+out=$(echo 'stty size' | TERM=xterm "$bin" --timeout 120 -t -- sh | tr -d '\r' | grep -E '^[0-9]+ [0-9]+$' || true)
+[ "$out" = "24 80" ] || fail "tty: got '$out'"
+
 echo "smoke-test: ok"

@@ -12,8 +12,8 @@
 | カーネルコマンドライン | ✅（CLI `console -append`） | ✅ `Cmdline` / `--cmdline` | |
 | initramfs の差し替え | ― | ✅ `Initrd` / `--initrd` | |
 | 対話コンソール | ✅ `golinux console` | ✅ `linux-dotnet`（raw 端末、Ctrl-] で停止） | |
-| コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | ✅ `ExecAsync`、`StartProcessAsync`（stdin/stdout/stderr のストリーム、終了コード）。CLI は `-c` と `--` | pty は linux-dotnet 未対応 |
-| 実行タイムアウト・出力上限 | ✅ `Limits` | 🟡 `CancellationToken` でキャンセル（KILL を送る）。出力上限はなし | |
+| コマンドの実行 | ✅ `Exec`、os/exec 風の `Command`（パイプ、シグナル、pty、終了コード） | ✅ `ExecAsync`、`StartProcessAsync`（stdin/stdout/stderr のストリーム、終了コード、`Terminal` で pty、`Resize`）。CLI は `-c`、`--`、`-t` | |
+| 実行タイムアウト・出力上限 | ✅ `Limits` | ✅ `MachineConfig.ExecTimeout`、`MaxExecOutputBytes`、`CancellationToken` | |
 | 環境変数・作業ディレクトリ・ユーザー | ✅ `Process`、コマンドごとにも指定可 | ✅ `GuestCommand` の `Env` / `Dir` / `User`、CLI `-e` / `-w` / `-u` | |
 | シグナル送信 | ✅ | ✅ `GuestProcess.Signal` | |
 
@@ -23,8 +23,8 @@
 | --- | --- | --- |
 | ブロックデバイス | ✅ `/dev/wda` から最大 16 台 | ✅ `Disks`、`--disk` / `--disk-ro` |
 | ディストリビューションのイメージ（erofs/ext4、kwroot ラベル） | ✅ `Image`、`OpenImageFile` | 🟡 ディスクとして渡せるが、API は用意していない |
-| ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | ❌ |
-| tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ❌ |
+| ゲストのファイル操作 API | ✅ `vm.FS(ctx)`（書き込み可能な `io/fs.FS`） | 🟡 `ReadFileAsync` / `WriteFileAsync` のみ（ディレクトリ操作、stat、symlink などはなし） |
+| tar でのコピー | ✅ `CopyTo` / `CopyFrom` | ✅ `CopyToAsync` / `CopyFromAsync`、CLI `--put` / `--get` |
 | ホストのディレクトリのマウント | ✅ `Mount`、`OpenHostDir`（9P、`os.Root` で閉じ込める） | ❌ |
 | ホストの関数をゲストのプログラムとして実行 | ✅ `Program` | ❌ |
 
@@ -64,4 +64,4 @@
 | --- | --- | --- |
 | 完全対応 | Linux、macOS（amd64、arm64） | Linux x64 で確認済み |
 | 一部対応 | Windows（ガードページなし、JIT なし） | macOS、Windows、arm64 は未確認（ランタイムは mmap / VirtualAlloc の両方に対応） |
-| テスト | 各パッケージの単体テスト、ベンチマーク、3 OS の CI、カバレッジ 90% 以上 | CI でスモークテスト（`scripts/smoke-test.sh`：出力、終了コード、stdin、環境変数、タイムアウト） |
+| テスト | 各パッケージの単体テスト、ベンチマーク、3 OS の CI、カバレッジ 90% 以上 | CI でスモークテスト（`scripts/smoke-test.sh`：出力、終了コード、stdin、環境変数、タイムアウト、コピー、pty） |

@@ -98,6 +98,8 @@ out/linux-dotnet                       # interactive busybox shell; Ctrl-] stops
 | `-c, --command <cmd>` | run `sh -c <cmd>` in the guest; its stdout, stderr, stdin and exit code become linux-dotnet's |
 | `-- <program> [args...]` | run a program in the guest the same way |
 | `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
+| `-t, --tty` | run the command on a terminal (pty) of the guest |
+| `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
@@ -119,6 +121,10 @@ p.CloseStdin();
 Console.Write(await new StreamReader(p.Stdout).ReadToEndAsync());
 var status = await p.Exited;                        // GuestExitStatus(ExitCode, Signal)
 ```
+
+Files go in and out as tar archives (`CopyToAsync`, `CopyFromAsync`), or one at a time
+(`WriteFileAsync`, `ReadFileAsync`). `MachineConfig.ExecTimeout` and `MaxExecOutputBytes`
+bound what `ExecAsync` runs. `GuestCommand.Terminal` runs a program on a pty.
 
 Commands go to the session service of the base system (kwtty, AF_VSOCK port 1022) over a
 host-side virtio-vsock implementation, as in go-linux.

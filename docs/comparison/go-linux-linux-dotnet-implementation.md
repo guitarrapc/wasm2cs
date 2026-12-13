@@ -46,6 +46,9 @@
 | コマンド実行 | ホストが vsock 1022 の `kwtty` に枠付きプロトコルで接続する（OPEN、DATA、EXIT、SIGNAL など）。拒否されたら 2 ms ごとに再接続 | 同じ（`GuestProcess.cs` が `internal/session` の移植）。pipes モードのみ |
 | ネットワーク | 自前のユーザーモード TCP/IP（ARP、DHCP、DNS、10.0.2.0/24）。ゲストの TCP/UDP を終端し、ポリシーを確認してからホストのソケットで接続する | なし |
 | ホストとのファイル共有 | vsock 564 上の 9P2000.L サーバー | なし |
+| ファイルのコピー | 埋め込みのゲスト用ヘルパー（Go の arm64 バイナリ）を入れ、その `copy` 役を session で実行する | ゲストの busybox `tar` と `cat` を session で実行する（ヘルパー不要） |
+| pty | session の OPEN で窓の大きさと TERM を渡す。RESIZE フレーム | 同じ。CLI はホストの stdin が尽きたら Ctrl-D を送る |
+| 実行の上限 | `Limits.ExecTimeout`、`MaxExecOutputBytes`（超えたら切断） | `ExecTimeout`、`MaxExecOutputBytes`（超えたら KILL を送り、出力は読み捨てる） |
 | スナップショット | IRQ でカーネルを停止させ、空きページ表を受け取って使用中のページだけ保存する。復元は新しいインスタンスに書き戻して `kw_resume` から再開する | なし |
 | OCI イメージ | レジストリクライアント、レイヤーを erofs に変換してキャッシュ | なし |
 | ゲスト用 JIT | RegionJIT：kwemu が出す wasm をホストが arm64 にコンパイル。BasicBlockJIT：ゲストの arm64 ブロックをホストの arm64 に変換 | なし |
