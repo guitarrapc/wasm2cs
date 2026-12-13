@@ -16,6 +16,8 @@ const string Usage = """
           --initrd <file>     initramfs (cpio) in place of the kernel's base one
           --disk <file>       attach a disk image (repeatable; /dev/wda, /dev/wdb, ...)
           --disk-ro <file>    attach a disk image read-only
+      -v, --volume <host>:<guest>[:ro]
+                              mount a host directory at a guest path (repeatable; :ro for read-only)
       -c, --command <text>    run <text> with sh -c in the guest
       -e, --env KEY=VALUE     environment of the command (repeatable)
       -w, --workdir <dir>     working directory of the command
@@ -47,6 +49,7 @@ try
             case "--initrd": config.Initrd = File.ReadAllBytes(Next()); break;
             case "--disk": config.Disks.Add(new Disk(File.Open(Next(), FileMode.Open, FileAccess.ReadWrite))); break;
             case "--disk-ro": config.Disks.Add(new Disk(File.OpenRead(Next()), readOnly: true)); break;
+            case "-v" or "--volume": config.Mounts.Add(ParseVolume(Next())); break;
             case "-c" or "--command": program = ["sh", "-c", Next()]; break;
             case "-e" or "--env": env.Add(Next()); break;
             case "-w" or "--workdir": workdir = Next(); break;
@@ -107,6 +110,24 @@ try
         }
     }) { IsBackground = true };
     input.Start();
+    if (config.Mounts.Count > 0)
+    {
+        // The mounts are made before the first program the host runs: run one once the guest is up.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await machine.ExecAsync(new GuestCommand("true"), cts.Token);
+            }
+            catch (GuestCommandException e)
+            {
+                Console.Error.Write($"\r\nlinux-dotnet: {e.Message}\r\n");
+            }
+            catch (Exception)
+            {
+            }
+        });
+    }
     var exit = await run;
     if (raw) Terminal.Restore();
     Console.Error.WriteLine($"\n[linux-dotnet: {exit.Kind} (code {exit.Code}) after {sw.Elapsed.TotalSeconds:F1}s]");
@@ -185,6 +206,19 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(s
         Console.Error.WriteLine("linux-dotnet: " + e.Message);
         return 125;
     }
+}
+
+/// <summary>Parses <c>host:guest[:ro]</c>; the host path may hold colons itself (C:\dir).</summary>
+static Mount ParseVolume(string v)
+{
+    bool readOnly = false;
+    if (v.EndsWith(":ro", StringComparison.Ordinal)) { readOnly = true; v = v[..^3]; }
+    else if (v.EndsWith(":rw", StringComparison.Ordinal)) v = v[..^3];
+    int i = v.LastIndexOf(':');
+    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <host>:<guest>[:ro], got '{v}'");
+    string host = Path.GetFullPath(v[..i]);
+    if (!Directory.Exists(host)) throw new ArgumentException($"--volume: {v[..i]} is not a directory");
+    return new Mount(host, v[(i + 1)..], readOnly);
 }
 
 static (string, string) SplitPair(string v)

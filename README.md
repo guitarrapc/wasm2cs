@@ -99,6 +99,7 @@ out/linux-dotnet                       # interactive busybox shell; Ctrl-] stops
 | `-- <program> [args...]` | run a program in the guest the same way |
 | `-e KEY=VALUE` / `-w <dir>` / `-u <user>` | environment, working directory and user of the command |
 | `-t, --tty` | run the command on a terminal (pty) of the guest |
+| `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
 | `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
@@ -125,6 +126,19 @@ var status = await p.Exited;                        // GuestExitStatus(ExitCode,
 Files go in and out as tar archives (`CopyToAsync`, `CopyFromAsync`), or one at a time
 (`WriteFileAsync`, `ReadFileAsync`). `MachineConfig.ExecTimeout` and `MaxExecOutputBytes`
 bound what `ExecAsync` runs. `GuestCommand.Terminal` runs a program on a pty.
+
+Host directories are mounted with `MachineConfig.Mounts`
+(`new Mount(hostPath, guestPath, readOnly)`, CLI `-v`). The host serves each one over
+9P2000.L on vsock port 564 (a port of go-linux's `internal/p9` and `internal/hostfs`), and
+the guest mounts it as root after boot, before the first program the host starts. A mount
+that fails fails that first `ExecAsync` or `StartProcessAsync`. The guest sees every file as
+owned by uid 1000. Nothing in a mount leads outside the host directory: paths are walked one
+name at a time and a symbolic link on the way is refused, so a link is only ever resolved by
+the guest, inside its own tree.
+
+```
+linux-dotnet -v ./src:/work -v ./data:/data:ro -w /work -c 'ls; wc -l /data/*.csv'
+```
 
 Commands go to the session service of the base system (kwtty, AF_VSOCK port 1022) over a
 host-side virtio-vsock implementation, as in go-linux.
@@ -200,7 +214,14 @@ dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained fals
 out/linux-dotnet                 # busybox シェル。Ctrl-] で停止
 out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了（stdout/stderr/終了コードを返す）
 echo hi | out/linux-dotnet -- wc -c
+out/linux-dotnet -v ./src:/work -v ./data:/data:ro -c 'ls /work /data'   # ホストのディレクトリをマウント（:ro で読み取り専用）
 ```
+
+`-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを
+ゲストにマウントします。ホストが vsock 564 番で 9P2000.L サーバーを動かし、起動後、
+最初のコマンドの前にゲストの root が `kwbox 9p` でマウントします。ゲストからはすべて
+uid 1000 の所有に見えます。パスは 1 要素ずつたどり、途中の symlink は拒否するので、
+マウントからホストのディレクトリの外へは出られません。
 
 性能を出すには `dotnet publish`（ReadyToRun）を使ってください。エミュレータの命令
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で

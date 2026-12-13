@@ -41,4 +41,37 @@ out=$("$bin" --timeout 120 --put "$tmp/in:/work" -c 'cat /work/in/sub/a.txt; ech
 out=$(echo 'stty size' | TERM=xterm "$bin" --timeout 120 -t -- sh | tr -d '\r' | grep -E '^[0-9]+ [0-9]+$' || true)
 [ "$out" = "24 80" ] || fail "tty: got '$out'"
 
+# Host directories (-v): reads, writes, mkdir/rm/mv, a read-only mount, and links out of the
+# directory that must not lead out of it.
+mkdir -p "$tmp/vol/keep" "$tmp/vol/gone" "$tmp/ro" "$tmp/outside"
+echo from-host > "$tmp/vol/host.txt"
+echo old > "$tmp/vol/old.txt"
+echo ro-file > "$tmp/ro/f.txt"
+echo host-secret > "$tmp/outside/secret.txt"
+ln -s "$tmp/outside" "$tmp/vol/abs-link"
+ln -s ../outside/secret.txt "$tmp/vol/rel-link"
+ln -s "$tmp/vol" "$tmp/vol-link"
+out=$("$bin" --timeout 120 -v "$tmp/vol-link:/mnt/vol" -v "$tmp/ro:/mnt/ro:ro" -c '
+cat /mnt/vol/host.txt
+echo from-guest > /mnt/vol/guest.txt
+mkdir /mnt/vol/made && echo x > /mnt/vol/made/x.txt
+rm /mnt/vol/host.txt && rmdir /mnt/vol/gone
+mv /mnt/vol/old.txt /mnt/vol/keep/new.txt
+cat /mnt/ro/f.txt')
+[ "$out" = "$(printf 'from-host\nro-file')" ] || fail "volume: got '$out'"
+[ "$(cat "$tmp/vol/guest.txt")" = from-guest ] || fail "volume: guest.txt missing on the host"
+[ "$(cat "$tmp/vol/made/x.txt")" = x ] || fail "volume: mkdir"
+[ ! -e "$tmp/vol/host.txt" ] && [ ! -e "$tmp/vol/gone" ] || fail "volume: rm"
+[ ! -e "$tmp/vol/old.txt" ] && [ "$(cat "$tmp/vol/keep/new.txt")" = old ] || fail "volume: mv"
+for cmd in 'echo no > /mnt/ro/g.txt' 'rm /mnt/ro/f.txt' 'mkdir /mnt/ro/d' 'echo no >> /mnt/ro/f.txt'; do
+  if "$bin" --timeout 120 -v "$tmp/ro:/mnt/ro:ro" -c "$cmd" 2>/dev/null; then fail "read-only volume: '$cmd' succeeded"; fi
+done
+[ "$(ls "$tmp/ro")" = f.txt ] && [ "$(cat "$tmp/ro/f.txt")" = ro-file ] || fail "read-only volume: changed"
+set +e
+out=$("$bin" --timeout 120 -v "$tmp/vol:/mnt/vol" -c 'cat /mnt/vol/abs-link/secret.txt; cat /mnt/vol/rel-link; ls /mnt/vol/abs-link/; readlink /mnt/vol/rel-link' 2>&1)
+set -e
+case "$out" in *host-secret*) fail "volume: a link led out of the directory: '$out'" ;; esac
+if printf '%s\n' "$out" | grep -qx secret.txt; then fail "volume: a link listed a directory outside: '$out'"; fi
+case "$out" in *../outside/secret.txt*) ;; *) fail "volume: readlink: got '$out'" ;; esac
+
 echo "smoke-test: ok"

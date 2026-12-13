@@ -16,6 +16,61 @@ public sealed class Disk
     public long Size => Stream.Length;
 }
 
+/// <summary>
+/// A host directory the guest sees at <see cref="GuestPath"/>. Whatever the guest does in the
+/// mount stays inside the directory: no path leads out of it, not through ".." and not through
+/// a symbolic link, whoever made the link (a link the guest reads is resolved by the guest,
+/// inside its own tree).
+/// </summary>
+/// <remarks>
+/// The guest sees every file as owned by uid and gid 1000, and its chown is accepted without
+/// effect: host and guest ids mean different users. A change made on the host shows in the
+/// guest within about a second; each write of the guest reaches the host before it returns.
+/// </remarks>
+public sealed class Mount
+{
+    /// <param name="hostPath">A directory of the host.</param>
+    /// <param name="guestPath">The absolute guest path of the mount point, made if it does not exist. Not "/", and no ',' or NUL.</param>
+    /// <param name="readOnly">Refuses every change.</param>
+    public Mount(string hostPath, string guestPath, bool readOnly = false)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(hostPath);
+        ArgumentNullException.ThrowIfNull(guestPath);
+        HostPath = hostPath;
+        GuestPath = CleanGuestPath(guestPath);
+        ReadOnly = readOnly;
+    }
+
+    public string HostPath { get; }
+    /// <summary>The guest path, cleaned ("/a/./b/" is "/a/b").</summary>
+    public string GuestPath { get; }
+    public bool ReadOnly { get; }
+
+    /// <summary>The clean form of a mount's guest path, or why it cannot be one.</summary>
+    private static string CleanGuestPath(string p)
+    {
+        // The guest's mount helper takes the path as an argument and passes names on in a
+        // comma-separated option string.
+        if (!p.StartsWith('/') || p.AsSpan().IndexOfAny(',', '\0') >= 0)
+            throw new ArgumentException($"mount path '{p}': not an absolute guest path");
+        var parts = new List<string>();
+        foreach (var name in p.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name == ".") continue;
+            if (name == "..")
+            {
+                if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+                continue;
+            }
+            parts.Add(name);
+        }
+        if (parts.Count == 0) throw new ArgumentException("a mount cannot replace the guest's root");
+        return "/" + string.Join('/', parts);
+    }
+
+    public override string ToString() => $"{HostPath}:{GuestPath}{(ReadOnly ? ":ro" : "")}";
+}
+
 /// <summary>Describes one machine: its memory, command line, initramfs, disks and console.</summary>
 public sealed class MachineConfig
 {
@@ -29,6 +84,13 @@ public sealed class MachineConfig
     public byte[]? Initrd { get; set; }
 
     public IList<Disk> Disks { get; } = [];
+
+    /// <summary>
+    /// Host directories the guest sees, served over 9P2000.L on vsock port 564. They are mounted
+    /// after boot, before the first program the host starts proceeds; a mount that fails fails
+    /// that first <see cref="Machine.StartProcessAsync"/> or <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/>.
+    /// </summary>
+    public IList<Mount> Mounts { get; } = [];
 
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
