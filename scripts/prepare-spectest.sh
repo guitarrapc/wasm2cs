@@ -36,7 +36,7 @@ if [ ! -d "$cache/spec-$spec_tag" ]; then
 fi
 
 n=0
-for wast in "$cache/spec-$spec_tag"/test/core/*.wast; do
+for wast in "$cache/spec-$spec_tag"/test/core/*.wast "$cache/spec-$spec_tag"/test/core/simd/*.wast; do
   name="$(basename "$wast" .wast)"
   mkdir -p "$out/$name"
   "$wast2json" "$wast" -o "$out/$name/$name.json" >/dev/null

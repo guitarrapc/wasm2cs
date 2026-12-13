@@ -22,6 +22,7 @@
 | 制御構造 | if/else、ラベル付き `for`、`switch` に戻す。不可約な CFG や深いネストでは goto に落とす | すべてラベルと `goto`。`br_table` は `switch` |
 | 分岐の値 | SSA の φ | 分岐先の深さの一時変数に代入してから `goto` |
 | 関数の表現 | `FnN(m *Module, ...)` | 静的メソッド `F{index}_{name}(Class m, ...)` |
+| SIMD | v128 は `[2]uint64`。命令はヘルパー関数の呼び出しで、amd64/arm64 ではアセンブリ実装（`internal/codegen/helpers`）、それ以外は Go のフォールバック。SSA 上で SIMD 命令の融合や展開もする（`simdfuse`、`simdunroll`） | `v128` は `Vector128<byte>`。命令はランタイムの `Simd` クラスのメソッド（`Simd.I32Add(a, b)` など）になり、意味が wasm と一致する .NET の `Vector128` API はそのまま使い、合わないもの（float の min/max と丸め、飽和演算、narrow、shuffle/swizzle など）はレーンごとに計算する。v128 の値は副作用がなければ式として畳み込む |
 | tail call | 未対応 | トランポリン。`return_call` を含む関数は本体 `{関数}_tc` とラッパーに分ける。本体は呼び先と引数をスレッドごとの `TailCall` に置いて return し、ラッパーが保留中の呼び出しをループで実行する。呼び先には本体側（`FuncRef.TailFn`）を使うので、連鎖が何段でもスタックは伸びない。引数を読み戻して呼ぶのはシグネチャごとのサンク `TT_{sig}` |
 | 整数の演算 | ヘルパー（`i32_div_s` など）でゼロ除算とオーバーフローを検査する。定数畳み込みを防ぐ恒等ヘルパーを挟む | `unchecked` の中で C# の演算子を使う。ゼロ除算とオーバーフローは .NET の例外になり、境界で trap に変換する。定数式は `W.DivZero32` などで回避する |
 | 浮動小数→整数（飽和） | ヘルパー | .NET 9 以降の飽和変換をそのまま使う |

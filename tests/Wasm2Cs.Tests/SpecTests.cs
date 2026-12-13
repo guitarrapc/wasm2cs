@@ -29,7 +29,7 @@ public sealed class SpecTests(ITestOutputHelper output)
     /// Scripts with modules that use features wasm2cs does not translate yet (SIMD). Their other
     /// modules still run; in any other script an untranslatable module fails the test.
     /// </summary>
-    private static readonly HashSet<string> s_partlyUnsupported = ["multi-memory.simd_memory-multi"];
+    private static readonly HashSet<string> s_partlyUnsupported = [];
 
     [Theory]
     [MemberData(nameof(Scripts))]
