@@ -32,6 +32,31 @@ public sealed class MachineConfig
 
     /// <summary>Receives everything the guest writes to its console (hvc0).</summary>
     public Stream? Console { get; set; }
+
+    /// <summary>
+    /// How long <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/> lets a program
+    /// run before it kills it; null for no limit.
+    /// </summary>
+    public TimeSpan? ExecTimeout { get; set; }
+
+    /// <summary>
+    /// The most output (stdout and stderr together) <see cref="Machine.ExecAsync(GuestCommand, CancellationToken)"/>
+    /// keeps; a program that writes more is killed and the call fails with
+    /// <see cref="ExecOutputLimitException"/>. 0 for no limit.
+    /// </summary>
+    public long MaxExecOutputBytes { get; set; }
+}
+
+/// <summary>A program run by ExecAsync wrote more than <see cref="MachineConfig.MaxExecOutputBytes"/>.</summary>
+public sealed class ExecOutputLimitException(long limit)
+    : IOException($"the program's output exceeds MaxExecOutputBytes ({limit} bytes)");
+
+/// <summary>A guest program the host ran on the caller's behalf (a copy, a file read) failed.</summary>
+public sealed class GuestCommandException(string operation, int exitCode, string stderr)
+    : IOException($"{operation} failed (exit code {exitCode}){(stderr.Length > 0 ? ": " + stderr : "")}")
+{
+    public int ExitCode { get; } = exitCode;
+    public string Stderr { get; } = stderr;
 }
 
 public enum ExitKind

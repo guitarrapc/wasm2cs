@@ -20,6 +20,9 @@ const string Usage = """
       -e, --env KEY=VALUE     environment of the command (repeatable)
       -w, --workdir <dir>     working directory of the command
       -u, --user <user>       user the command runs as
+      -t, --tty               run the command on a terminal (pty) of the guest
+          --put <host>:<dir>  copy a host file or directory into a guest directory first (repeatable)
+          --get <path>:<host> copy a guest file or directory into a host directory afterwards (repeatable)
           --console           also show the guest's console (boot log) on stderr
           --timeout <sec>     stop the machine after this many seconds
     """;
@@ -28,7 +31,9 @@ var config = new MachineConfig();
 string[]? program = null;
 var env = new List<string>();
 string? workdir = null, user = null;
-bool showConsole = false;
+bool showConsole = false, tty = false;
+var puts = new List<(string Host, string Guest)>();
+var gets = new List<(string Guest, string Host)>();
 double? timeout = null;
 try
 {
@@ -47,6 +52,9 @@ try
             case "-w" or "--workdir": workdir = Next(); break;
             case "-u" or "--user": user = Next(); break;
             case "--console": showConsole = true; break;
+            case "-t" or "--tty": tty = true; break;
+            case "--put": { var (a, b) = SplitPair(Next()); puts.Add((a, b)); break; }
+            case "--get": { var (a, b) = SplitPair(Next()); gets.Add((a, b)); break; }
             case "--timeout": timeout = double.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--": program = args[(i + 1)..]; i = args.Length; break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
@@ -54,6 +62,7 @@ try
         }
     }
     if (program is { Length: 0 }) throw new ArgumentException("no program after --");
+    if (program == null && (tty || puts.Count > 0 || gets.Count > 0)) throw new ArgumentException("-t, --put and --get need a command (-c or --)");
 }
 catch (Exception e) when (e is ArgumentException or FormatException or IOException)
 {
@@ -70,7 +79,15 @@ if (timeout is double t) cts.CancelAfter(TimeSpan.FromSeconds(t));
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
 if (program != null)
-    return await RunProgram(machine, new GuestCommand(program[0], program[1..]) { Env = env, Dir = workdir, User = user }, cts.Token);
+{
+    var size = tty ? Terminal.Size() : default;
+    var command = new GuestCommand(program[0], program[1..])
+    {
+        Env = env, Dir = workdir, User = user,
+        Terminal = tty ? new GuestTerminal(size.Rows, size.Cols, Environment.GetEnvironmentVariable("TERM")) : null,
+    };
+    return await RunProgram(machine, command, puts, gets, tty, cts.Token);
+}
 
 bool raw = !Console.IsInputRedirected && Terminal.TryEnterRaw();
 try
@@ -102,15 +119,18 @@ finally
 }
 
 /// <summary>Runs one program in the guest with the host's stdin, stdout and stderr; returns its exit code.</summary>
-static async Task<int> RunProgram(Machine machine, GuestCommand command, CancellationToken ct)
+static async Task<int> RunProgram(Machine machine, GuestCommand command, List<(string Host, string Guest)> puts, List<(string Guest, string Host)> gets, bool tty, CancellationToken ct)
 {
     var run = machine.RunAsync(ct);
+    bool raw = false;
     try
     {
+        foreach (var (host, guest) in puts) await Copy.PutAsync(machine, host, guest, ct);
+        raw = tty && !Console.IsInputRedirected && Terminal.TryEnterRaw();
         await using var p = await machine.StartProcessAsync(command, ct);
         var stdout = Task.Run(() => p.Stdout.CopyTo(Console.OpenStandardOutput()));
         var stderr = Task.Run(() => p.Stderr.CopyTo(Console.OpenStandardError()));
-        if (Console.IsInputRedirected)
+        if (Console.IsInputRedirected || tty)
         {
             _ = Task.Run(() =>
             {
@@ -119,10 +139,20 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, Cancell
                 int n;
                 try
                 {
-                    while ((n = stdin.Read(buf)) > 0) p.WriteStdin(buf.AsSpan(0, n));
+                    while ((n = stdin.Read(buf)) > 0)
+                {
+                    // Ctrl-] hangs the session up (on a terminal the program gets Ctrl-C itself).
+                    if (raw && Array.IndexOf(buf, (byte)0x1d, 0, n) >= 0) { _ = p.DisposeAsync(); return; }
+                    p.WriteStdin(buf.AsSpan(0, n));
+                }
                 }
                 catch (IOException)
                 {
+                }
+                // A terminal's input has no end: Ctrl-D at the start of a line is its end of file.
+                if (tty)
+                {
+                    try { p.WriteStdin("\n\x04"u8); } catch (IOException) { }
                 }
                 p.CloseStdin();
             });
@@ -134,10 +164,13 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, Cancell
         using var kill = ct.Register(() => { try { p.Signal("KILL"); } catch (IOException) { } });
         var status = await p.Exited.WaitAsync(ct);
         await Task.WhenAll(stdout, stderr);
+        if (raw) { Terminal.Restore(); raw = false; }
+        foreach (var (guest, host) in gets) await Copy.GetAsync(machine, guest, host, ct);
         return status.Signal != 0 ? 128 + status.Signal : status.ExitCode;
     }
     catch (Exception e)
     {
+        if (raw) { Terminal.Restore(); raw = false; }
         var exit = run.IsCompletedSuccessfully ? run.Result : null;
         if (exit is { Kind: ExitKind.Panic })
         {
@@ -154,9 +187,58 @@ static async Task<int> RunProgram(Machine machine, GuestCommand command, Cancell
     }
 }
 
+static (string, string) SplitPair(string v)
+{
+    int i = v.LastIndexOf(':');
+    if (i <= 0 || i == v.Length - 1) throw new ArgumentException($"expected <from>:<to>, got '{v}'");
+    return (v[..i], v[(i + 1)..]);
+}
+
+/// <summary>Copies between host paths and the guest with tar archives.</summary>
+static class Copy
+{
+    public static async Task PutAsync(Machine machine, string hostPath, string guestDir, CancellationToken ct)
+    {
+        var tar = new MemoryStream();
+        hostPath = Path.GetFullPath(hostPath);
+        if (Directory.Exists(hostPath))
+        {
+            await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(hostPath, tar, includeBaseDirectory: true, ct);
+        }
+        else
+        {
+            await using var w = new System.Formats.Tar.TarWriter(tar, leaveOpen: true);
+            await w.WriteEntryAsync(hostPath, Path.GetFileName(hostPath), ct);
+        }
+        tar.Position = 0;
+        await machine.CopyToAsync(guestDir, tar, ct);
+    }
+
+    public static async Task GetAsync(Machine machine, string guestPath, string hostDir, CancellationToken ct)
+    {
+        var tar = new MemoryStream();
+        await machine.CopyFromAsync(guestPath, tar, ct);
+        tar.Position = 0;
+        Directory.CreateDirectory(hostDir);
+        await System.Formats.Tar.TarFile.ExtractToDirectoryAsync(tar, hostDir, overwriteFiles: true, ct);
+    }
+}
+
 /// <summary>Puts the host terminal in raw mode so keys reach the guest as typed.</summary>
 static class Terminal
 {
+    public static (ushort Rows, ushort Cols) Size()
+    {
+        try
+        {
+            if (!Console.IsOutputRedirected) return ((ushort)Console.WindowHeight, (ushort)Console.WindowWidth);
+        }
+        catch (IOException)
+        {
+        }
+        return (24, 80);
+    }
+
     private static string? s_saved;
 
     public static bool TryEnterRaw()

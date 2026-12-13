@@ -55,32 +55,73 @@ public sealed partial class Machine
         }
     }
 
-    /// <summary>Runs a program in the guest to its end and returns its output. A non-zero exit is a result, not an error.</summary>
+    /// <summary>
+    /// Runs a program in the guest to its end and returns its output. A non-zero exit is a
+    /// result, not an error. <see cref="MachineConfig.ExecTimeout"/> and
+    /// <see cref="MachineConfig.MaxExecOutputBytes"/> apply.
+    /// </summary>
     public async Task<ExecResult> ExecAsync(GuestCommand command, CancellationToken cancellationToken = default)
     {
-        await using var p = await StartProcessAsync(command, cancellationToken).ConfigureAwait(false);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (_config.ExecTimeout is { } limit) timeout.CancelAfter(limit);
+        var ct = timeout.Token;
+        await using var p = await StartProcessAsync(command, ct).ConfigureAwait(false);
         p.CloseStdin();
-        using var kill = cancellationToken.Register(() =>
-        {
-            try { p.Signal("KILL"); } catch (IOException) { }
-        });
-        var stdout = Task.Run(() => ReadAll(p.Stdout), CancellationToken.None);
-        var stderr = Task.Run(() => ReadAll(p.Stderr), CancellationToken.None);
+        using var kill = ct.Register(() => Kill(p));
+        var budget = new OutputBudget(_config.MaxExecOutputBytes, () => Kill(p));
+        var stdout = Task.Run(() => budget.ReadAll(p.Stdout), CancellationToken.None);
+        var stderr = Task.Run(() => budget.ReadAll(p.Stderr), CancellationToken.None);
         GuestExitStatus status;
         try
         {
-            status = await p.Exited.WaitAsync(cancellationToken).ConfigureAwait(false);
+            status = await p.Exited.WaitAsync(ct).ConfigureAwait(false);
         }
-        catch (Exception) when (Exited && !cancellationToken.IsCancellationRequested)
+        catch (Exception) when (Exited && !ct.IsCancellationRequested)
         {
             throw Stopped();
         }
-        return new ExecResult(await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false), status.ExitCode, status.Signal);
-
-        static string ReadAll(Stream s)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            using var r = new StreamReader(s, System.Text.Encoding.UTF8);
-            return r.ReadToEnd();
+            throw new TimeoutException($"the program ran longer than ExecTimeout ({_config.ExecTimeout})");
+        }
+        string o = await stdout.ConfigureAwait(false), e = await stderr.ConfigureAwait(false);
+        if (budget.Exceeded) throw new ExecOutputLimitException(_config.MaxExecOutputBytes);
+        return new ExecResult(o, e, status.ExitCode, status.Signal);
+    }
+
+    private static void Kill(GuestProcess p)
+    {
+        try { p.Signal("KILL"); } catch (IOException) { }
+    }
+
+    /// <summary>The output an Exec keeps, shared by its two streams.</summary>
+    private sealed class OutputBudget(long limit, Action exceeded)
+    {
+        private readonly bool _limited = limit > 0;
+        private long _left = limit;
+        private int _exceeded;
+        public bool Exceeded => Volatile.Read(ref _exceeded) != 0;
+
+        public string ReadAll(Stream s)
+        {
+            var kept = new MemoryStream();
+            var buf = new byte[16384];
+            int n;
+            while ((n = s.Read(buf)) > 0)
+            {
+                if (_limited)
+                {
+                    long left = Interlocked.Add(ref _left, -n);
+                    if (left < 0)
+                    {
+                        // Keep reading so the program is not stuck on a full pipe until the kill lands.
+                        if (Interlocked.Exchange(ref _exceeded, 1) == 0) exceeded();
+                        continue;
+                    }
+                }
+                kept.Write(buf, 0, n);
+            }
+            return System.Text.Encoding.UTF8.GetString(kept.GetBuffer(), 0, (int)kept.Length);
         }
     }
 
