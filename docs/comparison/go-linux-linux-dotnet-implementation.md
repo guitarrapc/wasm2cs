@@ -28,6 +28,7 @@
 | ブロックデバイス | 同期処理。`submit` で全部済ませ、`reap` は 0 | 同じ方式 |
 | ネットワーク（`net_*`） | 実装あり（下の「ネットワーク」） | `net_init` が -1（デバイスなし） |
 | vsock（`vsock_*`） | `internal/vsock`：virtio-vsock のパケット（44 バイトのヘッダ）、クレジット制御（256 KiB の窓）、shutdown/reset | `Vsock.cs`：go-linux の移植。ゲスト宛てのパケットはキューに積み IRQ 6 を上げる |
+| ゲストのポートへ接続・ポート公開 | `Dial` はゲストに自前の転送プログラムを置き、vsock 1018 越しにゲスト内の TCP ポートへつなぐ。`Publish` はホストで待ち受け、接続ごとに `Dial` してつなぐ | 転送プログラムは置かず、セッションサービスでゲストの BusyBox `nc -v host port` を起動し、stderr の「open」を待って接続とみなす。`GuestConnection`（`Stream`）は nc の stdout/stdin で、`ShutdownWrite` は stdin を閉じる。`PublishedPort` は `TcpListener` で受け、接続ごとに `DialAsync` して双方向にコピーする（片側クローズ付き）。UDP は BusyBox `nc -u` が閉じないので未対応 |
 | `snapshot_point` | 実装あり | EBUSY |
 | `kw_host_jit_*` | RegionJIT の実装 | `caps` が 0（JIT なし） |
 | その他のドライバ | ENODEV | ENODEV |

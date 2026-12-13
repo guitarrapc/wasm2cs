@@ -117,6 +117,7 @@ out/linux-dotnet                       # interactive busybox shell; Ctrl-] stops
 | `-t, --tty` | run the command on a terminal (pty) of the guest |
 | `-v, --volume <host>:<guest>[:ro]` | mount a host directory at a guest path, read-only with `:ro` (repeatable) |
 | `--put <host>:<dir>` / `--get <path>:<host>` | copy a host file or directory into the guest before the command, or out of it afterwards |
+| `-p, --publish [<ip>:]<host port>:<guest port>` | carry TCP connections to a host port (127.0.0.1 unless `<ip>` is given) to a guest port (repeatable) |
 | `--console` | with a command, also show the guest's console (boot log) on stderr |
 | `--timeout <sec>` | stop the machine after this many seconds (exit code 124 with a command) |
 
@@ -239,6 +240,7 @@ out/linux-dotnet                 # busybox シェル。Ctrl-] で停止
 out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了（stdout/stderr/終了コードを返す）
 echo hi | out/linux-dotnet -- wc -c
 out/linux-dotnet -v ./src:/work -v ./data:/data:ro -c 'ls /work /data'   # ホストのディレクトリをマウント（:ro で読み取り専用）
+out/linux-dotnet -p 8080:80 -c 'httpd -f -p 80'   # ホストの 127.0.0.1:8080 をゲストの TCP 80 番へつなぐ
 ```
 
 `-v <host>:<guest>[:ro]`（API では `MachineConfig.Mounts`）はホストのディレクトリを

@@ -74,4 +74,21 @@ case "$out" in *host-secret*) fail "volume: a link led out of the directory: '$o
 if printf '%s\n' "$out" | grep -qx secret.txt; then fail "volume: a link listed a directory outside: '$out'"; fi
 case "$out" in *../outside/secret.txt*) ;; *) fail "volume: readlink: got '$out'" ;; esac
 
+# Published port (-p): a host connection reaches a listener in the guest, both ways.
+port=$((20000 + RANDOM % 20000))
+"$bin" --timeout 120 -p "$port:8080" -c 'nc -l -p 8080 -e sh -c "echo published; read x; echo got:\$x"' > "$tmp/publish.txt" 2>&1 &
+pub=$!
+out=
+for _ in $(seq 1 100); do
+  if { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null; then
+    echo hello >&3
+    out=$(timeout 30 cat <&3 || true)
+    exec 3>&-
+    case "$out" in *got:hello*) break ;; esac
+  fi
+  sleep 0.5
+done
+wait "$pub" || fail "publish: guest exited with $?: $(cat "$tmp/publish.txt")"
+[ "$out" = "$(printf 'published\ngot:hello')" ] || fail "publish: got '$out'"
+
 echo "smoke-test: ok"
