@@ -15,12 +15,12 @@
 | bulk memory（テーブル操作） | ❌ | ✅ | wasm2go は table.init/copy などをパースするが変換しない |
 | reference types | ❌ | ✅ | funcref/externref、複数テーブル、table.get/set/grow/size/fill |
 | 複数テーブル | ❌ | ✅ | wasm2go はテーブル 0 のみ |
-| multi-memory | ❌ | ✅ | wasm2cs は multi-memory の spec テスト 48 本が通る（SIMD を使うモジュールを除く） |
+| multi-memory | ❌ | ✅ | wasm2cs は multi-memory の spec テスト 48 本が通る |
 | memory64 | ✅ | ✅ | wasm2cs は 64-bit メモリを常に境界チェックする（ガード領域を使わない）。spec テスト 8 本が通る |
 | fixed-width SIMD (v128) | ✅ | ✅ | wasm2cs は `Vector128<byte>`。SIMD の spec テスト 58 本が通る。relaxed SIMD は両方とも未対応 |
 | threads / atomics / shared memory | ✅ | ✅ | wasm2go は wasi-threads をゴルーチンで実行する。wasm2cs は atomic 命令と wait/notify を提供し、スレッドを起こすのはホスト（wasi-threads の実装は同梱しない）。threads の spec テスト 4 本が通る |
 | 例外処理（旧 proposal: try/catch） | ✅ | ✅ | `try`/`catch`/`catch_all`/`rethrow`/`delegate`。wasm2cs は spec テスト（legacy 4 本）が通る |
-| 例外処理（exnref / try_table） | ❌ | ✅ | `try_table`、`throw_ref`、`exnref`、tag の import/export。wasm2cs は spec テスト 8 本が通る |
+| 例外処理（exnref / try_table） | ❌ | ✅ | `try_table`、`throw_ref`、`exnref`、tag の import/export、旧仕様の `try`/`catch`/`delegate`。wasm2cs は spec テスト 12 本が通る |
 | tail calls | ❌ | ✅ | wasm2cs はトランポリンで実行し、`return_call_indirect` でモジュールをまたいでもスタックが伸びない |
 | GC / function references / extended const | ❌ | ❌ | |
 
@@ -41,7 +41,7 @@
 | デッドコード削除 | ✅（`-entry-exports`、`-keep-dead-funcs`） | ❌ |
 | 実行ステップ上限・割り込み | ✅（`-step-budget`、`Interrupt()`） | ❌ |
 | メモリの CoW スナップショット・fork | ✅ | ❌ |
-| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ❌（ホストが interface を実装する。linux-dotnet は必要な分だけ実装） |
+| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ❌（ホストが interface を実装する。cs-linux は必要な分だけ実装） |
 
 ## 安全性
 
@@ -66,4 +66,4 @@
 | 項目 | wasm2go | wasm2cs |
 | --- | --- | --- |
 | 公式 spec テスト | ❌（手書きの WAT フィクスチャ約 119 本） | ✅ WebAssembly 2.0（`wg-2.0`）の 90 本と SIMD 58 本、proposal（multi-memory 48 本、memory64 8 本、tail-call 2 本、threads 4 本、例外処理 12 本）がすべて通る。アウトライン化した変換でも同じテストを実行する |
-| CI | Linux（amd64 v2）、arm64、カバレッジ 83% 以上 | Linux x64（spec テストと linux-dotnet の起動テスト） |
+| CI | Linux（amd64 v2）、arm64、カバレッジ 83% 以上 | Linux x64（spec テスト。カーネルの起動テストは cs-linux 側） |

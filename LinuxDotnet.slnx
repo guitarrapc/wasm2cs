@@ -1,9 +1,0 @@
-<Solution>
-  <!-- Needs src/LinuxDotnet.Kernel/Generated: run scripts/gen-kernel.sh first. -->
-  <Folder Name="/src/">
-    <Project Path="src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
-    <Project Path="src/LinuxDotnet.Kernel/LinuxDotnet.Kernel.csproj" />
-    <Project Path="src/LinuxDotnet/LinuxDotnet.csproj" />
-    <Project Path="src/LinuxDotnet.Cli/LinuxDotnet.Cli.csproj" />
-  </Folder>
-</Solution>
