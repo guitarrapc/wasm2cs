@@ -140,6 +140,10 @@ Times measured inside the guest:
 | linux-dotnet, NativeAOT (`-p:PublishAot=true`) | 2.3 s | 1.0 s |
 | go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
 
+## Comparison with wasm2go and go-linux
+
+Feature and implementation tables (in Japanese) are in [docs/comparison](docs/comparison/README.md). They are updated together with the code.
+
 ## Layout
 
 | path | contents |
@@ -177,6 +181,10 @@ out/linux-dotnet -c 'uname -a'   # コマンドを実行して終了
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で
 コンパイルします。ReadyToRun なら事前コンパイル時に完全に最適化されます。この
 構成では go-linux より速く動きます（上の表を参照）。
+
+### wasm2go / go-linux との対比
+
+機能対比表と実装対比表を [docs/comparison](docs/comparison/README.md) に置いています。実装を進めるたびに更新します。
 
 ### テスト
 
