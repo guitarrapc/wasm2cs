@@ -1169,7 +1169,7 @@ internal sealed class FunctionEmitter
 
             case 0xFC: Prefixed(ref r); break;
             case 0xFD: SimdInstr(ref r); break;
-            case 0xFE: throw new NotSupportedException($"function {_funcIndex}: atomic instructions are not supported yet");
+            case 0xFE: AtomicInstr(ref r); break;
             case 0x12: ReturnCall((int)r.ReadU32()); break;
             case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
             default:
@@ -1348,6 +1348,97 @@ internal sealed class FunctionEmitter
         string val = AsValue(v);
         if (cast != null) val = cast + val;
         Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
+    }
+
+    // ------------------------------------------------------------------ atomics (threads)
+
+    /// <summary>Width in bytes and whether the value is i64, of the seven variants of each atomic group.</summary>
+    private static readonly (int Size, bool I64)[] s_atomicVariants =
+        [(4, false), (8, true), (1, false), (2, false), (1, true), (2, true), (4, true)];
+
+    private static string UnsignedType(int size) => size switch { 1 => "byte", 2 => "ushort", 4 => "uint", _ => "ulong" };
+
+    private string AtomicAddress(int mem, Val addr, ulong offset, int size) =>
+        "Atomics.Aligned(" + Address(mem, AsValue(addr), offset, size) + ", " + size.ToString(CultureInfo.InvariantCulture) + ")";
+
+    private void AtomicInstr(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        switch (sub)
+        {
+            case 0x00:
+                {
+                    var (mem, offset) = MemArg(ref r);
+                    var count = Pop();
+                    var a = Pop();
+                    PushEffect($"Atomics.Notify(m.Mem{mem}, {AtomicAddress(mem, a, offset, 4)}, (uint){AsValue(count)})", ValType.I32);
+                    return;
+                }
+            case 0x01 or 0x02:
+                {
+                    var (mem, offset) = MemArg(ref r);
+                    var timeout = Pop();
+                    var expected = Pop();
+                    var a = Pop();
+                    int size = sub == 0x01 ? 4 : 8;
+                    PushEffect($"Atomics.Wait{size * 8}(m.Mem{mem}, {AtomicAddress(mem, a, offset, size)}, {AsValue(expected)}, {AsValue(timeout)})", ValType.I32);
+                    return;
+                }
+            case 0x03:
+                if (r.ReadByte() != 0) throw new WasmFormatException("malformed atomic.fence");
+                Line("Atomics.Fence();");
+                return;
+            case >= 0x10 and <= 0x16:
+                {
+                    var (size, i64) = s_atomicVariants[sub - 0x10];
+                    var (mem, offset) = MemArg(ref r);
+                    var a = Pop();
+                    PushEffect($"({(i64 ? "long" : "int")})Atomics.Load{size * 8}({AtomicAddress(mem, a, offset, size)})", i64 ? ValType.I64 : ValType.I32);
+                    return;
+                }
+            case >= 0x17 and <= 0x1D:
+                {
+                    var (size, _) = s_atomicVariants[sub - 0x17];
+                    var (mem, offset) = MemArg(ref r);
+                    var v = Pop();
+                    var a = Pop();
+                    Line($"Atomics.Store{size * 8}({AtomicAddress(mem, a, offset, size)}, ({UnsignedType(size)}){AsValue(v)});");
+                    return;
+                }
+            case >= 0x1E and <= 0x4E:
+                {
+                    int group = (int)(sub - 0x1E) / 7;
+                    var (size, i64) = s_atomicVariants[(sub - 0x1E) % 7];
+                    string op = group switch { 0 => "Add", 1 => "Sub", 2 => "And", 3 => "Or", 4 => "Xor", 5 => "Xchg", _ => "Cmpxchg" };
+                    var (mem, offset) = MemArg(ref r);
+                    string ut = UnsignedType(size);
+                    string args;
+                    Val a;
+                    if (group == 6)
+                    {
+                        var replacement = Pop();
+                        var expected = Pop();
+                        a = Pop();
+                        args = $"({ut}){AsValue(expected)}, ({ut}){AsValue(replacement)}";
+                    }
+                    else
+                    {
+                        var v = Pop();
+                        a = Pop();
+                        args = $"({ut}){AsValue(v)}";
+                    }
+                    PushEffect($"({(i64 ? "long" : "int")})Atomics.{op}{size * 8}({AtomicAddress(mem, a, offset, size)}, {args})", i64 ? ValType.I64 : ValType.I32);
+                    return;
+                }
+        }
+        throw new WasmFormatException($"function {_funcIndex}: unknown atomic instruction 0xfe {sub}");
+    }
+
+    internal static void SkipAtomicImmediates(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        if (sub == 0x03) r.ReadByte();
+        else SkipMemArg(ref r);
     }
 
     // ------------------------------------------------------------------ SIMD (v128)
@@ -2200,7 +2291,8 @@ internal sealed class FunctionEmitter
                 SkipSimdImmediates(ref r);
                 break;
             case 0xFE:
-                throw new NotSupportedException("atomic instructions are not supported yet");
+                SkipAtomicImmediates(ref r);
+                break;
         }
     }
 }

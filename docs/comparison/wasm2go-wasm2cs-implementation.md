@@ -36,6 +36,8 @@
 | --- | --- | --- |
 | 線形メモリ | `[]byte` と、それを指す `unsafe.Pointer` | `LinearMemory`（mmap または VirtualAlloc で確保したネイティブ領域） |
 | アクセス | `*(*T)(unsafe.Add(base, uintptr(uint32(addr)+off)))`。base はローカルに保持し、grow の後で読み直す | 境界チェックあり：`W.Ea(...)` で検査したアドレス。`--no-bounds-checks`：`*(T*)(M + (uint)a + off)`。memory64 は常に `W.Ea64(...)`（アドレス＋オフセットの桁あふれも検査） |
+| atomic 命令 | `sync/atomic` を使うヘルパー（`atomicEA` で境界と整列を検査） | `Atomics` クラス。load/store は `Volatile`、32/64 ビットの read-modify-write は `Interlocked`、8/16 ビットは compare-and-swap のループ。アドレスが自然な境界にないと `unaligned atomic` で trap |
+| wait / notify | モジュールごとの parking lot（アドレス → チャネル）。比較と登録を notify と同じロックの中で行う。共有でないメモリの wait は not-equal（1）を返す | アドレスごとの待ち行列（グローバルな `Monitor`）。比較と登録を notify と同じロックの中で行うので取りこぼさない。共有でないメモリでの wait は spec どおり trap |
 | memory64 の予約 | ― | 上限は 2^48 ページ。予約は既定で最大 64 GiB で、それを超える grow は -1 を返す |
 | ガード領域 | 上限まで PROT_NONE で予約し、さらに 4 GiB + 64 KiB のガードを付ける。フォールトを `debug.SetPanicOnFault` で trap にする | 予約に 4 GiB のガードを付ける。フォールトは trap に変換しない |
 | メモリの拡張 | 予約の中でページを commit する（ヒープ版は配列を伸ばす） | 予約の中で `mprotect` する |

@@ -35,6 +35,7 @@ public sealed class SpecRunner
     private Assembly? _asm;
 
     private readonly LinearMemory _specMemory = new(1, 2);
+    private readonly LinearMemory _specSharedMemory = new(1, 2, shared: true);
     private readonly Table _specTable = new(10, 20);
 
     private sealed class Compiled
@@ -258,7 +259,7 @@ public sealed class SpecRunner
         {
             return v.Kind switch
             {
-                ExternalKind.Memory => _specMemory,
+                ExternalKind.Memory => v.Name == "shared_memory" ? _specSharedMemory : _specMemory,
                 ExternalKind.Table => _specTable,
                 ExternalKind.Global => v.GlobalType switch
                 {

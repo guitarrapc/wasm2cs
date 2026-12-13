@@ -55,6 +55,9 @@ the following:
   extension, multi-value, bulk memory and reference types.
 - Fixed-width SIMD (`v128` as `Vector128<byte>`, all 236 instructions; relaxed SIMD is
   not supported).
+- Threads: shared memories, atomic loads, stores and read-modify-writes (`Volatile` and
+  `Interlocked`), `memory.atomic.wait32/wait64/notify` and `atomic.fence`. The host
+  starts threads (e.g. for wasi-threads); instances can share a `LinearMemory`.
 - Multi-memory, memory64 (always bounds checked) and tail calls (`return_call`,
   `return_call_indirect`, in constant stack space across modules).
 - Exception handling, both the current proposal (`try_table`, `throw`, `throw_ref`,
@@ -62,7 +65,7 @@ the following:
   imports and exports. Exceptions are .NET exceptions (`WasmException`); traps are never
   caught by WebAssembly handlers.
 - Imports and exports of functions, memories, tables and globals.
-- Not yet supported: threads, relaxed SIMD and GC.
+- Not yet supported: relaxed SIMD, GC and function references.
 
 ### How it is translated
 
@@ -80,7 +83,7 @@ the following:
 ### Tests
 
 The tests run the official WebAssembly 2.0 core and SIMD spec scripts (tag `wg-2.0`, converted with
-wabt's `wast2json`), and the multi-memory, memory64, tail-call and exception-handling scripts of
+wabt's `wast2json`), and the multi-memory, memory64, tail-call, threads and exception-handling scripts of
 WebAssembly/testsuite (at the commit wabt 1.0.37 pins), against translated and
 Roslyn-compiled modules:
 
@@ -89,8 +92,8 @@ scripts/prepare-spectest.sh            # writes .cache/spectest
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
 ```
 
-All 218 scripts pass (90 core, 58 SIMD, 48 multi-memory, 8 memory64, 2 tail-call, 12
-exception handling including the legacy instructions), once as is and
+All 222 scripts pass (90 core, 58 SIMD, 48 multi-memory, 8 memory64, 2 tail-call, 4
+threads, 12 exception handling including the legacy instructions), once as is and
 once with every block and loop outlined. A module that cannot be translated fails its
 script. Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.
 
@@ -268,10 +271,11 @@ WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
 ```
 
 WebAssembly 2.0 コア仕様のテストスクリプト 90 本と SIMD の 58 本、WebAssembly/testsuite の
-multi-memory（48 本）、memory64（8 本）、tail-call（2 本）、例外処理（12 本、旧仕様を
-含む）がすべて通ります。どれも
+multi-memory（48 本）、memory64（8 本）、tail-call（2 本）、threads（4 本）、例外処理
+（12 本、旧仕様を含む）がすべて通ります。どれも
 そのままの変換と、すべての block / loop を切り出した変換の両方で実行します。対応する
 機能は WebAssembly 2.0 に加えて multi-memory、memory64（常に境界チェック）、tail call
 （モジュールをまたいでも一定のスタックで実行）、例外処理（`try_table` と旧仕様の
-`try`/`catch`/`delegate`）、固定長 SIMD（`v128` は `Vector128<byte>`）です。threads、
-relaxed SIMD、GC は未対応です。
+`try`/`catch`/`delegate`）、固定長 SIMD（`v128` は `Vector128<byte>`）、threads（共有
+メモリ、atomic 命令、wait/notify。スレッドを起こすのはホスト）です。relaxed SIMD、GC、
+function references は未対応です。
