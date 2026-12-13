@@ -56,7 +56,7 @@
 | ゲスト用 JIT | ✅ RegionJIT（2.1–6 倍）、BasicBlockJIT（4–13 倍）。arm64 の Linux/macOS のみ | ❌ `jit_caps` は 0 を返す |
 | 1 回の Exec | 0.9 ms と README に記載 | 約 4 ms（起動済みのマシンで `true` を 20 回） |
 | 起動時間（シェルの準備まで） | 約 23 ms と README に記載（スナップショットを含む計測） | 約 0.1–1 s（事前コンパイルの有無による） |
-| ゲストの速度（JIT なし、同じカーネル） | シェルのループ 2.5 s、`dd 8M \| sha256sum` 1.3 s | ReadyToRun で 2.2 s / 1.0 s、JIT のみで 3.5 s / 1.8 s |
+| ゲストの速度（JIT なし、同じカーネル） | シェルのループ 2.5 s、`dd 8M \| sha256sum` 1.3 s | ReadyToRun で 2.2 s / 1.0 s、JIT のみで 3.5 s / 1.8 s（アウトライン化したカーネルでは 3.8 s / 1.2 s） |
 
 ## 対応プラットフォームとテスト
 

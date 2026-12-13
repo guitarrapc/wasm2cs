@@ -20,7 +20,8 @@ const string Usage = """
           --internal              make the generated types internal
           --no-names              do not use the name section for method names
           --max-file-size <MiB>   approximate size of each generated file (default: 4)
-          --outline <bytes>       outline blocks and loops of functions above this wasm size (default: 16000; 0: off)
+          --outline <bytes>       outline blocks and loops of functions above this wasm size
+                                  (default: 0, off; 16000 suits JIT-only builds)
     """;
 
 string? input = null, output = null;

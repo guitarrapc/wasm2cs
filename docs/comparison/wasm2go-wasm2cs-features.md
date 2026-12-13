@@ -56,7 +56,7 @@
 | 項目 | wasm2go | wasm2cs |
 | --- | --- | --- |
 | 生成時の最適化パス | ✅ SSA 上で ConstProp、CSE、DCE、MemOpt、葉関数のインライン化など | ❌（Roslyn と JIT/AOT に任せる） |
-| ループのアウトライン化 | ✅（`-outline N`） | ❌ |
+| ループのアウトライン化 | ✅（`-outline N`） | ✅（`--outline N`、既定は無効。大きなブロックとループを別メソッドへ） |
 | ネイティブコード | Go コンパイラの出力をアセンブリとして同梱（gcasm）、direct-asm バックエンド | ReadyToRun / NativeAOT で事前コンパイル |
 | 生成の並列化 | ❌ | ✅（関数本体を並列に生成） |
 | プロファイル | pprof（ゲスト関数が Go のシンボルになる） | dotnet-trace など（ゲスト関数が .NET のメソッドになる） |

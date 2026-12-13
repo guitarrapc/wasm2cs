@@ -169,11 +169,19 @@ optimization. NativeAOT also works and produces a single binary of about 20 MB:
 dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 -p:PublishAot=true -o out-aot
 ```
 
+wasm2cs can also split large blocks and loops of a function into methods of their own
+(`--outline <bytes>`, off by default), so that no method reaches the JIT's limits.
+`WASM2CS_OUTLINE=16000 scripts/gen-kernel.sh` generates the kernel that way. Each call into
+an outlined region copies the variables it uses in and out of a frame struct, which costs
+more than it saves once the code is compiled ahead of time (the shell loop takes 3.8 s
+with ReadyToRun), so the published build does not use it.
+
 Times measured inside the guest:
 
 | | shell loop, 20,000 iterations | `dd 8M \| sha256sum` |
 | --- | --- | --- |
 | linux-dotnet, `dotnet run` (JIT) | 3.5 s | 1.8 s |
+| linux-dotnet, JIT, kernel generated with `WASM2CS_OUTLINE=16000` | 3.8 s | 1.2 s |
 | linux-dotnet, published (ReadyToRun) | 2.2 s | 1.0 s |
 | linux-dotnet, NativeAOT (`-p:PublishAot=true`) | 2.3 s | 1.0 s |
 | go-linux (wasm2go, same kernel) | 2.5 s | 1.3 s |
@@ -227,6 +235,13 @@ uid 1000 の所有に見えます。パスは 1 要素ずつたどり、途中�
 デコード関数は巨大で、JIT はサイズ上限を超えたメソッドを最適化なし（MinOpts）で
 コンパイルします。ReadyToRun なら事前コンパイル時に完全に最適化されます。この
 構成では go-linux より速く動きます（上の表を参照）。
+
+wasm2cs には大きなブロックやループを別メソッドに切り出す機能もあります（`--outline
+<バイト数>`、既定は無効）。`WASM2CS_OUTLINE=16000 scripts/gen-kernel.sh` でカーネルを
+生成すると JIT でも MinOpts のメソッドがなくなり、`dd` は 1.8 s から 1.2 s になります。
+ただし切り出した領域を呼ぶたびに変数をフレーム構造体へ出し入れするため、シェルの
+ループは 3.8 s と遅くなり、ReadyToRun でも 3.8 s になります。そのため公開ビルドでは
+使いません。
 
 ### wasm2go / go-linux との対比
 
