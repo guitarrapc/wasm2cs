@@ -39,7 +39,7 @@ dotnet run --project src/Wasm2Cs.Cli -- -i module.wasm -o Generated -n MyApp.Was
 | `--custom-section name=file` | also write a custom section's bytes to a file |
 | `--internal` | make the generated types internal |
 | `--no-names` | do not use the name section for method names |
-| `--max-file-size <n>` | split output files at about n characters |
+| `--max-file-size <MiB>` | split output files at about this size (default 4) |
 
 The generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
 the following:
