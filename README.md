@@ -55,8 +55,12 @@ the following:
   extension, multi-value, bulk memory and reference types.
 - Multi-memory, memory64 (always bounds checked) and tail calls (`return_call`,
   `return_call_indirect`, in constant stack space across modules).
+- Exception handling, both the current proposal (`try_table`, `throw`, `throw_ref`,
+  `exnref`) and the legacy one (`try`/`catch`/`catch_all`/`rethrow`/`delegate`), with tag
+  imports and exports. Exceptions are .NET exceptions (`WasmException`); traps are never
+  caught by WebAssembly handlers.
 - Imports and exports of functions, memories, tables and globals.
-- Not yet supported: threads, SIMD, exception handling and GC.
+- Not yet supported: threads, SIMD and GC.
 
 ### How it is translated
 
@@ -74,7 +78,7 @@ the following:
 ### Tests
 
 The tests run the official WebAssembly 2.0 core spec scripts (tag `wg-2.0`, converted with
-wabt's `wast2json`), and the multi-memory, memory64 and tail-call scripts of
+wabt's `wast2json`), and the multi-memory, memory64, tail-call and exception-handling scripts of
 WebAssembly/testsuite (at the commit wabt 1.0.37 pins), against translated and
 Roslyn-compiled modules:
 
@@ -83,7 +87,8 @@ scripts/prepare-spectest.sh            # writes .cache/spectest
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
 ```
 
-All 148 scripts pass (90 core, 48 multi-memory, 8 memory64, 2 tail-call), once as is and
+All 160 scripts pass (90 core, 48 multi-memory, 8 memory64, 2 tail-call, 12 exception
+handling including the legacy instructions), once as is and
 once with every block and loop outlined. A module that cannot be translated fails its
 script. Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.
 
@@ -261,8 +266,9 @@ WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx
 ```
 
 WebAssembly 2.0 コア仕様のテストスクリプト 90 本と、WebAssembly/testsuite の
-multi-memory（48 本）、memory64（8 本）、tail-call（2 本）がすべて通ります。どれも
+multi-memory（48 本）、memory64（8 本）、tail-call（2 本）、例外処理（12 本、旧仕様を
+含む）がすべて通ります。どれも
 そのままの変換と、すべての block / loop を切り出した変換の両方で実行します。対応する
 機能は WebAssembly 2.0 に加えて multi-memory、memory64（常に境界チェック）、tail call
-（モジュールをまたいでも一定のスタックで実行）です。threads、SIMD、例外処理、GC は
-未対応です。
+（モジュールをまたいでも一定のスタックで実行）、例外処理（`try_table` と旧仕様の
+`try`/`catch`/`delegate`）です。threads、SIMD、GC は未対応です。

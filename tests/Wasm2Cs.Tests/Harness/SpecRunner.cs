@@ -286,6 +286,7 @@ public sealed class SpecRunner
         object? value = member.GetValue(inst);
         if (v.Kind == ExternalKind.Memory && value is not LinearMemory) throw new LinkException("incompatible import type");
         if (v.Kind == ExternalKind.Table && value is not Table) throw new LinkException("incompatible import type");
+        if (v.Kind == ExternalKind.Tag && value is not Tag) throw new LinkException("incompatible import type");
         return value ?? throw new LinkException("null export");
     }
 
@@ -348,6 +349,19 @@ public sealed class SpecRunner
                         break;
                     }
                     throw new Exception($"expected trap \"{text}\", got none");
+                }
+            case "assert_exception":
+                {
+                    try
+                    {
+                        Act(cmd.GetProperty("action"));
+                    }
+                    catch (WasmException)
+                    {
+                        _result.Passed++;
+                        break;
+                    }
+                    throw new Exception("expected an exception, got none");
                 }
             case "assert_uninstantiable":
                 {
@@ -439,6 +453,7 @@ public sealed class SpecRunner
             "f64" => BitConverter.UInt64BitsToDouble(ulong.Parse(s, CultureInfo.InvariantCulture)),
             "externref" => s == "null" ? null : new ExternRef(long.Parse(s, CultureInfo.InvariantCulture)),
             "funcref" => s == "null" ? null : throw new SkipException(),
+            "exnref" => s == "null" ? null : throw new SkipException(),
             _ => throw new SkipException(),
         };
     }
@@ -476,6 +491,8 @@ public sealed class SpecRunner
                 return s == "null" ? actual is null : actual is ExternRef e && e.Id == long.Parse(s, CultureInfo.InvariantCulture);
             case "funcref":
                 return s == "null" ? actual is null : actual is FuncRef;
+            case "exnref":
+                return s == "null" ? actual is null : actual is WasmException;
             default:
                 throw new SkipException();
         }

@@ -39,6 +39,7 @@ internal sealed class FunctionEmitter
     private readonly HashSet<int> _memsUsed = [];
     private bool _unreachable;
     private bool _tailCalls;
+    private bool _delegateToCaller;
 
     /// <summary>Stands for the method a tail call to function N runs, known once every function is translated.</summary>
     internal const string TailEntryMarker = "\u0001TE";
@@ -79,7 +80,7 @@ internal sealed class FunctionEmitter
         public readonly bool IsConst = isConst;
     }
 
-    private enum CtrlKind { Func, Block, Loop, If }
+    private enum CtrlKind { Func, Block, Loop, If, Try, TryTable }
 
     private sealed class Ctrl
     {
@@ -93,6 +94,14 @@ internal sealed class FunctionEmitter
         public bool ElseSeen;
         public bool Dead;
         public string[]? SavedParams;
+        // Exception handling.
+        public bool InCatch;              // a legacy try past its first catch
+        public string ExnVar = "";        // the exception the current catch caught (rethrow)
+        public bool HasCatch;
+        public bool FallsOut;             // a section of a legacy try reaches its end
+        public bool DelegateTarget;       // a delegate sends exceptions here
+        public List<(byte Kind, int Tag, Ctrl Target)>? Catches; // try_table
+        public int TryId => int.Parse(Label.AsSpan(1), CultureInfo.InvariantCulture) + 1;
         public ValType[] BranchTypes => Kind == CtrlKind.Loop ? Params : Results;
     }
 
@@ -146,7 +155,16 @@ internal sealed class FunctionEmitter
         string mems = MemoryDeclarations();
         outSb.Append(mems);
         if (_regionCount > 0) outSb.Append("            ").Append(FrameName).Append(" f = default;\n");
-        outSb.Append(_sb);
+        if (_delegateToCaller)
+        {
+            // A delegate to the caller: the exception leaves the function as if thrown by the call.
+            outSb.Append("            try\n            {\n").Append(_sb);
+            outSb.Append("            }\n            catch (WasmException exf) when (exf.Delegate == -1) { exf.Delegate = 0; throw; }\n");
+        }
+        else
+        {
+            outSb.Append(_sb);
+        }
         outSb.Append("        }\n    }\n");
         if (_regionCount > 0)
         {
@@ -376,6 +394,10 @@ internal sealed class FunctionEmitter
                             break;
                         }
                     case 0x05: break;
+                    case 0x06: case 0x07: case 0x08: case 0x09: case 0x0A: case 0x18: case 0x19: case 0x1F:
+                        // Exception handling: catch blocks and rethrow need the try they belong to
+                        // in the same method, so such functions are not outlined.
+                        return [];
                     case 0x0B:
                         {
                             var n = open[^1];
@@ -456,7 +478,7 @@ internal sealed class FunctionEmitter
         ValType.I64 => "j",
         ValType.F32 => "f",
         ValType.F64 => "d",
-        ValType.FuncRef or ValType.ExternRef => "r",
+        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef => "r",
         _ => throw new NotSupportedException($"value type {t} is not supported"),
     };
 
@@ -550,7 +572,7 @@ internal sealed class FunctionEmitter
     {
         byte b = r.PeekByte();
         if (b == 0x40) { r.ReadByte(); return ([], []); }
-        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F) { r.ReadByte(); return ([], [(ValType)b]); }
+        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69) { r.ReadByte(); return ([], [(ValType)b]); }
         long idx = r.ReadS33();
         if (idx < 0 || idx >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[(int)idx];
@@ -726,7 +748,7 @@ internal sealed class FunctionEmitter
         EnterUnreachable();
     }
 
-    private void BeginBlock(CtrlKind kind, ValType[] ps, ValType[] rs, ref WasmReader r)
+    private void BeginBlock(CtrlKind kind, ValType[] ps, ValType[] rs, ref WasmReader r, List<(byte Kind, int Tag, Ctrl Target)>? catches = null)
     {
         if (_unreachable)
         {
@@ -741,6 +763,12 @@ internal sealed class FunctionEmitter
         if (kind == CtrlKind.Loop)
         {
             Line(c.Label + ":;");
+        }
+        else if (kind is CtrlKind.Try or CtrlKind.TryTable)
+        {
+            c.Catches = catches;
+            Line("try");
+            Line("{");
         }
         else if (kind == CtrlKind.If)
         {
@@ -823,6 +851,14 @@ internal sealed class FunctionEmitter
             CheckHeight(c, c.Results.Length);
         }
         bool reachable = fallthrough;
+        if (c.Kind is CtrlKind.Try or CtrlKind.TryTable)
+        {
+            Line("}");
+            if (c.Kind == CtrlKind.TryTable) EmitTryTableCatches(c);
+            if (c.DelegateTarget) EmitDelegatePassThrough(c);
+            else if (!c.HasCatch) Line("finally { }");
+            reachable |= c.FallsOut;
+        }
         if (c.Kind == CtrlKind.If && !c.ElseSeen)
         {
             Line(c.ElseLabel + ":;");
@@ -867,6 +903,20 @@ internal sealed class FunctionEmitter
             case 0x03: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Loop, ps, rs, ref r); break; }
             case 0x04: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.If, ps, rs, ref r); break; }
             case 0x05: Else(); break;
+            case 0x06: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Try, ps, rs, ref r); break; }
+            case 0x07: Catch((int)r.ReadU32()); break;
+            case 0x08: Throw((int)r.ReadU32()); break;
+            case 0x09: Rethrow(r.ReadU32()); break;
+            case 0x0A: { var v = Pop(); Line("throw WasmException.ThrowRef(" + AsValue(v) + ");"); EnterUnreachable(); break; }
+            case 0x18: Delegate(r.ReadU32()); break;
+            case 0x19: Catch(-1); break;
+            case 0x1F:
+                {
+                    var (ps, rs) = ReadBlockType(ref r);
+                    var catches = ReadCatches(ref r);
+                    BeginBlock(CtrlKind.TryTable, ps, rs, ref r, catches);
+                    break;
+                }
             case 0x0B: End(); break;
             case 0x0C: Branch(r.ReadU32()); break;
             case 0x0D: BranchIf(r.ReadU32()); break;
@@ -1119,8 +1169,6 @@ internal sealed class FunctionEmitter
             case 0xFC: Prefixed(ref r); break;
             case 0xFD: throw new NotSupportedException($"function {_funcIndex}: SIMD (v128) instructions are not supported yet");
             case 0xFE: throw new NotSupportedException($"function {_funcIndex}: atomic instructions are not supported yet");
-            case 0x06 or 0x07 or 0x08 or 0x09 or 0x18 or 0x19 or 0x1F:
-                throw new NotSupportedException($"function {_funcIndex}: exception handling is not supported yet");
             case 0x12: ReturnCall((int)r.ReadU32()); break;
             case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
             default:
@@ -1299,6 +1347,156 @@ internal sealed class FunctionEmitter
         string val = AsValue(v);
         if (cast != null) val = cast + val;
         Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
+    }
+
+    // ------------------------------------------------------------------ exception handling
+
+    private List<(byte Kind, int Tag, Ctrl Target)> ReadCatches(ref WasmReader r)
+    {
+        uint n = r.ReadU32();
+        var list = new List<(byte, int, Ctrl)>((int)Math.Min(n, 64));
+        for (uint i = 0; i < n; i++)
+        {
+            byte kind = r.ReadByte();
+            if (kind > 3) throw new WasmFormatException("malformed catch clause");
+            int tag = kind <= 1 ? (int)r.ReadU32() : -1;
+            if (tag >= 0) _m.TagTypeOf(tag);
+            // Labels count from outside the try_table.
+            list.Add((kind, tag, Target(r.ReadU32())));
+        }
+        return list;
+    }
+
+    private string TagField(int tag) => "m.Tag" + tag.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The filter that lets through exceptions not on their way to a delegate target past this try.</summary>
+    private static string PassFilter(Ctrl c, string ex) =>
+        "(" + ex + ".Delegate == 0 || " + ex + ".Delegate == " + c.TryId.ToString(CultureInfo.InvariantCulture) + ")";
+
+    private string CatchFilter(Ctrl c, string ex, int tag) =>
+        tag < 0 ? PassFilter(c, ex) : PassFilter(c, ex) + " && " + ex + ".Tag == " + TagField(tag);
+
+    /// <summary>Pushes the values of the exception in <paramref name="ex"/> thrown with <paramref name="tag"/>.</summary>
+    private void PushExceptionValues(string ex, int tag)
+    {
+        var t = _m.TagTypeOf(tag);
+        for (int i = 0; i < t.Params.Length; i++)
+        {
+            string v = ex + ".Values[" + i.ToString(CultureInfo.InvariantCulture) + "]";
+            var pt = t.Params[i];
+            PushPure(pt is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 ? "((" + ModuleEmitter.CsType(pt) + ")" + v + "!)" : v, pt, []);
+        }
+    }
+
+    private void Throw(int tag)
+    {
+        var t = _m.TagTypeOf(tag);
+        if (t.Results.Length != 0) throw new WasmFormatException("non-empty tag result type");
+        var vals = new string[t.Params.Length];
+        for (int i = vals.Length - 1; i >= 0; i--) vals[i] = AsValue(Pop());
+        Line("throw new WasmException(" + TagField(tag) + ", new object?[] { " + string.Join(", ", vals) + " });");
+        EnterUnreachable();
+    }
+
+    /// <summary>A catch handler of a try_table: the exception's values (and the exnref) go to the target label.</summary>
+    private void EmitTryTableCatches(Ctrl c)
+    {
+        int k = 0;
+        foreach (var (kind, tag, target) in c.Catches!)
+        {
+            string ex = "ex" + c.Label + "_" + (k++).ToString(CultureInfo.InvariantCulture);
+            Line("catch (WasmException " + ex + ") when (" + CatchFilter(c, ex, tag) + ")");
+            Line("{");
+            Line("    " + ex + ".Delegate = 0;");
+            var saved = _stack.GetRange(c.Height, _stack.Count - c.Height);
+            _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+            if (tag >= 0) PushExceptionValues(ex, tag);
+            if (kind is 1 or 3) PushPure(ex, ValType.ExnRef, []);
+            if (_stack.Count - c.Height != target.BranchTypes.Length) throw new WasmFormatException("type mismatch in catch clause");
+            foreach (var l in BranchCode(target).Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+            _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+            _stack.AddRange(saved);
+            Line("}");
+            c.HasCatch = true;
+        }
+    }
+
+    /// <summary>An exception delegated to <paramref name="c"/> that none of its handlers took goes on as usual.</summary>
+    private void EmitDelegatePassThrough(Ctrl c)
+    {
+        string ex = "ex" + c.Label + "_d";
+        Line("catch (WasmException " + ex + ") when (" + ex + ".Delegate == " + c.TryId.ToString(CultureInfo.InvariantCulture) + ") { " + ex + ".Delegate = 0; throw; }");
+    }
+
+    /// <summary>Ends the try body or the catch before it, and starts a catch of a legacy try.</summary>
+    private void Catch(int tag)
+    {
+        var c = _ctrls[^1];
+        if (c.Kind != CtrlKind.Try) throw new WasmFormatException("catch without try");
+        if (tag >= 0) _m.TagTypeOf(tag);
+        if (!_unreachable)
+        {
+            for (int i = c.Height; i < _stack.Count; i++) Materialize(i);
+            CheckHeight(c, c.Results.Length);
+            c.FallsOut = true;
+        }
+        Line("}");
+        string ex = "ex" + c.Label + "_" + (c.HasCatch ? "c" + _labels++.ToString(CultureInfo.InvariantCulture) : "0");
+        Line("catch (WasmException " + ex + ") when (" + CatchFilter(c, ex, tag) + ")");
+        Line("{");
+        Line(ex + ".Delegate = 0;");
+        c.InCatch = true;
+        c.HasCatch = true;
+        c.ExnVar = ex;
+        _unreachable = false;
+        _stack.RemoveRange(c.Height, _stack.Count - c.Height);
+        if (tag >= 0) PushExceptionValues(ex, tag);
+    }
+
+    private void Rethrow(uint depth)
+    {
+        var t = Target(depth);
+        if (t.Kind != CtrlKind.Try || !t.InCatch) throw new WasmFormatException("invalid rethrow label");
+        Line("throw " + t.ExnVar + ";");
+        EnterUnreachable();
+    }
+
+    /// <summary>Ends a legacy try whose exceptions go to the handlers of an outer try (or to the caller).</summary>
+    private void Delegate(uint depth)
+    {
+        var c = _ctrls[^1];
+        if (c.Kind != CtrlKind.Try || c.InCatch) throw new WasmFormatException("delegate without try");
+        // The label counts from outside this try.
+        if (depth + 1 >= _ctrls.Count) throw new WasmFormatException("unknown label");
+        int id = -1;
+        for (int k = _ctrls.Count - 2 - (int)depth; k >= 0; k--)
+        {
+            var t = _ctrls[k];
+            if ((t.Kind == CtrlKind.Try && !t.InCatch) || t.Kind == CtrlKind.TryTable)
+            {
+                id = t.TryId;
+                t.DelegateTarget = true;
+                break;
+            }
+        }
+        if (id < 0) _delegateToCaller = true;
+        if (!_unreachable)
+        {
+            for (int i = c.Height; i < _stack.Count; i++) Materialize(i);
+            CheckHeight(c, c.Results.Length);
+            c.FallsOut = true;
+        }
+        Line("}");
+        string ex = "ex" + c.Label + "_g";
+        Line("catch (WasmException " + ex + ") when (" + PassFilter(c, ex) + ") { " + ex + ".Delegate = " + id.ToString(CultureInfo.InvariantCulture) + "; throw; }");
+        c.HasCatch = true;
+        _unreachable = !c.FallsOut;
+        // The rest is the end of the block, without closing the try again.
+        // An inner delegate that chose this try needs no pass-through: the handler above takes
+        // every exception delegated here and sends it on.
+        c.Kind = CtrlKind.Block;
+        c.DelegateTarget = false;
+        End();
     }
 
     // ------------------------------------------------------------------ tail calls
@@ -1573,6 +1771,37 @@ internal sealed class FunctionEmitter
                     Else();
                     return;
                 }
+            case 0x06:
+                {
+                    var (ps, rs) = ReadBlockType(ref r);
+                    _ctrls.Add(new Ctrl { Kind = CtrlKind.Try, Dead = true, Height = _stack.Count, Params = ps, Results = rs });
+                    return;
+                }
+            case 0x1F:
+                {
+                    var (ps, rs) = ReadBlockType(ref r);
+                    ReadCatches(ref r);
+                    _ctrls.Add(new Ctrl { Kind = CtrlKind.TryTable, Dead = true, Height = _stack.Count, Params = ps, Results = rs });
+                    return;
+                }
+            case 0x07 or 0x19:
+                {
+                    int tag = op == 0x07 ? (int)r.ReadU32() : -1;
+                    var c = _ctrls[^1];
+                    if (c.Kind != CtrlKind.Try) throw new WasmFormatException("catch without try");
+                    if (c.Dead) { c.InCatch = true; return; }
+                    Catch(tag);
+                    return;
+                }
+            case 0x18:
+                {
+                    uint l = r.ReadU32();
+                    var c = _ctrls[^1];
+                    if (c.Kind != CtrlKind.Try || c.InCatch) throw new WasmFormatException("delegate without try");
+                    if (c.Dead) { _ctrls.RemoveAt(_ctrls.Count - 1); return; }
+                    Delegate(l);
+                    return;
+                }
             case 0x0B:
                 End();
                 return;
@@ -1584,6 +1813,7 @@ internal sealed class FunctionEmitter
     {
         switch (op)
         {
+            case 0x07: case 0x08: case 0x09: case 0x18:
             case 0x0C: case 0x0D: case 0x10: case 0x12: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
             case 0xD2: case 0x3F: case 0x40:
                 r.ReadU32(); break;

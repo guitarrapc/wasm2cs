@@ -71,5 +71,11 @@ done
 for wast in "$proposals"/tail-call/*.wast; do
   convert tail-call "$wast" --enable-tail-call
 done
+for wast in "$proposals"/exception-handling/*.wast; do
+  convert exception-handling "$wast" --enable-exceptions --enable-tail-call
+done
+for wast in "$proposals"/exception-handling/legacy/*.wast; do
+  convert exception-handling.legacy "$wast" --enable-exceptions --enable-tail-call
+done
 
 echo "converted $n scripts into $out"
