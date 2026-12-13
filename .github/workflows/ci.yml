@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  wasm2cs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+      - name: Cache spec tests
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: spectest-wg-2.0-wabt-1.0.37
+      - name: Prepare spec tests
+        run: scripts/prepare-spectest.sh
+      - name: Test
+        run: dotnet test Wasm2Cs.slnx -c Release
+        env:
+          WASM2CS_SPECTEST_DIR: ${{ github.workspace }}/.cache/spectest
+
+  linux-dotnet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+      - name: Generate kernel
+        run: scripts/gen-kernel.sh
+      - name: Publish (ReadyToRun)
+        run: dotnet publish src/LinuxDotnet.Cli -c Release -r linux-x64 --self-contained false -o out
+      - name: Boot smoke test
+        run: |
+          out/linux-dotnet --timeout 120 -c 'uname -a; dd if=/dev/zero bs=1M count=8 2>/dev/null | sha256sum' 2>&1 | tee boot.log
+          grep -q 'aarch64' boot.log
+          grep -q '2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74' boot.log
+          grep -q 'Halt (code 0)' boot.log
