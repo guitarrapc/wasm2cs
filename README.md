@@ -35,6 +35,7 @@ dotnet run --project src/Wasm2Cs.Cli -- -i module.wasm -o Generated -n MyApp.Was
 | `--internal` | make the generated types internal |
 | `--no-names` | do not use the name section for method names |
 | `--max-file-size <MiB>` | split output files at about this size (default 4) |
+| `--table-calls <f,...>` | put the named functions in table 0, past its entries, and route direct calls to them through those entries, so that a host can replace them (cs-linux puts its basic-block JIT in front of the kernel's `kw_run`) |
 
 The generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
 the following:
@@ -117,6 +118,8 @@ wasm2cs の主な用途は [cs-linux](https://github.com/guitarrapc/cs-linux) �
 [unkernel](https://github.com/pithings/unkernel) の Linux カーネル（arm64 の CPU
 エミュレータ込みの wasm）を C# に変換し、.NET プロセスの中で起動します（go-linux と
 wasm2go の関係と同じです）。
+
+`--table-calls <f,...>` は指定した関数をテーブル 0 の既存エントリの直後に置き、それらへの直接呼び出しをそのエントリ経由にします。ホストはエントリを差し替えて、元の関数を呼びつつ処理を前に挟めます（cs-linux はカーネルの `kw_run` の前に basic-block JIT を置くのに使います。go-linux の `kwslots` に相当します）。
 
 ### wasm2go との対比
 

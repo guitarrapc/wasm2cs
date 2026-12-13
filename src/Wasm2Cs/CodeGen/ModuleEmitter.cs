@@ -60,7 +60,14 @@ public sealed class ModuleEmitter
     }
 
     /// <summary>Translates <paramref name="module"/>.</summary>
-    public static TranslationResult Translate(Module module, TranslateOptions options) => new ModuleEmitter(module, options).Run();
+    public static TranslationResult Translate(Module module, TranslateOptions options)
+    {
+        var slots = TableCalls.Apply(module, options.TableCalls);
+        return new ModuleEmitter(module, options) { TableCallSlots = slots }.Run();
+    }
+
+    /// <summary>The table 0 entry that direct calls to a function go through, by function index.</summary>
+    internal IReadOnlyDictionary<int, int> TableCallSlots { get; private init; } = new Dictionary<int, int>();
 
     // ------------------------------------------------------------------ naming
 

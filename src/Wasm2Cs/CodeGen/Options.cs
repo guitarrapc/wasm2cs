@@ -45,6 +45,14 @@ public sealed class TranslateOptions
     /// </summary>
     public int OutlineThreshold { get; set; }
 
+    /// <summary>
+    /// Functions (by name in the name section, or exported name) put in table 0 just past its
+    /// entries, in this order, and called through those entries: every direct call to one becomes
+    /// a call through its entry, which a host may replace with a function of its own of the same
+    /// type (calling what the entry held to do the function's own work). Empty by default.
+    /// </summary>
+    public IReadOnlyList<string> TableCalls { get; set; } = [];
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

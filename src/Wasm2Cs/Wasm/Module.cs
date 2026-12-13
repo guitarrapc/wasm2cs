@@ -183,6 +183,9 @@ public sealed class Module
         ImportedTagCount = TagImports.Count;
     }
 
+    public int FuncTypeIndexOf(int funcIndex) =>
+        funcIndex < ImportedFuncCount ? FuncImports[funcIndex].TypeIndex : Functions[funcIndex - ImportedFuncCount].TypeIndex;
+
     public FuncType FuncTypeOf(int funcIndex)
     {
         if (funcIndex < ImportedFuncCount)
