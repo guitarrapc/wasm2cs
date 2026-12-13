@@ -181,6 +181,31 @@ internal sealed class FunctionEmitter
     private ValType VarType(string v) =>
         _tempTypes.TryGetValue(v, out var t) ? t : _localTypes[int.Parse(v.AsSpan(1), CultureInfo.InvariantCulture)];
 
+    /// <summary>The depth of a stack temp (i3, j12, ...), or null for a local or a saved parameter.</summary>
+    private int? TempDepth(string v) =>
+        v.Length >= 2 && v[0] is 'i' or 'j' or 'f' or 'd' or 'r' && _tempTypes.ContainsKey(v)
+            && int.TryParse(v.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int d) ? d : null;
+
+    /// <summary>The variables a piece of emitted code assigns (<c>x = ...</c>).</summary>
+    private static HashSet<string> WrittenIn(string code, List<string> vars)
+    {
+        var set = vars.ToHashSet();
+        var written = new HashSet<string>(StringComparer.Ordinal);
+        int i = 0;
+        while ((i = code.IndexOf(" = ", i, StringComparison.Ordinal)) >= 0)
+        {
+            int e = i, s = e;
+            while (s > 0 && (char.IsAsciiLetterOrDigit(code[s - 1]) || code[s - 1] == '_')) s--;
+            if (s < e && (s == 0 || code[s - 1] != '.'))
+            {
+                string id = code[s..e];
+                if (set.Contains(id)) written.Add(id);
+            }
+            i += 3;
+        }
+        return written;
+    }
+
     /// <summary>The locals and temps a piece of emitted code names, in order.</summary>
     private List<string> VarsIn(string code)
     {
@@ -232,6 +257,11 @@ internal sealed class FunctionEmitter
         _noOutlineAt = r.Position;
         Instr(ref r);
         _noOutlineAt = -1;
+        // Stack temps are named by depth: the region reads none below its parameters' depth but
+        // those of its parameters, and leaves for its caller only its results and the values of
+        // branches out of it, all below its results' depth.
+        var head = _ctrls[reg.Boundary];
+        int inLimit = head.Height + head.Params.Length, outLimit = head.Height + head.Results.Length;
         while (_ctrls.Count > reg.Boundary) Step(ref r);
         bool falls = !_unreachable;
         if (falls) Line("rc = 0;");
@@ -243,14 +273,24 @@ internal sealed class FunctionEmitter
 
         string body = sb.ToString();
         var vars = VarsIn(body);
-        _frameVars.UnionWith(vars);
-        string store = string.Concat(vars.Select(v => "f." + v + " = " + v + "; "));
-        string load = string.Concat(vars.Select(v => v + " = f." + v + "; "));
-        body = body.Replace(SyncMarker, store);
+        var written = WrittenIn(body, vars);
+        foreach (var exit in reg.Exits) outLimit = Math.Max(outLimit, exit.Height + exit.BranchTypes.Length);
+        var copyIn = vars.Where(v => TempDepth(v) is not int d || d < inLimit).ToList();
+        var copyOut = vars.Where(v => written.Contains(v) && (TempDepth(v) is not int d || d < outLimit)).ToList();
+        _frameVars.UnionWith(copyIn);
+        _frameVars.UnionWith(copyOut);
+        string store = string.Concat(copyIn.Select(v => "f." + v + " = " + v + "; "));
+        string load = string.Concat(copyOut.Select(v => v + " = f." + v + "; "));
+        body = body.Replace(SyncMarker, string.Concat(copyOut.Select(v => "f." + v + " = " + v + "; ")));
+        var copyInSet = copyIn.ToHashSet();
 
         _extra.Append("    internal static int ").Append(reg.Name).Append('(').Append(_mod.ClassName).Append(" m, ref ").Append(FrameName).Append(" f)\n    {\n        unchecked\n        {\n");
         foreach (var v in vars)
-            _extra.Append("            ").Append(ModuleEmitter.CsType(VarType(v))).Append(' ').Append(v).Append(" = f.").Append(v).Append(";\n");
+        {
+            var t = VarType(v);
+            _extra.Append("            ").Append(ModuleEmitter.CsType(t)).Append(' ').Append(v).Append(" = ")
+                .Append(copyInSet.Contains(v) ? "f." + v : ModuleEmitter.Zero(t)).Append(";\n");
+        }
         _extra.Append("            int rc;\n").Append(MemsMarker).Append(body).Append("        }\n    }\n");
 
         string code = "rc" + reg.Name[(reg.Name.LastIndexOf('_') + 2)..];
