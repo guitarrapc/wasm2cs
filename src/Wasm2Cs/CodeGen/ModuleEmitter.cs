@@ -212,7 +212,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Tag", "WasmException", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -475,7 +475,7 @@ public sealed class ModuleEmitter
                     sb.Append($"        Mem{idx} = imports.{prop} ?? throw new ArgumentException(\"missing memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     if (!Options.BoundsChecks && !imp.Memory!.Is64)
                         sb.Append($"        if (!Mem{idx}.Guarded) throw new ArgumentException(\"the module was translated without bounds checks and needs a guarded LinearMemory\", nameof(imports));\n");
-                    sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? (imp.Memory.Is64 ? LinearMemory64Max : 65536)}UL || Mem{idx}.Is64 != {imp.Memory.Is64.ToString().ToLowerInvariant()}) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? (imp.Memory.Is64 ? LinearMemory64Max : 65536)}UL || Mem{idx}.Is64 != {imp.Memory.Is64.ToString().ToLowerInvariant()} || Mem{idx}.Shared != {imp.Memory.Shared.ToString().ToLowerInvariant()}) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     break;
                 case ExternalKind.Table:
                     sb.Append($"        Tab{idx} = imports.{prop} ?? throw new ArgumentException(\"missing table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
