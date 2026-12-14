@@ -30,9 +30,15 @@ not implemented yet.
   plus a 4 GiB guard. A base plus a u32 address plus a u32 offset cannot
   leave the reservation, so accesses carry **no check**; the instance
   refuses a memory that is not guarded.
-- **Faults do not become traps**: with `--no-bounds-checks`, an access
-  outside the committed pages faults and ends the process. .NET does not
-  let the fault be caught as wasm2go turns it into an error.
+- **Faults become traps**: an access outside the instance's own pages
+  faults, and the export entry points turn the fault into one error,
+  `WasmTrap` ("out of bounds memory access"). .NET itself ends the
+  process on such a fault, so the native helper `wasm2cs_guard` hands
+  the runtime a null dereference in its place, which the entry point
+  recognizes. It is built with Wasm2Cs.Runtime and, for NativeAOT,
+  linked into the binary (`Wasm2Cs.Runtime.Aot.targets`).
+- **Where**: 64-bit Linux and macOS. On Windows, or without the helper
+  (`GuardTraps.Available` is false), the fault still ends the process.
 - **memory64**: always bounds checked, whatever the flags.
 - **`memory.grow`** commits pages in place. The memory never moves and
   never grows past the limit.

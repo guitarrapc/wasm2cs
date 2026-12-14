@@ -1,3 +1,4 @@
+using Wasm2Cs.Runtime;
 using Wasm2Cs.Tests.Harness;
 using Xunit;
 using Xunit.Abstractions;
@@ -40,14 +41,30 @@ public sealed class SpecTests(ITestOutputHelper output)
     [MemberData(nameof(Scripts))]
     public void RunOutlined(string name) => RunScript(name, outline: true);
 
-    private void RunScript(string name, bool outline)
+    /// <summary>
+    /// The same scripts without bounds checks: guarded memories, whose faults become traps where
+    /// <see cref="GuardTraps.Available"/> (64-bit Linux and macOS).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public void RunGuarded(string name)
+    {
+        if (!GuardTraps.Available)
+        {
+            output.WriteLine("guard traps are not available on this host: skipped");
+            return;
+        }
+        RunScript(name, outline: false, boundsChecks: false);
+    }
+
+    private void RunScript(string name, bool outline, bool boundsChecks = true)
     {
         if (name.Length == 0 || SpecDir is not { } dir)
         {
             output.WriteLine("WASM2CS_SPECTEST_DIR is not set: spec tests skipped");
             return;
         }
-        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")) { OutlineThreshold = outline ? 1 : 0 }.Run();
+        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")) { OutlineThreshold = outline ? 1 : 0, BoundsChecks = boundsChecks }.Run();
         output.WriteLine($"{name}: {result}");
         foreach (var u in result.Unsupported) output.WriteLine("unsupported: " + u);
         foreach (var f in result.Failures) output.WriteLine(f);

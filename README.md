@@ -21,12 +21,12 @@ flowchart LR
 
 | Feature | What you get |
 |---|---|
-| **[Bounds-checked memory](docs/security.md#memory-confinement)** | Every memory access is checked by default and an out-of-bounds access is a `WasmTrap`. A trusted module can drop the checks (`--no-bounds-checks`) for a guarded reservation with a 4 GiB guard, where a stray access ends the process instead of reaching host memory. |
+| **[Bounds-checked memory](docs/security.md#memory-confinement)** | Every memory access is checked by default and an out-of-bounds access is a `WasmTrap`. A trusted module can drop the checks (`--no-bounds-checks`) for a guarded reservation with a 4 GiB guard; on 64-bit Linux and macOS a stray access is still a `WasmTrap`, also in a NativeAOT single binary. |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 73 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
 | **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
 | **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
-| **[Spec-tested](#development)** | 222 official spec scripts pass, translated as is and with every block and loop outlined. |
+| **[Spec-tested](#development)** | 222 official spec scripts pass, translated as is, with every block and loop outlined, and without bounds checks on guarded memories. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
 | **Few dependencies** | Generated code references only `Wasm2Cs.Runtime`, plus `Wasm2Cs.Wasi` when translated with `--wasi`. |
 
@@ -63,7 +63,7 @@ it with the other wasm-to-Go translator.
 | | goccy/wasm2go | wasm2cs |
 |---|:---:|:---:|
 | Output | Go, plus amd64/arm64 assembly | C# |
-| Out-of-bounds protection | guard pages, no per-access check (wasm32) | a check on every access by default; guard pages with `--no-bounds-checks` (no trap) |
+| Out-of-bounds protection | guard pages, no per-access check (wasm32) | a check on every access by default; guard pages with `--no-bounds-checks` (traps on 64-bit Linux/macOS) |
 | CPU limit / interruption | ✅ step budget, `Interrupt()` | ❌ |
 | WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (73 of 84; no `fork`) |
 | Copy-on-write snapshots and forks | ✅ | ❌ |
@@ -178,6 +178,7 @@ the sources in memory instead.
 scripts/prepare-spectest.sh                                  # fetch and convert the spec tests into .cache/spectest
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx   # run every test
 scripts/build-wasi-fixture.sh                                # rebuild the WASI test guests (tests/Wasm2Cs.Tests/Fixtures/wasi)
+scripts/aot-smoke.sh                                         # guard traps in a NativeAOT single binary
 ```
 
 Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.

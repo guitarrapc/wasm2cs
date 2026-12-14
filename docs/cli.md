@@ -26,7 +26,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 
 | Flag | Description |
 |---|---|
-| `--no-bounds-checks` | Trust the module: no check per memory access. The memory must be a guarded `LinearMemory` (reservation plus a 4 GiB guard), and an out-of-bounds access ends the process. See [Security model](security.md#memory-confinement). |
+| `--no-bounds-checks` | Trust the module: no check per memory access. The memory must be a guarded `LinearMemory` (reservation plus a 4 GiB guard). An out-of-bounds access is a `WasmTrap` on 64-bit Linux and macOS, and ends the process elsewhere. See [Security model](security.md#memory-confinement). |
 | `--wasi` | Also write `{Class}.Wasi.cs`: `{Class}.WasiImports` for `wasi_snapshot_preview1`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension and `{Class}.WasiThreadsImports` for wasi-threads, all implemented by `Wasm2Cs.Wasi`. See [WASI runtime](wasi.md). |
 
 ## Code generation

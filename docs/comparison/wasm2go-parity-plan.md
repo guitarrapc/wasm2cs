@@ -6,6 +6,19 @@ trap, CPU limits, and copy-on-write snapshots and fork. This page records
 what was measured and the order of the work. Each step is a PR of its
 own, with tests, benchmarks and the comparison rows updated.
 
+## Target: NativeAOT first
+
+The experience to match is go-linux's: one native binary. For C# that is
+a NativeAOT single binary, so NativeAOT is the build every step is judged
+on:
+
+- A feature counts as done when it works in a NativeAOT binary with
+  nothing beside it (no extra `.so`, no environment variables).
+- Benchmarks report NativeAOT first, with the JIT and ReadyToRun next to
+  it; NativeAOT must match or beat the JIT.
+- An optimization is chosen for what it does to NativeAOT code. A JIT-only
+  gain (such as staying under the MinOpts limits) comes second.
+
 ## Measurements
 
 All on linux-x64, .NET 11.0.101, unkernel's Linux kernel
@@ -68,8 +81,8 @@ A prototype that works without it:
 
 | # | Step | wasm2go | Status |
 |---|---|---|---|
-| 1 | Dead-code elimination | `reachability.go` | ✅ this PR |
-| 2 | Guard pages that trap, on by default on 64-bit Linux and macOS | `linearmem_guard.go`, `memoryAccessTrap` | planned |
+| 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
+| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (this PR); default: next |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | planned |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
@@ -77,15 +90,27 @@ A prototype that works without it:
 
 ### 2. Guard pages that trap
 
-- Ship the handler as a native library of `Wasm2Cs.Runtime`
-  (`runtimes/<rid>/native`) for linux-x64, linux-arm64, osx-x64 and
-  osx-arm64 (macOS also raises SIGBUS).
-- Export entry points and calls into host functions turn the flagged
-  `NullReferenceException` into `WasmTrap`; the flag keeps a host bug
-  from becoming a trap.
-- Where the library loads, memories are guarded and wasm32 accesses
-  carry no check by default. Elsewhere (Windows for now) the code keeps
-  the bounds checks. `--no-bounds-checks` stays as the explicit form.
+Done:
+
+- `native/wasm2cs_guard.c`, built with Wasm2Cs.Runtime on Linux and
+  macOS: a shared library for the JIT, and a static one that
+  `Wasm2Cs.Runtime.Aot.targets` links into a NativeAOT binary.
+- A guarded `LinearMemory` registers its reservation; the export entry
+  points turn the flagged `NullReferenceException` into `WasmTrap`, and
+  `WasmTrap.From` does the same for hosts that call in other ways. The
+  flag keeps a real null dereference, in host code too, what it is.
+- Every spec script also runs without bounds checks, on guarded
+  memories (222 of 222); `scripts/aot-smoke.sh` checks the traps in a
+  NativeAOT binary run alone.
+
+Next:
+
+- Guarded by default on 64-bit Linux and macOS, as wasm2go. The code is
+  generated before the host is known, so this needs a choice: a
+  generation flag for the target, or both forms behind a constant.
+- Package the libraries per RID (linux-x64, linux-arm64, osx-x64,
+  osx-arm64) in LinuxWasm2Cs, with the targets as `buildTransitive`.
+- Windows: a vectored exception handler could do the same.
 - memory64: one compare with a constant limit, the guard covering the
   offset and width, as wasm2go does.
 

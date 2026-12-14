@@ -6,3 +6,4 @@ obj/
 artifacts/
 # spec tests downloaded by scripts/prepare-spectest.sh
 .cache/
+tests/Wasm2Cs.AotSmoke/Generated/

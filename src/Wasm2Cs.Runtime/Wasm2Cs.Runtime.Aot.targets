@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Links wasm2cs_guard into a NativeAOT binary, so that a single file carries it. Import this file
+    from a project that references Wasm2Cs.Runtime and publishes with PublishAot; set
+    Wasm2CsGuardStaticLib when libwasm2cs_guard.a is not in the output directory of the build.
+  -->
+  <Target Name="Wasm2CsLinkGuard" BeforeTargets="SetupProperties;SetupOSSpecificProps" Condition="'$(PublishAot)' == 'true' And !$(RuntimeIdentifier.StartsWith('win'))">
+    <PropertyGroup>
+      <Wasm2CsGuardStaticLib Condition="'$(Wasm2CsGuardStaticLib)' == ''">$(OutDir)libwasm2cs_guard.a</Wasm2CsGuardStaticLib>
+    </PropertyGroup>
+    <Warning Condition="!Exists('$(Wasm2CsGuardStaticLib)')" Text="$(Wasm2CsGuardStaticLib) is missing: out of bounds accesses to guarded memories will end the process instead of trapping" />
+    <ItemGroup Condition="Exists('$(Wasm2CsGuardStaticLib)')">
+      <DirectPInvoke Include="wasm2cs_guard" />
+      <NativeLibrary Include="$(Wasm2CsGuardStaticLib)" />
+    </ItemGroup>
+  </Target>
+</Project>
