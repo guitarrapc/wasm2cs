@@ -24,6 +24,8 @@ const string Usage = """
                                   (default: 0, off; 16000 suits JIT-only builds)
           --table-calls <f,...>   put these functions in table 0 past its entries, in order,
                                   and make direct calls to them through those entries
+          --wasi                  also generate <class>.WasiImports, which implements the
+                                  wasi_snapshot_preview1 imports with Wasm2Cs.Wasi
     """;
 
 string? input = null, output = null;
@@ -61,6 +63,7 @@ try
             case "--no-names": options.UseNames = false; break;
             case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--table-calls": options.TableCalls = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
+            case "--wasi": options.Wasi = true; break;
             case "--max-file-size": options.MaxFileChars = int.Parse(Next()) << 20; break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");

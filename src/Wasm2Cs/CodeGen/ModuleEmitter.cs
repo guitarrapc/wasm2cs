@@ -219,7 +219,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "WasiImports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -293,6 +293,8 @@ public sealed class ModuleEmitter
         Flush();
 
         result.Sources[$"{ClassName}.cs"] = MainFile(result);
+        if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m.TotalMemoryCount > 0, result.ImportedFunctions) is { } wasi)
+            result.Sources[$"{ClassName}.Wasi.cs"] = wasi;
         return result;
     }
 

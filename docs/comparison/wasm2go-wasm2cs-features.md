@@ -41,7 +41,8 @@
 | デッドコード削除 | ✅（`-entry-exports`、`-keep-dead-funcs`） | ❌ |
 | 実行ステップ上限・割り込み | ✅（`-step-budget`、`Interrupt()`） | ❌ |
 | メモリの CoW スナップショット・fork | ✅ | ❌ |
-| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ❌（ホストが interface を実装する。cs-linux は必要な分だけ実装） |
+| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ✅（`Wasm2Cs.Wasi`、preview1 全 46 関数、host アクセスは既定で拒否。`--wasi` で接続クラスを生成し、付けなければホストが interface を実装する。POSIX 拡張（fork/exec/シグナル/ホストのソケット）はなし） |
+| WASI のファイルシステム | `HostFS(root)`（`os.Root`）、`NewMemFS` | `HostFileSystem(root)`（パス解決を自前で行い、root の外へのリンクを拒否）、`MemoryFileSystem`、独自の `IWasiFileSystem` |
 
 ## 安全性
 

@@ -1,0 +1,427 @@
+using System.Buffers.Binary;
+using System.Text;
+using Wasm2Cs.Runtime;
+
+namespace Wasm2Cs.Wasi;
+
+public partial class WasiPreview1
+{
+    private static int E(WasiErrno e) => (int)e;
+
+    private static void WriteFileStat(Span<byte> b, in WasiFileStat s)
+    {
+        b[..64].Clear();
+        U64(b, 0, s.Device);
+        U64(b, 8, s.Inode);
+        b[16] = (byte)s.Type;
+        U64(b, 24, s.LinkCount);
+        U64(b, 32, s.Size);
+        U64(b, 40, s.AccessTime);
+        U64(b, 48, s.ModifyTime);
+        U64(b, 56, s.ChangeTime);
+    }
+
+    public virtual int fd_advise(LinearMemory memory, int fd, long offset, long len, int advice)
+    {
+        if ((uint)advice > 5) return Inval;
+        return Get(fd) switch
+        {
+            null => Badf,
+            FileDescriptor => Success,
+            DirectoryDescriptor => E(WasiErrno.IsDir),
+            _ => E(WasiErrno.Spipe),
+        };
+    }
+
+    public virtual int fd_allocate(LinearMemory memory, int fd, long offset, long len)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
+        if (!f.CanWrite) return Badf;
+        if (offset < 0 || len <= 0) return Inval;
+        ulong end = (ulong)offset + (ulong)len;
+        var e = f.File.GetSize(out var size);
+        if (e != WasiErrno.Success) return E(e);
+        return end > size ? E(f.File.SetSize(end)) : Success;
+    }
+
+    public virtual int fd_close(LinearMemory memory, int fd)
+    {
+        Descriptor? d;
+        lock (_lock)
+        {
+            if ((uint)fd >= (uint)_fds.Count || _fds[fd] == null) return Badf;
+            d = _fds[fd];
+            _fds[fd] = null;
+            while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
+        }
+        (d as FileDescriptor)?.File.Dispose();
+        return Success;
+    }
+
+    private int SyncFd(int fd)
+    {
+        switch (Get(fd))
+        {
+            case null: return Badf;
+            case FileDescriptor f: return E(f.File.Sync());
+            case StreamDescriptor s:
+                s.Output?.Flush();
+                return Success;
+            default: return Success;
+        }
+    }
+
+    public virtual int fd_datasync(LinearMemory memory, int fd) => SyncFd(fd);
+
+    public virtual int fd_sync(LinearMemory memory, int fd) => SyncFd(fd);
+
+    public virtual int fd_fdstat_get(LinearMemory memory, int fd, int stat)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if (!TryBytes(memory, stat, 24, out var b)) return Fault;
+        b.Clear();
+        b[0] = (byte)d.Type;
+        BinaryPrimitives.WriteUInt16LittleEndian(b[2..], d.Flags);
+        U64(b, 8, d.RightsBase);
+        U64(b, 16, d.RightsInheriting);
+        return Success;
+    }
+
+    public virtual int fd_fdstat_set_flags(LinearMemory memory, int fd, int flags)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if ((uint)flags > 0x1F) return Inval;
+        d.Flags = (ushort)flags;
+        return Success;
+    }
+
+    public virtual int fd_fdstat_set_rights(LinearMemory memory, int fd, long rightsBase, long rightsInheriting)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        ulong rb = (ulong)rightsBase, ri = (ulong)rightsInheriting;
+        if ((rb & ~d.RightsBase) != 0 || (ri & ~d.RightsInheriting) != 0) return E(WasiErrno.NotCapable);
+        d.RightsBase = rb;
+        d.RightsInheriting = ri;
+        return Success;
+    }
+
+    public virtual int fd_filestat_get(LinearMemory memory, int fd, int buf)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if (!TryBytes(memory, buf, 64, out var b)) return Fault;
+        WasiFileStat st;
+        WasiErrno e;
+        switch (d)
+        {
+            case FileDescriptor f: e = f.File.Stat(out st); break;
+            case DirectoryDescriptor dir: e = dir.Fs.Stat(dir.Path, out st); break;
+            default: st = new WasiFileStat(0, 0, WasiFileType.CharacterDevice, 1, 0, 0, 0, 0); e = WasiErrno.Success; break;
+        }
+        if (e != WasiErrno.Success) return E(e);
+        WriteFileStat(b, st);
+        return Success;
+    }
+
+    public virtual int fd_filestat_set_size(LinearMemory memory, int fd, long size)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : Inval;
+        if (!f.CanWrite) return Badf;
+        if (size < 0) return Inval;
+        return E(f.File.SetSize((ulong)size));
+    }
+
+    private const int FstAtim = 1, FstAtimNow = 2, FstMtim = 4, FstMtimNow = 8;
+
+    private bool Times(int fstflags, long atim, long mtim, out ulong? a, out ulong? m)
+    {
+        a = m = null;
+        if ((fstflags & ~0xF) != 0 || (fstflags & (FstAtim | FstAtimNow)) == (FstAtim | FstAtimNow) || (fstflags & (FstMtim | FstMtimNow)) == (FstMtim | FstMtimNow))
+            return false;
+        ulong now = ClockNow(ClockRealtime)!.Value;
+        if ((fstflags & FstAtim) != 0) a = (ulong)atim;
+        if ((fstflags & FstAtimNow) != 0) a = now;
+        if ((fstflags & FstMtim) != 0) m = (ulong)mtim;
+        if ((fstflags & FstMtimNow) != 0) m = now;
+        return true;
+    }
+
+    public virtual int fd_filestat_set_times(LinearMemory memory, int fd, long atim, long mtim, int fstflags)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if (!Times(fstflags, atim, mtim, out var a, out var m)) return Inval;
+        return d switch
+        {
+            FileDescriptor f => E(f.File.SetTimes(a, m)),
+            DirectoryDescriptor dir => E(dir.Fs.SetTimes(dir.Path, a, m)),
+            _ => Success,
+        };
+    }
+
+    // ------------------------------------------------------------------ read, write
+
+    private int ReadInto(FileDescriptor f, LinearMemory memory, List<(uint Addr, uint Len)> bufs, ulong offset, out ulong total)
+    {
+        total = 0;
+        foreach (var (addr, len) in bufs)
+        {
+            TryBytes(memory, addr, len, out var b);
+            var e = f.File.Read(b, offset + total, out int got);
+            if (e != WasiErrno.Success) return total > 0 ? Success : E(e);
+            total += (ulong)got;
+            if (got < b.Length) break;
+        }
+        return Success;
+    }
+
+    private int WriteFrom(FileDescriptor f, LinearMemory memory, List<(uint Addr, uint Len)> bufs, ulong offset, out ulong total)
+    {
+        total = 0;
+        foreach (var (addr, len) in bufs)
+        {
+            TryBytes(memory, addr, len, out var b);
+            var e = f.File.Write(b, offset + total, out int put);
+            if (e != WasiErrno.Success) return total > 0 ? Success : E(e);
+            total += (ulong)put;
+            if (put < b.Length) break;
+        }
+        return Success;
+    }
+
+    public virtual int fd_read(LinearMemory memory, int fd, int iovs, int iovsLen, int nread)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nread, 4, out _)) return Fault;
+        ulong total = 0;
+        switch (d)
+        {
+            case StreamDescriptor { Input: { } input }:
+                foreach (var (addr, len) in bufs)
+                {
+                    if (len == 0) continue;
+                    TryBytes(memory, addr, len, out var b);
+                    int got = input.Read(b);
+                    total += (uint)got;
+                    if (got < b.Length) break;
+                }
+                break;
+            case FileDescriptor f:
+                {
+                    if (!f.CanRead) return Badf;
+                    lock (f)
+                    {
+                        int r = ReadInto(f, memory, bufs, f.Position, out total);
+                        if (r != Success) return r;
+                        f.Position += total;
+                    }
+                    break;
+                }
+            case DirectoryDescriptor: return E(WasiErrno.IsDir);
+            default: return Badf;
+        }
+        WriteU32(memory, nread, (uint)total);
+        return Success;
+    }
+
+    public virtual int fd_pread(LinearMemory memory, int fd, int iovs, int iovsLen, long offset, int nread)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
+        if (!f.CanRead) return Badf;
+        if (offset < 0) return Inval;
+        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nread, 4, out _)) return Fault;
+        int r = ReadInto(f, memory, bufs, (ulong)offset, out var total);
+        if (r != Success) return r;
+        WriteU32(memory, nread, (uint)total);
+        return Success;
+    }
+
+    public virtual int fd_write(LinearMemory memory, int fd, int iovs, int iovsLen, int nwritten)
+    {
+        var d = Get(fd);
+        if (d == null) return Badf;
+        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nwritten, 4, out _)) return Fault;
+        ulong total = 0;
+        switch (d)
+        {
+            case StreamDescriptor { Output: { } output }:
+                foreach (var (addr, len) in bufs)
+                {
+                    TryBytes(memory, addr, len, out var b);
+                    try
+                    {
+                        output.Write(b);
+                    }
+                    catch (IOException)
+                    {
+                        if (total > 0) break;
+                        return E(WasiErrno.Io);
+                    }
+                    total += len;
+                }
+                output.Flush();
+                break;
+            case FileDescriptor f:
+                {
+                    if (!f.CanWrite) return Badf;
+                    lock (f)
+                    {
+                        ulong at = f.Position;
+                        if ((f.Flags & FdflagAppend) != 0)
+                        {
+                            var e = f.File.GetSize(out at);
+                            if (e != WasiErrno.Success) return E(e);
+                        }
+                        int r = WriteFrom(f, memory, bufs, at, out total);
+                        if (r != Success) return r;
+                        f.Position = at + total;
+                    }
+                    break;
+                }
+            case DirectoryDescriptor: return E(WasiErrno.IsDir);
+            default: return Badf;
+        }
+        WriteU32(memory, nwritten, (uint)total);
+        return Success;
+    }
+
+    public virtual int fd_pwrite(LinearMemory memory, int fd, int iovs, int iovsLen, long offset, int nwritten)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
+        if (!f.CanWrite) return Badf;
+        if (offset < 0) return Inval;
+        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nwritten, 4, out _)) return Fault;
+        int r = WriteFrom(f, memory, bufs, (ulong)offset, out var total);
+        if (r != Success) return r;
+        WriteU32(memory, nwritten, (uint)total);
+        return Success;
+    }
+
+    public virtual int fd_seek(LinearMemory memory, int fd, long offset, int whence, int newOffset)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
+        if (!TryBytes(memory, newOffset, 8, out _)) return Fault;
+        lock (f)
+        {
+            long basePos;
+            switch (whence)
+            {
+                case 0: basePos = 0; break;
+                case 1: basePos = (long)f.Position; break;
+                case 2:
+                    {
+                        var e = f.File.GetSize(out var size);
+                        if (e != WasiErrno.Success) return E(e);
+                        basePos = (long)size;
+                        break;
+                    }
+                default: return Inval;
+            }
+            long pos;
+            try
+            {
+                pos = checked(basePos + offset);
+            }
+            catch (OverflowException)
+            {
+                return E(WasiErrno.Overflow);
+            }
+            if (pos < 0) return Inval;
+            f.Position = (ulong)pos;
+            WriteU64(memory, newOffset, (ulong)pos);
+        }
+        return Success;
+    }
+
+    public virtual int fd_tell(LinearMemory memory, int fd, int offset)
+    {
+        var d = Get(fd);
+        if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
+        return WriteU64(memory, offset, f.Position) ? Success : Fault;
+    }
+
+    // ------------------------------------------------------------------ preopens, directories
+
+    public virtual int fd_prestat_get(LinearMemory memory, int fd, int buf)
+    {
+        if (Get(fd) is not DirectoryDescriptor { Preopen: { } name }) return Badf;
+        if (!TryBytes(memory, buf, 8, out var b)) return Fault;
+        b.Clear();
+        U32(b, 4, (uint)Encoding.UTF8.GetByteCount(name));
+        return Success;
+    }
+
+    public virtual int fd_prestat_dir_name(LinearMemory memory, int fd, int path, int pathLen)
+    {
+        if (Get(fd) is not DirectoryDescriptor { Preopen: { } name }) return Badf;
+        var bytes = Encoding.UTF8.GetBytes(name);
+        if ((uint)pathLen < (uint)bytes.Length) return E(WasiErrno.NameTooLong);
+        if (!TryBytes(memory, path, bytes.Length, out var b)) return Fault;
+        bytes.CopyTo(b);
+        return Success;
+    }
+
+    public virtual int fd_readdir(LinearMemory memory, int fd, int buf, int bufLen, long cookie, int bufUsed)
+    {
+        var d = Get(fd);
+        if (d is not DirectoryDescriptor dir) return d == null ? Badf : E(WasiErrno.NotDir);
+        if (!TryBytes(memory, buf, bufLen, out var o) || !TryBytes(memory, bufUsed, 4, out _)) return Fault;
+        var e = dir.Fs.ReadDirectory(dir.Path, out var entries);
+        if (e != WasiErrno.Success) return E(e);
+        dir.Fs.Stat(dir.Path, out var self);
+        var all = new List<WasiDirEntry>(entries.Count + 2)
+        {
+            new(".", WasiFileType.Directory, self.Inode),
+            new("..", WasiFileType.Directory, 0),
+        };
+        all.AddRange(entries);
+
+        int used = 0;
+        Span<byte> head = stackalloc byte[24];
+        for (long i = Math.Max(0, cookie); i < all.Count && used < o.Length; i++)
+        {
+            var name = Encoding.UTF8.GetBytes(all[(int)i].Name);
+            U64(head, 0, (ulong)(i + 1));
+            U64(head, 8, all[(int)i].Inode);
+            U32(head, 16, (uint)name.Length);
+            head[20] = (byte)all[(int)i].Type;
+            head[21] = head[22] = head[23] = 0;
+            // A record that does not fit is cut at the end of the buffer: the guest sees the
+            // buffer full and asks again with a larger one.
+            int n = Math.Min(24, o.Length - used);
+            head[..n].CopyTo(o[used..]);
+            used += n;
+            n = Math.Min(name.Length, o.Length - used);
+            name.AsSpan(0, n).CopyTo(o[used..]);
+            used += n;
+        }
+        WriteU32(memory, bufUsed, (uint)used);
+        return Success;
+    }
+
+    public virtual int fd_renumber(LinearMemory memory, int fd, int to)
+    {
+        Descriptor? old;
+        lock (_lock)
+        {
+            if ((uint)fd >= (uint)_fds.Count || _fds[fd] == null) return Badf;
+            if ((uint)to >= (uint)_fds.Count || _fds[to] == null) return Badf;
+            if (fd == to) return Success;
+            old = _fds[to];
+            _fds[to] = _fds[fd];
+            _fds[fd] = null;
+            while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
+        }
+        (old as FileDescriptor)?.File.Dispose();
+        return Success;
+    }
+}
