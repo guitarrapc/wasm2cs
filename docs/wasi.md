@@ -58,12 +58,13 @@ streams, and still no files but the preopens named.
 - memory64 guests: every function has a `*64` form taking its arguments as i64, with
   pointers and sizes of 8 bytes; `--wasi` binds such imports to it.
 - wasm2go's own POSIX extension ABI (`wasip1_posix_extension`, for guests built with a C
-  library that uses it): `--wasi` also generates `{Class}.WasiPosixImports`. 72 of its 84
-  functions are implemented: dup and close-on-exec, pipes, modes and owners, flock, sockets
+  library that uses it): `--wasi` also generates `{Class}.WasiPosixImports`. 73 of its 84
+  functions are implemented: dup and close-on-exec, pipes, FIFOs, modes and owners, flock, sockets
   the guest opens, commands of the host (spawn, exec, wait, kill), signal handlers and
   timers, ids, users, uname, syslog and time zones. Each reaches the host only when
   `WasiConfig` allows it (`AllowConnect`, `AllowListen`, `AllowResolve`, `AllowCommand`,
-  `Users`, `System`, `Syslog`). Not included: fork, mkfifo, setuid, System V IPC and
+  `Users`, `System`, `Syslog`). A signal the guest handles interrupts a waiting `poll_oneoff`,
+  `waitpid` or `flock` (EINTR). Not included: fork, setuid, System V IPC and
   syscall (ENOSYS). See [the WASI comparison](comparison/wasm2go-wasm2cs-wasi.md)
   (in Japanese).
 

@@ -7,8 +7,6 @@ public partial class WasiPreview1
     // The functions of the POSIX extension this implementation does not provide: ENOSYS, in the
     // sign the function reports errors with. A host provides them by overriding the public methods.
 
-    private int Px_path_mkfifo(LinearMemory memory, Abi abi, ulong pathPtr, int pathLen, int mode) => -(int)WasiErrno.NoSys;
-
     private int Px_proc_setgroups(LinearMemory memory, Abi abi, ulong listPtr, int count) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_setids(LinearMemory memory, Abi abi, int request, int a, int b, int c) => -(int)WasiErrno.NoSys;

@@ -127,6 +127,13 @@ public interface IWasiPosixFileSystem : IWasiFileSystem
 
     /// <summary>As <see cref="IWasiFileSystem.OpenFile"/>; a file it creates gets the permission bits of <paramref name="mode"/>.</summary>
     WasiErrno OpenFile(string path, WasiOpenFlags flags, uint mode, out IWasiFile? file);
+
+    /// <summary>
+    /// Creates a FIFO (<c>mkfifo</c>) with the permission bits of <paramref name="mode"/>. Opening it
+    /// with <see cref="IWasiFileSystem.OpenFile"/> waits for the other end, as on POSIX. Not supported
+    /// by default.
+    /// </summary>
+    WasiErrno MakeFifo(string path, uint mode) => WasiErrno.NotSup;
 }
 
 /// <summary>An open file of an <see cref="IWasiPosixFileSystem"/>.</summary>

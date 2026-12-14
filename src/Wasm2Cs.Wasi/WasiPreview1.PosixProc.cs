@@ -41,6 +41,48 @@ public partial class WasiPreview1
 
     private static bool IsSignal(int sig) => sig is >= 1 and <= 64;
 
+    /// <summary>Set while a signal the guest handles is pending: it wakes the calls that wait.</summary>
+    private readonly ManualResetEventSlim _sigWake = new(false);
+
+    /// <summary>
+    /// Whether a signal the guest handles is pending and not blocked by the calling thread: a call
+    /// that waits ends with <c>EINTR</c> then, for the guest to run the handler.
+    /// </summary>
+    private bool Interrupted()
+    {
+        lock (_sigLock) return (_sigPending & ~_sigBlocked.GetValueOrDefault(Environment.CurrentManagedThreadId)) != 0;
+    }
+
+    /// <summary>
+    /// Waits for one of <paramref name="handles"/>, at most <paramref name="timeout"/>, or until a
+    /// signal interrupts the wait (true). Ends the call when another thread ended the guest.
+    /// </summary>
+    private bool WaitInterruptible(WaitHandle[] handles, TimeSpan timeout)
+    {
+        if (Interrupted()) return true;
+        bool wakeable;
+        lock (_sigLock) wakeable = _sigPending == 0; // the event is set already for one the thread blocks
+        var all = wakeable ? [.. handles, _sigWake.WaitHandle, _endedEvent.WaitHandle] : handles.Append(_endedEvent.WaitHandle).ToArray();
+        if (!wakeable && timeout > TimeSpan.FromMilliseconds(50)) timeout = TimeSpan.FromMilliseconds(50);
+        WaitHandle.WaitAny(all, timeout);
+        ThrowIfEnded();
+        return Interrupted();
+    }
+
+    /// <summary>Whether the guest has handlers for signals (its C library reported them).</summary>
+    private bool HandlesSignals
+    {
+        get
+        {
+            lock (_sigLock) return _sigHandled != 0;
+        }
+    }
+
+    private void ResetWakeLocked()
+    {
+        if (_sigPending == 0) _sigWake.Reset();
+    }
+
     /// <summary>
     /// Posts a signal (Linux numbering) to the guest: pending for a handler, nothing when it is
     /// ignored, and otherwise its default action. A signal that ends the guest throws
@@ -58,6 +100,7 @@ public partial class WasiPreview1
                 {
                     _sigPending |= bit;
                     WakeLocked(bit);
+                    _sigWake.Set();
                     return Success;
                 }
                 if (((_sigIgnored | s_defaultIgnored) & bit) != 0) return Success;
@@ -110,6 +153,7 @@ public partial class WasiPreview1
             // A pending signal that now has no effect is discarded.
             _sigPending &= _sigHandled;
             if (_sigPending != 0) WakeLocked(_sigPending);
+            ResetWakeLocked();
         }
         return Success;
     }
@@ -124,6 +168,7 @@ public partial class WasiPreview1
         {
             ulong waiting = _sigPending;
             _sigPending &= _sigBlocked.GetValueOrDefault(Environment.CurrentManagedThreadId);
+            ResetWakeLocked();
             WriteU64(memory, maskPtr, waiting);
         }
         return Success;
@@ -556,7 +601,8 @@ public partial class WasiPreview1
                 return Success;
             }
             if ((options & WNoHang) != 0) return Neg(WasiErrno.Again);
-            Task.WaitAny([.. list.Select(c => c.Done)]);
+            if (WaitInterruptible([.. list.Select(c => ((IAsyncResult)c.Done).AsyncWaitHandle)], Timeout.InfiniteTimeSpan))
+                return Neg(WasiErrno.Intr);
         }
     }
 

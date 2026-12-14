@@ -244,7 +244,9 @@ public partial class WasiPreview1
             while (fl.Holders.Any(h => !ReferenceEquals(h.Key, d) && (exclusive || h.Value)))
             {
                 if (wait == 0) return Neg(WasiErrno.Again);
-                Monitor.Wait(_flocks);
+                if (Interrupted()) return Neg(WasiErrno.Intr);
+                // In slices: a signal does not pulse the lock table.
+                Monitor.Wait(_flocks, 20);
                 ThrowIfEnded();
             }
             fl.Holders[d] = exclusive;

@@ -76,6 +76,9 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
     [DllImport("libc", SetLastError = true)] private static extern int fchown(int fd, int uid, int gid);
     [DllImport("libc", SetLastError = true)] private static extern int fchownat(int dirfd, byte* path, int uid, int gid, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int chmod(byte* path, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte* buf, nuint count);
+    [DllImport("libc", SetLastError = true)] private static extern nint write(int fd, byte* buf, nuint count);
+    [DllImport("libc", SetLastError = true)] private static extern int mknodat(int dirfd, byte* path, uint mode, ulong dev);
 
     private static byte[] Z(string s)
     {
@@ -275,13 +278,13 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
             if ((flags & WasiOpenFlags.Truncate) != 0) f |= O_TRUNC;
             int fd = Open(dirfd, name, f | O_NOFOLLOW | O_CLOEXEC, mode & 0xFFF); // less the process's umask
             if (fd < 0) return LastErrno();
-            // A directory opens for reading: it is no regular file.
-            if (StatAt(fd, "", AT_EMPTY_PATH, out var st) != WasiErrno.Success || st.Type != WasiFileType.RegularFile)
+            // A directory opens for reading: it is no regular file. A FIFO is read and written as one.
+            if (StatAt(fd, "", AT_EMPTY_PATH, out var st) != WasiErrno.Success || (st.Type != WasiFileType.RegularFile && !IsFifo(fd)))
             {
                 close(fd);
                 return st.Type == WasiFileType.Directory ? WasiErrno.IsDir : WasiErrno.Inval;
             }
-            file = new AtFile(this, new SafeFileHandle(fd, ownsHandle: true));
+            file = new AtFile(this, new SafeFileHandle(fd, ownsHandle: true), stream: st.Type != WasiFileType.RegularFile);
             return WasiErrno.Success;
         }
         finally
@@ -357,6 +360,12 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
 
     public WasiErrno CreateDirectory(string path, uint mode) =>
         At(path, (dirfd, name) => { fixed (byte* p = name) return mkdirat(dirfd, p, mode & 0xFFF); }, WasiErrno.Exist);
+
+    private static bool IsFifo(int fd) =>
+        PosixStatAt(fd, "", AT_EMPTY_PATH, out var st) == WasiErrno.Success && (st.Mode & WasiPosixStat.TypeMask) == WasiPosixStat.TypeFifo;
+
+    public WasiErrno MakeFifo(string path, uint mode) =>
+        At(path, (dirfd, name) => { fixed (byte* p = name) return mknodat(dirfd, p, 0x1000 | (mode & 0xFFF), 0); }, WasiErrno.Exist);
 
     // ------------------------------------------------------------------ POSIX attributes
 
@@ -534,13 +543,22 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
         }
     }
 
-    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle) : IWasiPosixFile
+    /// <summary>An open file: a regular one, read and written at offsets, or a FIFO (<paramref name="stream"/>), which has none.</summary>
+    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle, bool stream) : IWasiPosixFile
     {
         private int Fd => (int)handle.DangerousGetHandle();
 
         public WasiErrno Read(Span<byte> buffer, ulong offset, out int read)
         {
             read = 0;
+            if (stream)
+            {
+                nint n;
+                fixed (byte* p = buffer) n = LinuxAtFileSystem.read(Fd, p, (nuint)buffer.Length);
+                if (n < 0) return LastErrno();
+                read = (int)n;
+                return WasiErrno.Success;
+            }
             try
             {
                 if (offset > long.MaxValue) return WasiErrno.Inval;
@@ -553,6 +571,17 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
         public WasiErrno Write(ReadOnlySpan<byte> data, ulong offset, out int written)
         {
             written = 0;
+            if (stream)
+            {
+                while (written < data.Length)
+                {
+                    nint n;
+                    fixed (byte* p = data[written..]) n = LinuxAtFileSystem.write(Fd, p, (nuint)(data.Length - written));
+                    if (n < 0) return written > 0 ? WasiErrno.Success : LastErrno();
+                    written += (int)n;
+                }
+                return WasiErrno.Success;
+            }
             try
             {
                 if (offset > long.MaxValue) return WasiErrno.Inval;

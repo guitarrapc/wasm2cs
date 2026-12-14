@@ -66,6 +66,8 @@ public partial class WasiPreview1
 
         while (true)
         {
+            // A signal the guest handles ends the wait, for the guest to run the handler.
+            if (events.Count == 0 && Interrupted()) return E(WasiErrno.Intr);
             foreach (var s in fds)
                 if (Ready(s, out var nbytes, out var flags)) events.Add((s.UserData, 0, s.Tag, nbytes, flags));
             ulong elapsed = (ulong)Config.TimeProvider.GetElapsedTime(start).Ticks * 100;
@@ -80,7 +82,8 @@ public partial class WasiPreview1
                 // Only clocks: wait by the clock's own timers, and again for what is left if they
                 // end early (their resolution is coarser than the clock's), so that a sleep never
                 // ends before the clock reads its end.
-                Sleep(min!.Value - elapsed);
+                if (HandlesSignals) WaitInterruptible([], TimeSpan.FromTicks((long)Math.Min((min!.Value - elapsed) / 100 + 1, (ulong)TimeSpan.FromDays(1).Ticks)));
+                else Sleep(min!.Value - elapsed);
                 continue;
             }
             WaitForDescriptors(fds, min is { } m ? m - elapsed : null);

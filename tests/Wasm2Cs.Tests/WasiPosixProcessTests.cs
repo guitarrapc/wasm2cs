@@ -181,4 +181,66 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
         Assert.Equal(0, w.proc_itimer(_mem, 0, 0, 0, 96));
         Assert.Equal(0UL, U64(96)); // fired once
     }
+
+    [Fact]
+    public void ASignalInterruptsWaits()
+    {
+        using var w = new WasiPreview1(new WasiConfig { Identity = new WasiIdentity(Pid: 5), AllowCommand = _ => true });
+        const int Usr1 = 10;
+        Assert.Equal(0, w.proc_signal_dispositions(_mem, (long)(1UL << (Usr1 - 1)), 0, 0));
+
+        // poll_oneoff on a clock of 10 s.
+        var subs = Mem(300, 48);
+        subs.Clear();
+        BinaryPrimitives.WriteUInt64LittleEndian(subs[24..], 10_000_000_000); // clock: id 0 (realtime), timeout
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var t = Task.Run(() => w.poll_oneoff(_mem, 300, 400, 1, 500));
+        Thread.Sleep(100);
+        Assert.Equal(0, w.proc_kill(_mem, 5, Usr1));
+        Assert.True(t.Wait(5000));
+        Assert.Equal((int)WasiErrno.Intr, t.Result);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.Equal(0, w.proc_signal_take(_mem, 80));
+
+        if (!OperatingSystem.IsLinux()) return;
+        // waitpid for a command that does not end.
+        int pid = Spawn(w, ["/bin/sleep", "30"]);
+        var wt = Task.Run(() => w.proc_wait(_mem, pid, 0, 600));
+        Thread.Sleep(100);
+        Assert.Equal(0, w.proc_kill(_mem, 5, Usr1));
+        Assert.True(wt.Wait(5000));
+        Assert.Equal(Neg(WasiErrno.Intr), wt.Result);
+        Assert.Equal(0, w.proc_signal_take(_mem, 80));
+        Assert.Equal(0, w.proc_kill(_mem, pid, 9));
+        Assert.Equal(0, w.proc_wait(_mem, pid, 0, 600));
+        Assert.Equal(9u, U32(600));
+    }
+
+    [Fact]
+    public void Fifos()
+    {
+        using (var mw = new WasiPreview1(new WasiConfig { Preopens = [new("/", new MemoryFileSystem())] }))
+            Assert.Equal(Neg(WasiErrno.NotSup), mw.path_mkfifo(_mem, CStr("/p"), 2, 0x180));
+        if (!OperatingSystem.IsLinux()) return;
+        var dir = Directory.CreateTempSubdirectory("wasififo").FullName;
+        try
+        {
+            using var host = new HostFileSystem(dir);
+            using var w = new WasiPreview1(new WasiConfig { Preopens = [new("/", host)] });
+            int p = CStr("/p");
+            Assert.Equal(0, w.path_mkfifo(_mem, p, 2, 0x180));
+            Assert.Equal(Neg(WasiErrno.Exist), w.path_mkfifo(_mem, p, 2, 0x180));
+            Assert.Equal(0, w.path_filestat_ext(_mem, p, 2, 1, 300));
+            Assert.Equal(0x1000u | 0x180, U32(300));
+            // A writer of the host; the open of each end waits for the other.
+            var writer = Task.Run(() => File.WriteAllText(Path.Combine(dir, "p"), "fifo"));
+            Assert.Equal(0, w.path_open_mode(_mem, 0, p, 2, 0, 1L << 1, 0, 0, 400));
+            Assert.True(writer.Wait(5000));
+            Assert.Equal("fifo", ReadAll(w, (int)U32(400)));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }
