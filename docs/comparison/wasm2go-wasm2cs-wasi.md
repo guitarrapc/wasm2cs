@@ -104,7 +104,8 @@ Neither gives the guest anything of the host by default.
 | Ids, groups, times (`proc_ids`, `proc_groups`, `proc_getpgid`, `proc_setpgid`, `proc_setsid`, `proc_times`, `proc_priority`) | ✅ | ids start from `Identity`. Process groups and sessions are only recorded in the guest and do not change the host's. Setting the nice value goes through `ProcessChanges` |
 | `proc_setids`, `proc_setgroups` | ✅ | with `ProcessChanges` (ENOSYS without, as in wasm2go): changes are decided by Linux's rules, kept by the instance and handed to `IWasiProcessChanges`; `WasiProcessChanges.GuestOnly` keeps them inside the guest. No ready-made host implementation (wasm2go's `HostProcessChanges`) |
 | User database, system (`proc_user_*`, `proc_group_*`, `proc_uname`, `proc_syslog*`, `clock_zone`, `host_numbering`, `host_number_at`) | ✅ | ENOENT / ENOSYS without `Users`, `System`, `Syslog`. `clock_zone` uses .NET's `TimeZoneInfo`, with abbreviations in numeric form such as `+09` (except `UTC`). `host_numbering` is 0 (the guest libc's numbers are used as they are) |
-| IPC, syscall (`ipc_*`, `sys_syscall`) | ❌ | ENOSYS |
+| System V IPC (`ipc_get`, `ipc_ctl`, `ipc_semop`, `ipc_msgsnd`, `ipc_msgrcv`, `ipc_shmat`, `ipc_shmdt`) | ✅ | with `Ipc` (ENOSYS without, as in wasm2go without `IPC`). `WasiIpc.Host` reaches the host's objects on Linux x64 and arm64 (wasm2go's `HostIPC` also covers darwin). A wasm32 guest gets only the calls without structures, as in wasm2go. `shmat` maps the segment over the guest's memory. Blocking calls are not interrupted by signals |
+| `sys_syscall` | ❌ | ENOSYS |
 
 ## Progress and what remains
 
@@ -121,4 +122,4 @@ Neither gives the guest anything of the host by default.
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
 | `Errors` (reporting host errors) | ❌ | |
-| POSIX extension | 🟡 | 76 of 84 functions; what remains is System V IPC and `syscall` |
+| POSIX extension | 🟡 | 83 of 84 functions; what remains is `syscall` |
