@@ -42,6 +42,7 @@ How each does it. What each can do is in [wasm2go-wasm2cs-features.md](wasm2go-w
 | Guard region | reserves up to the limit with PROT_NONE, plus a 4 GiB + 64 KiB guard; faults become traps through `debug.SetPanicOnFault` | reserves 4 GiB (whatever the maximum), plus a 4 GiB + 64 KiB guard. Faults become traps on 64-bit Linux/macOS: the native helper `wasm2cs_guard` (a SIGSEGV/SIGBUS handler in front of the runtime's, linked into a NativeAOT binary) rewrites a fault inside a registered reservation to address 0 and marks the thread, the runtime raises `NullReferenceException`, and each export turns it into `WasmTrap` when the mark is set (`GuardTraps.Take()`) |
 | Growing memory | commits pages within the reservation (the heap version grows the array) | `mprotect` within the reservation |
 | Tables | `[]any` (table 0 only) | `Table`, whose elements are `TableEntry` (function pointer, instance, type id) |
+| Element segments | split into `InitElemSeg` functions | function indices as a constant `ReadOnlySpan<int>` (assembly data), turned into entries by `Refs` in a loop |
 | call_indirect | `m.t0[idx].(func(*Module, …) …)(m, …)`; a type mismatch is the Go type assertion's panic | compares type ids (`TypeRegistry`), then calls through `delegate*<object, ...>`; calls across instances work |
 | Globals | `Module` fields `gN` | ordinary fields; imported ones, and exported mutable ones, are `GlobalCell<T>` |
 | Data initialization | `data.bin` with `//go:embed` | base64, or copied from an embedded resource by the constructor |

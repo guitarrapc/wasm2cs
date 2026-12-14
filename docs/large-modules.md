@@ -12,6 +12,7 @@ output so that the module builds, and so that it runs at full speed.
 | The .NET JIT compiles very large methods without optimization (MinOpts) | [outlines large blocks and loops](#outlined-blocks), or precompiles with ReadyToRun or NativeAOT |
 | Unused code is still compiled | [drops unreachable functions](#dead-code-elimination) |
 | Data segments bloat the source | stores them in an embedded resource (`--data resource`) |
+| A table of thousands of functions makes a huge constructor | [stores element segments as constant data](#element-segments) |
 
 ## Split files
 
@@ -46,6 +47,22 @@ Output is one class split across partial files (pass `-o`):
 - A module linked with `--gc-sections` has little left to drop:
   unkernel's Linux kernel loses none of its 15,395 functions, since
   8,621 of them are table entries and the rest are reached from those.
+
+## Element segments
+
+An element segment of function indices is one collection literal of
+`int`s, a span over the assembly's image, that `Refs` turns into the
+table entries in a loop:
+
+```csharp
+W.TableInitActive(Tab0, 1U, Refs([12, 13, 14, ...]));
+```
+
+- The constructor stays small. unkernel's Linux kernel has 8,621 table
+  entries: its constructor was 156 KB of IL (one `Ref(i)` call per
+  entry) and took 101 ms to JIT; it is now 1.6 KB and 1 ms.
+- A segment of expressions (`ref.null`, `ref.func`, globals) is still an
+  array of expressions.
 
 ## Outlined blocks
 
