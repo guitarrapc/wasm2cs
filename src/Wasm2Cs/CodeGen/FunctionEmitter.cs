@@ -41,6 +41,14 @@ internal sealed class FunctionEmitter
     private bool _tailCalls;
     private bool _delegateToCaller;
 
+    /// <summary>The functions this body calls directly or takes a reference to (<c>ref.func</c>), in
+    /// the code it emits: the edges of the call graph that dead-code elimination walks.</summary>
+    internal HashSet<int> Uses { get; } = [];
+
+    /// <summary>The functions this body takes a reference to (<c>ref.func</c>): each needs a
+    /// <c>FuncRef</c> when the body is kept.</summary>
+    internal HashSet<int> Refs { get; } = [];
+
     /// <summary>Stands for the method a tail call to function N runs, known once every function is translated.</summary>
     internal const string TailEntryMarker = "\u0001TE";
     private int _labels;
@@ -1162,7 +1170,8 @@ internal sealed class FunctionEmitter
             case 0xD2:
                 {
                     int f = (int)r.ReadU32();
-                    _mod.NeedRef(f);
+                    Refs.Add(f);
+                    Uses.Add(f);
                     PushEffect($"m.Ref({f})", ValType.FuncRef);
                     break;
                 }
@@ -2017,6 +2026,7 @@ internal sealed class FunctionEmitter
             return;
         }
         if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
+        Uses.Add(f);
         var t = _m.FuncTypeOf(f);
         CheckTailResults(t);
         if (f < _m.ImportedFuncCount)
@@ -2058,6 +2068,7 @@ internal sealed class FunctionEmitter
     private void Call(int f)
     {
         if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
+        Uses.Add(f);
         if (_mod.TableCallSlots.TryGetValue(f, out int slot))
         {
             // Through its entry of table 0.

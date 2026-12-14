@@ -24,6 +24,10 @@ const string Usage = """
                                   (default: 0, off; 16000 suits JIT-only builds)
           --table-calls <f,...>   put these functions in table 0 past its entries, in order,
                                   and make direct calls to them through those entries
+          --entry-exports <e,...> expose only these exported functions, and keep only the
+                                  functions they, the start function and the tables reach
+                                  (NONE for no export; default: every export)
+          --keep-dead-funcs       translate every function, also those nothing reaches
           --wasi                  also generate <class>.WasiImports, which implements the
                                   wasi_snapshot_preview1 imports with Wasm2Cs.Wasi
     """;
@@ -64,6 +68,13 @@ try
             case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--table-calls": options.TableCalls = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
             case "--wasi": options.Wasi = true; break;
+            case "--entry-exports":
+                {
+                    var v = Next();
+                    options.EntryExports = v == "NONE" ? [] : v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    break;
+                }
+            case "--keep-dead-funcs": options.KeepDeadFunctions = true; break;
             case "--max-file-size": options.MaxFileChars = int.Parse(Next()) << 20; break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");
@@ -91,5 +102,5 @@ Directory.CreateDirectory(output);
 foreach (var (name, text) in result.Sources) File.WriteAllText(Path.Combine(output, name), text);
 foreach (var (name, data) in result.Binaries) File.WriteAllBytes(Path.Combine(output, name), data);
 long chars = result.Sources.Values.Sum(s => (long)s.Length);
-Console.Error.WriteLine($"wasm2cs: {module.Functions.Count} functions -> {result.Sources.Count} files, {chars / 1024} KiB of C# in {sw.Elapsed.TotalSeconds:F1}s");
+Console.Error.WriteLine($"wasm2cs: {module.Functions.Count} functions ({result.DeadFunctions} dead, left out) -> {result.Sources.Count} files, {chars / 1024} KiB of C# in {sw.Elapsed.TotalSeconds:F1}s");
 return 0;

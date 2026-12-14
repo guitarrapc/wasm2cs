@@ -10,7 +10,7 @@ output so that the module builds, and so that it runs at full speed.
 | One huge source file is slow to edit, diff and compile | [splits the output into files of about 4 MiB](#split-files) |
 | The functions are generated one by one | generates function bodies in parallel |
 | The .NET JIT compiles very large methods without optimization (MinOpts) | [outlines large blocks and loops](#outlined-blocks), or precompiles with ReadyToRun or NativeAOT |
-| Unused code is still compiled | not handled: [no dead-code elimination](#dead-code-elimination) yet |
+| Unused code is still compiled | [drops unreachable functions](#dead-code-elimination) |
 | Data segments bloat the source | stores them in an embedded resource (`--data resource`) |
 
 ## Split files
@@ -34,8 +34,18 @@ Output is one class split across partial files (pass `-o`):
 
 ## Dead-code elimination
 
-wasm2cs translates every function of the module. Unlike wasm2go it has
-no roots option and does not drop unreachable functions.
+- Functions unreachable from the roots are not emitted. A function is
+  reached by a direct call, a tail call or `ref.func` from a function
+  that is.
+- Roots are the start function, every function of an element segment
+  (`call_indirect` can reach any table entry), every function a global
+  refers to, and the exports.
+- `--entry-exports a,b` narrows the export roots (`NONE` for none), and
+  also limits the export members of the class.
+- `--keep-dead-funcs` turns the elimination off.
+- A module linked with `--gc-sections` has little left to drop:
+  unkernel's Linux kernel loses none of its 15,395 functions, since
+  8,621 of them are table entries and the rest are reached from those.
 
 ## Outlined blocks
 
