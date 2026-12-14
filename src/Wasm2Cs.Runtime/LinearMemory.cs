@@ -128,6 +128,17 @@ public sealed unsafe class LinearMemory : IDisposable
         }
     }
 
+    /// <summary>
+    /// A new memory with this one's contents, index type, sharing and guard: copy-on-write on
+    /// Linux (see <see cref="MemoryImage"/>), a copy elsewhere. Later writes to either memory do
+    /// not reach the other. Nothing may write this memory meanwhile.
+    /// </summary>
+    public LinearMemory Fork(ulong? reservePages = null)
+    {
+        using var image = MemoryImage.Capture(this);
+        return image.NewMemory(MaxPages, reservePages ?? (_reserved / PageSize));
+    }
+
     /// <summary>The memory as a span; valid until the memory grows.</summary>
     public Span<byte> Span => new(_base, checked((int)Math.Min(Size, int.MaxValue)));
 

@@ -644,7 +644,7 @@ public sealed class ModuleEmitter
             var d = m.Datas[i];
             string span = $"data.AsSpan({segOffsets[i]}, {d.DataLength})";
             if (d.Mode == SegmentMode.Active)
-                sb.Append("        if (init != InstanceInit.Resume) ").Append(m.MemoryOf(d.Memory).Is64
+                sb.Append("        if (init == InstanceInit.Full) ").Append(m.MemoryOf(d.Memory).Is64
                     ? $"W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
                     : $"W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
             else
@@ -823,9 +823,9 @@ public sealed class ModuleEmitter
 
     private const string ResumeCtorDoc =
         "    /// <summary>\n" +
-        "    /// Instantiates the module. With <see cref=\"InstanceInit.Resume\"/>, the memories are taken to hold\n" +
-        "    /// saved contents: the active data segments are not written and the start function does not run;\n" +
-        "    /// call <c>RestoreGlobals</c> next.\n" +
+        "    /// Instantiates the module. With <see cref=\"InstanceInit.DataInstalled\"/>, the memories already hold the\n" +
+        "    /// data segments, which are not written again. With <see cref=\"InstanceInit.Resume\"/>, they hold saved\n" +
+        "    /// contents: no data segment is written and the start function does not run; call <c>RestoreGlobals</c> next.\n" +
         "    /// </summary>\n";
 
     /// <summary>

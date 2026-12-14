@@ -86,7 +86,7 @@ A prototype that works without it:
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
-| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | 🟡 save and resume (this PR); copy-on-write planned |
+| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (this PR); WASI `fork` planned |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then named slot constants in LinuxWasm2Cs (`kwslots.go`) | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (this PR); slot constants planned |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | planned |
 
@@ -173,11 +173,18 @@ First, saving and resuming (done): every generated class has
 and runs no start function, and a static `InstallDataSegments(memory)`
 for a memory the host made (pre-sized, or an image to snapshot). This
 is what linuxwasm2go's `NewFromSnapshot` and `InstallDataSegments` give
-the kernel. Then:
+the kernel.
 
-- Back a linear memory with a memfd on Linux; a snapshot writes the
-  written pages to an image, and new instances map it `MAP_PRIVATE`.
-- Fork copies an instance: its memory copy-on-write, its globals and
-  tables. This gives `proc_fork` and the POSIX extension's `fork` to
-  `Wasm2Cs.Wasi`.
-- Designed together with cs-linux's snapshots.
+Then copy-on-write (done): `MemoryImage.Capture(memory)` writes the
+memory's non-zero 64 KiB chunks into a sparse memfd, and
+`image.NewMemory()` maps it `MAP_PRIVATE` over a fresh reservation
+(guarded the same way). `LinearMemory.Fork()` is a capture plus one new
+memory. `InstanceInit.DataInstalled` keeps a data-segment image's pages
+shared. 100 memories from a 256 MiB image (64 MiB written): 1.1 ms,
+against 4.2 s copying. Remaining:
+
+- `proc_fork` and the POSIX extension's `fork` in `Wasm2Cs.Wasi`: a
+  forked instance needs the tables too, and a way to return twice.
+- macOS: a copy-on-write image through a file (`mkstemp`, unlinked)
+  instead of a memfd.
+- Use it in cs-linux's snapshots.

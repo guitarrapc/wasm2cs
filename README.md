@@ -67,7 +67,7 @@ it with the other wasm-to-Go translator.
 | Out-of-bounds protection | guard pages, no per-access check (wasm32) | guard pages, no per-access check (wasm32); `--bounds-checks` for a check on every access |
 | CPU limit / interruption | ✅ step budget, `Interrupt()` | ✅ step budget, `Interrupt()` |
 | WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (73 of 84; no `fork`) |
-| Copy-on-write snapshots and forks | ✅ | 🟡 save and resume (`SaveGlobals`, `InstanceInit.Resume`, `InstallDataSegments`); no copy-on-write yet |
+| Copy-on-write snapshots and forks | ✅ | ✅ `MemoryImage`, `LinearMemory.Fork()` (Linux; a copy elsewhere); no WASI `fork` yet |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |
 | Dead-code elimination | ✅ | ✅ |
 | Optimization passes at generation time | ✅ on SSA | 🟡 dead functions only; the rest is left to Roslyn and the .NET JIT/AOT |
@@ -167,6 +167,7 @@ the sources in memory instead.
 |---|---|
 | [Security model](docs/security.md) | memory confinement, host access, CPU limits |
 | [Large modules](docs/large-modules.md) | split files, dead-code elimination, outlined blocks |
+| [Copy-on-write instances](docs/memory-sharing.md) | memory images, snapshots and forks |
 | [WASI runtime](docs/wasi.md) | `WasiConfig` reference |
 | [Performance](docs/performance.md) | benchmarks and their conditions |
 | [Command-line reference](docs/cli.md) | every flag |

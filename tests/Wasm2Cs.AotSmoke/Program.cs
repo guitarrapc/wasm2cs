@@ -30,6 +30,15 @@ Check("memory64 past the limit traps", Trap(() => m64.load(-1)) == WasmTrap.Memo
 Check("memory64 offset in the guard traps", Trap(() => m64.loadMid(0)) == WasmTrap.MemoryOutOfBounds);
 Check("memory64 offset past the guard traps", Trap(() => m64.loadFar(0x20)) == WasmTrap.MemoryOutOfBounds);
 Check("memory64 grown pages are accessible", m64.grow(1) == 1 && Trap(() => m64.load(131068)) == "none");
+unsafe
+{
+    using var parentMem = new LinearMemory(2, 4, guarded: true);
+    parentMem.Base[100] = 5;
+    using var forkMem = parentMem.Fork();
+    forkMem.Base[100] = 6;
+    Check("fork copies and then diverges", parentMem.Base[100] == 5 && forkMem.Base[100] == 6);
+    Check("an access past a fork traps", Trap(() => forkMem.Base[LinearMemory.PageSize * 2 + 1] = 1) == nameof(NullReferenceException) && GuardTraps.Take());
+}
 string? s = args.Length > 99 ? "" : null;
 Check("a real null dereference stays one", Trap(() => _ = s!.Length) == nameof(NullReferenceException));
 Check("still running after traps", m.load(100) == 42);

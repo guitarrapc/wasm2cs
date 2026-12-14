@@ -65,6 +65,37 @@ public sealed class SavedStateTests
         Assert.Throws<ArgumentException>(() => restore(new ulong[4]));
     }
 
+    [Fact]
+    public void DataInstalledRunsTheStartFunctionButWritesNoSegment()
+    {
+        var type = Build();
+        using var mem = new LinearMemory(1, guarded: GuardTraps.Available);
+        type.GetMethod("InstallDataSegments")!.Invoke(null, [mem]);
+        unsafe { mem.Base[16] = (byte)'H'; }
+        var a = New(type, mem, InstanceInit.DataInstalled);
+        Assert.Equal(6, Call<int>(a, "g"));
+        Assert.Equal((int)'H', Call<int>(a, "byte", 16));
+    }
+
+    [Fact]
+    public void ForkAnInstance()
+    {
+        var type = Build();
+        using var mem = new LinearMemory(1, guarded: GuardTraps.Available);
+        var parent = New(type, mem, InstanceInit.Full);
+        Call<object?>(parent, "setAll", 11, 1L, 2.0, 3L);
+        var words = (ulong[])type.GetMethod("SaveGlobals")!.Invoke(parent, null)!;
+
+        using var childMem = mem.Fork();
+        var child = New(type, childMem, InstanceInit.Resume);
+        ((Restore)Delegate.CreateDelegate(typeof(Restore), child, type.GetMethod("RestoreGlobals")!))(words);
+        Assert.Equal(Call<double>(parent, "sum"), Call<double>(child, "sum"));
+        Assert.Equal((int)'h', Call<int>(child, "byte", 16));
+
+        Call<object?>(child, "setAll", 0, 0L, 0.0, 0L);
+        Assert.Equal(11, Call<int>(parent, "g"));
+    }
+
     private delegate void Restore(ReadOnlySpan<ulong> words);
 
     private static Type Build()
