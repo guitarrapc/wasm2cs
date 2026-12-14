@@ -31,5 +31,24 @@ jobs:
         run: dotnet test Wasm2Cs.slnx -c Release
         env:
           WASM2CS_SPECTEST_DIR: ${{ github.workspace }}/.cache/spectest
+          WASM2CS_EXPECT_GUARD_TRAPS: "1"
       - name: Guard traps in a NativeAOT binary
         run: scripts/aot-smoke.sh
+
+  # Guard traps on macOS: the helper is built with the system's cc, and faults in guarded memories
+  # must become traps there too. The spec tests run on Linux only.
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Test
+        run: dotnet test Wasm2Cs.slnx -c Release
+        env:
+          WASM2CS_EXPECT_GUARD_TRAPS: "1"
