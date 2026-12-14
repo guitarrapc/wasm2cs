@@ -191,7 +191,9 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
   the guest (`WasiSignalException`).
 - With the POSIX extension, the guest's handlers, masks and timers
   work, and a signal it handles interrupts a waiting `poll_oneoff`,
-  `waitpid` or `flock` (`EINTR`).
+  `waitpid`, `flock`, `fcntl` lock, blocking socket receive or
+  `accept` (`EINTR`; a receive that waits for all its bytes returns
+  what has come).
 - `kill` reaches only the guest itself and the host commands it
   started.
 

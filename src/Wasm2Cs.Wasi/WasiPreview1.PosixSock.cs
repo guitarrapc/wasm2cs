@@ -294,6 +294,8 @@ public partial class WasiPreview1
         {
             if ((s.NonBlocking || (flags & MsgDontWait) != 0) && s.Socket.Available == 0 && !s.Socket.Poll(0, SelectMode.SelectRead))
                 return Neg(WasiErrno.Again);
+            bool blocking = !s.NonBlocking && (flags & MsgDontWait) == 0;
+            if (blocking && WaitReadable(s) is var w && w != WasiErrno.Success) return Neg(w);
             var sf = (flags & MsgPeek) != 0 ? SocketFlags.Peek : SocketFlags.None;
             var tmp = new byte[bufLen];
             int got;
@@ -309,6 +311,8 @@ public partial class WasiPreview1
                 got = s.Socket.Receive(tmp, sf);
                 while ((flags & MsgWaitAll) != 0 && sf == SocketFlags.None && s.Socket.SocketType == SocketType.Stream && got > 0 && got < tmp.Length)
                 {
+                    // A signal ends the wait with what has come so far.
+                    if (blocking && WaitReadable(s) != WasiErrno.Success) break;
                     int more = s.Socket.Receive(tmp.AsSpan(got), SocketFlags.None);
                     if (more == 0) break;
                     got += more;
