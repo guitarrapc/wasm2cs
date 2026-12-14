@@ -824,7 +824,7 @@ public sealed class ModuleEmitter
                             break;
                         }
                         // A fault in a guarded memory arrives as a NullReferenceException.
-                        sb.Append(")\n    {\n        try\n        {\n            ");
+                        sb.Append(")\n    {\n        GuardTraps.EnterThread();\n        try\n        {\n            ");
                         if (t.Results.Length > 0) sb.Append("return ");
                         sb.Append(call).Append(";\n        }\n");
                         sb.Append("        catch (NullReferenceException e) when (GuardTraps.Take())\n        {\n");

@@ -50,6 +50,25 @@ public sealed class GuardTests
         Assert.Equal(0, Call<int>(inst, "near", 0));
     }
 
+    [Fact]
+    public void FaultsTrapOnAThreadOtherThanTheOneThatMadeTheMemory()
+    {
+        // Under the JIT on macOS the helper readies each thread as it enters an export.
+        if (!GuardTraps.Available) return;
+        var inst = New();
+        string? result = null;
+        var t = new Thread(() =>
+        {
+            try { Call<int>(inst, "near", 65533); result = "none"; }
+            catch (WasmTrap e) { result = e.Message; }
+            catch (Exception e) { result = e.GetType().Name; }
+        });
+        t.Start();
+        t.Join();
+        Assert.Equal(WasmTrap.MemoryOutOfBounds, result);
+        Assert.Equal(0, Call<int>(inst, "near", 0));
+    }
+
     // (memory i64 1 2)
     // (func (export "load") (param i64) (result i32) (i32.load (local.get 0)))
     // (func (export "far") (param i64) (result i64) (i64.load offset=0xfffffffffffffff0 (local.get 0)))
