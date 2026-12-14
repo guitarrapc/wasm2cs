@@ -8,7 +8,7 @@ Tables comparing the WASI implementations (the `WasiStubs` wasm2go writes with t
 | --- | --- | --- | --- |
 | `wasi_snapshot_preview1` | the 46 functions of WASI preview1, used by the standard wasi-libc of wasi-sdk and others | ✅ every function | ✅ every function |
 | `wasi.thread-spawn` | wasi-threads, used by the pthreads of `wasm32-wasip1-threads` | ✅ goroutines | ✅ .NET threads |
-| `wasip1_posix_extension` | wasm2go's own POSIX extension ABI (84 functions, 9 of which can also be imported from `wasi_snapshot_preview1`); used only by guests whose libc is built for it | ✅ | 🟡 74 functions (see "POSIX extension" below); `--wasi` writes `WasiPosixImports` |
+| `wasip1_posix_extension` | wasm2go's own POSIX extension ABI (84 functions, 9 of which can also be imported from `wasi_snapshot_preview1`); used only by guests whose libc is built for it | ✅ | ✅ all 84 functions (see "POSIX extension" below); `--wasi` writes `WasiPosixImports` |
 | memory64 guests | WASI with every argument widened to i64 (the `*64` form of each function); pointers and `__wasi_size_t` are 8 bytes | ✅ | ✅ the `*64` forms such as `fd_write64`; an iovec is 16 bytes, and a prestat's name length starts at byte 8 |
 
 ## preview1 functions
@@ -105,7 +105,7 @@ Neither gives the guest anything of the host by default.
 | `proc_setids`, `proc_setgroups` | ✅ | with `ProcessChanges` (ENOSYS without, as in wasm2go): changes are decided by Linux's rules, kept by the instance and handed to `IWasiProcessChanges`; `WasiProcessChanges.GuestOnly` keeps them inside the guest. No ready-made host implementation (wasm2go's `HostProcessChanges`) |
 | User database, system (`proc_user_*`, `proc_group_*`, `proc_uname`, `proc_syslog*`, `clock_zone`, `host_numbering`, `host_number_at`) | ✅ | ENOENT / ENOSYS without `Users`, `System`, `Syslog`. `clock_zone` uses .NET's `TimeZoneInfo`, with abbreviations in numeric form such as `+09` (except `UTC`). `host_numbering` is 0 (the guest libc's numbers are used as they are) |
 | System V IPC (`ipc_get`, `ipc_ctl`, `ipc_semop`, `ipc_msgsnd`, `ipc_msgrcv`, `ipc_shmat`, `ipc_shmdt`) | ✅ | with `Ipc` (ENOSYS without, as in wasm2go without `IPC`). `WasiIpc.Host` reaches the host's objects on Linux x64 and arm64 (wasm2go's `HostIPC` also covers darwin). A wasm32 guest gets only the calls without structures, as in wasm2go. `shmat` maps the segment over the guest's memory. Blocking calls are not interrupted by signals |
-| `sys_syscall` | ❌ | ENOSYS |
+| `sys_syscall` | ✅ | with `Syscalls` (ENOSYS without, as in wasm2go). `WasiSyscalls.Host` makes the host's call of the same name on Linux arm64 and x64 (x86-64 by wasm2go's table); wasm2go's darwin `gettimeofday`/`getrandom` are not provided. A forked guest gets the same short list of calls as in wasm2go |
 
 ## Progress and what remains
 
@@ -122,4 +122,4 @@ Neither gives the guest anything of the host by default.
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
 | `Errors` (reporting host errors) | ❌ | |
-| POSIX extension | 🟡 | 83 of 84 functions; what remains is `syscall` |
+| POSIX extension | ✅ | all 84 functions |
