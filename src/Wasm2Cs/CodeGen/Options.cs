@@ -22,10 +22,13 @@ public sealed class TranslateOptions
 
     /// <summary>
     /// Check every memory access against the memory's size and trap when it is out of bounds.
-    /// Without checks the memory must be a guarded <c>LinearMemory</c> (the generated constructor
-    /// makes one when it defines the memory), and an out of bounds access ends the process.
+    /// Off by default, as in wasm2go: a wasm32 memory is then a guarded <c>LinearMemory</c> (the
+    /// generated constructor makes one when it defines the memory) and its accesses carry no check;
+    /// an access outside it faults inside the reservation, and the fault is a trap where
+    /// <c>GuardTraps.Available</c> (64-bit Linux and macOS) and ends the process elsewhere. Turn
+    /// the checks on for a 32-bit host, or to trap on Windows. memory64 is always checked.
     /// </summary>
-    public bool BoundsChecks { get; set; } = true;
+    public bool BoundsChecks { get; set; }
 
     public DataMode DataMode { get; set; } = DataMode.Inline;
 

@@ -3,7 +3,7 @@
 ```sh
 wasm2cs -i module.wasm -o Generated -n MyApp.Wasm -c Module
 wasm2cs -i module.wasm -o Generated --wasi
-wasm2cs -i kernel.wasm -o Generated --no-bounds-checks --data resource
+wasm2cs -i kernel.wasm -o Generated --data resource
 ```
 
 The output shape (one file or several, data inline or as a resource,
@@ -26,7 +26,8 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 
 | Flag | Description |
 |---|---|
-| `--no-bounds-checks` | Trust the module: no check per memory access. The memory must be a guarded `LinearMemory` (reservation plus a 4 GiB guard). An out-of-bounds access is a `WasmTrap` on 64-bit Linux and macOS, and ends the process elsewhere. See [Security model](security.md#memory-confinement). |
+| `--bounds-checks` | Check every memory access against `memory.size`. By default a wasm32 memory is a guarded `LinearMemory` (a 4 GiB reservation plus a guard) and its accesses carry no check: an out-of-bounds access is a `WasmTrap` on 64-bit Linux and macOS, and ends the process elsewhere. Use it for 32-bit hosts, or to trap on Windows. See [Security model](security.md#memory-confinement). |
+| `--no-bounds-checks` | The default; accepted for older scripts. |
 | `--wasi` | Also write `{Class}.Wasi.cs`: `{Class}.WasiImports` for `wasi_snapshot_preview1`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension and `{Class}.WasiThreadsImports` for wasi-threads, all implemented by `Wasm2Cs.Wasi`. See [WASI runtime](wasi.md). |
 
 ## Code generation

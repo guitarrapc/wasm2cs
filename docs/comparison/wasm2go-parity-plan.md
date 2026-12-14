@@ -82,7 +82,7 @@ A prototype that works without it:
 | # | Step | wasm2go | Status |
 |---|---|---|---|
 | 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
-| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (this PR); default: next |
+| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (this PR) |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | planned |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
@@ -103,11 +103,17 @@ Done:
   memories (222 of 222); `scripts/aot-smoke.sh` checks the traps in a
   NativeAOT binary run alone.
 
+Then:
+
+- Guarded by default, as wasm2go; `--bounds-checks` checks every access
+  instead. Windows keeps the confinement but not the trap.
+- Every guarded memory reserves 4 GiB, whatever its maximum, plus a
+  4 GiB + 64 KiB guard. Before, a memory with a smaller maximum reserved
+  only that maximum plus 4 GiB, and an access near 4 GiB with an offset
+  near 4 GiB left the reservation (a test now covers it).
+
 Next:
 
-- Guarded by default on 64-bit Linux and macOS, as wasm2go. The code is
-  generated before the host is known, so this needs a choice: a
-  generation flag for the target, or both forms behind a constant.
 - Package the libraries per RID (linux-x64, linux-arm64, osx-x64,
   osx-arm64) in LinuxWasm2Cs, with the targets as `buildTransitive`.
 - Windows: a vectored exception handler could do the same.

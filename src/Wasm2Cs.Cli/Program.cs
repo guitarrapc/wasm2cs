@@ -9,9 +9,10 @@ const string Usage = """
     options:
       -n, --namespace <ns>        namespace of the generated code (default: Wasm)
       -c, --class <name>          name of the generated class (default: Module)
-          --no-bounds-checks      trust the module: no check per memory access; the memory
-                                  is a guarded reservation and an out of bounds access
-                                  ends the process
+          --bounds-checks         check every memory access (for 32-bit hosts, or to trap
+                                  on Windows); by default wasm32 memories are guarded
+                                  reservations, whose faults are traps on 64-bit Linux
+                                  and macOS
           --data <inline|resource>
                                   where data segments go (default: inline); resource writes
                                   <class>.data.bin, to embed with that LogicalName
@@ -46,7 +47,8 @@ try
             case "-o" or "--output": output = Next(); break;
             case "-n" or "--namespace": options.Namespace = Next(); break;
             case "-c" or "--class": options.ClassName = Next(); break;
-            case "--no-bounds-checks": options.BoundsChecks = false; break;
+            case "--bounds-checks": options.BoundsChecks = true; break;
+            case "--no-bounds-checks": options.BoundsChecks = false; break; // the default
             case "--data":
                 options.DataMode = Next() switch
                 {

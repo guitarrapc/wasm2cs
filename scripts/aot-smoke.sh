@@ -14,7 +14,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$wat2wasm" "$dir/smoke.wat" -o "$tmp/smoke.wasm"
 rm -rf "$dir/Generated"
-dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release -- -i "$tmp/smoke.wasm" -o "$dir/Generated" -n Smoke -c Module --no-bounds-checks
+dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release -- -i "$tmp/smoke.wasm" -o "$dir/Generated" -n Smoke -c Module
 dotnet publish "$dir" -c Release -o "$tmp/publish" -nologo -v quiet
 # The binary alone: wasm2cs_guard is linked into it.
 mkdir "$tmp/alone"

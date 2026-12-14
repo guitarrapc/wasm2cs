@@ -7,7 +7,7 @@ not implemented yet.
 
 | Layer | Threat | Mechanism | Cost |
 |---|---|---|---|
-| [Memory](#memory-confinement) | the guest reads or writes host memory | a bounds check per access, or a guarded reservation | one compare per access by default; none for wasm32 with `--no-bounds-checks` |
+| [Memory](#memory-confinement) | the guest reads or writes host memory | guarded address-space reservation | none for wasm32; one compare per memory64 access |
 | [Host access](#host-access) | the guest opens files, sockets or processes | deny-by-default WASI configuration | none |
 | [CPU](#cpu-limits) | the guest never returns | not implemented | — |
 
@@ -22,14 +22,12 @@ not implemented yet.
 0                 memory.size                    limit        limit + 4 GiB
 ```
 
-- **Default**: every access is checked against `memory.size` (`W.Ea`),
-  and an access outside it throws `WasmTrap` with the spec's message.
-  This works on every host .NET runs on.
-- **`--no-bounds-checks`**: for a module you trust. Each linear memory
-  sits at the start of a reservation (mmap or VirtualAlloc) of its limit
-  plus a 4 GiB guard. A base plus a u32 address plus a u32 offset cannot
-  leave the reservation, so accesses carry **no check**; the instance
-  refuses a memory that is not guarded.
+- **Where**: every host, for wasm32. Each linear memory sits at the
+  start of a reservation (mmap or VirtualAlloc) of 4 GiB, whatever its
+  maximum, plus a 4 GiB + 64 KiB guard. A base plus a u32 address plus a
+  u32 offset plus the access's width cannot leave the reservation, so
+  accesses carry **no check**; the instance refuses an imported memory
+  that is not guarded.
 - **Faults become traps**: an access outside the instance's own pages
   faults, and the export entry points turn the fault into one error,
   `WasmTrap` ("out of bounds memory access"). .NET itself ends the
@@ -37,8 +35,11 @@ not implemented yet.
   the runtime a null dereference in its place, which the entry point
   recognizes. It is built with Wasm2Cs.Runtime and, for NativeAOT,
   linked into the binary (`Wasm2Cs.Runtime.Aot.targets`).
-- **Where**: 64-bit Linux and macOS. On Windows, or without the helper
-  (`GuardTraps.Available` is false), the fault still ends the process.
+- **Faults end the process** on Windows, or without the helper
+  (`GuardTraps.Available` is false): the access is still confined to the
+  instance's reservation. Translate with `--bounds-checks` to get the
+  trap there instead, from a check on every access (`W.Ea`); a 32-bit
+  host has no room for the reservation and needs it too.
 - **memory64**: always bounds checked, whatever the flags.
 - **`memory.grow`** commits pages in place. The memory never moves and
   never grows past the limit.
