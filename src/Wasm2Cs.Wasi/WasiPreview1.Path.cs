@@ -73,7 +73,7 @@ public partial class WasiPreview1
     }
 
     /// <summary>The directory descriptor and the resolved path of a path argument.</summary>
-    private int PathArg(LinearMemory memory, int fd, int path, int pathLen, bool follow, out DirectoryDescriptor dir, out string resolved)
+    private int PathArg(LinearMemory memory, int fd, ulong path, ulong pathLen, bool follow, out DirectoryDescriptor dir, out string resolved)
     {
         dir = null!;
         resolved = "";
@@ -84,13 +84,13 @@ public partial class WasiPreview1
         return E(Resolve(dd, guest, follow, out resolved));
     }
 
-    public virtual int path_create_directory(LinearMemory memory, int fd, int path, int pathLen)
+    private int Do_path_create_directory(LinearMemory memory, Abi abi, int fd, ulong path, ulong pathLen)
     {
         int r = PathArg(memory, fd, path, pathLen, false, out var dir, out var p);
         return r != Success ? r : E(dir.Fs.CreateDirectory(p));
     }
 
-    public virtual int path_filestat_get(LinearMemory memory, int fd, int flags, int path, int pathLen, int buf)
+    private int Do_path_filestat_get(LinearMemory memory, Abi abi, int fd, int flags, ulong path, ulong pathLen, ulong buf)
     {
         int r = PathArg(memory, fd, path, pathLen, (flags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
@@ -101,7 +101,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int path_filestat_set_times(LinearMemory memory, int fd, int flags, int path, int pathLen, long atim, long mtim, int fstflags)
+    private int Do_path_filestat_set_times(LinearMemory memory, Abi abi, int fd, int flags, ulong path, ulong pathLen, long atim, long mtim, int fstflags)
     {
         int r = PathArg(memory, fd, path, pathLen, (flags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
@@ -109,7 +109,7 @@ public partial class WasiPreview1
         return E(dir.Fs.SetTimes(p, a, m));
     }
 
-    public virtual int path_link(LinearMemory memory, int oldFd, int oldFlags, int oldPath, int oldPathLen, int newFd, int newPath, int newPathLen)
+    private int Do_path_link(LinearMemory memory, Abi abi, int oldFd, int oldFlags, ulong oldPath, ulong oldPathLen, int newFd, ulong newPath, ulong newPathLen)
     {
         int r = PathArg(memory, oldFd, oldPath, oldPathLen, (oldFlags & LookupSymlinkFollow) != 0, out var od, out var op);
         if (r != Success) return r;
@@ -119,11 +119,24 @@ public partial class WasiPreview1
         return E(od.Fs.Link(op, np));
     }
 
-    public virtual int path_open(LinearMemory memory, int fd, int dirflags, int path, int pathLen, int oflags, long rightsBase, long rightsInheriting, int fdflags, int opened)
+    private int Do_path_open(LinearMemory memory, Abi abi, int fd, int dirflags, ulong path, ulong pathLen, int oflags, long rightsBase, long rightsInheriting, int fdflags, ulong opened)
     {
         int r = PathArg(memory, fd, path, pathLen, (dirflags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
         if (!TryBytes(memory, opened, 4, out _)) return Fault;
+        r = OpenAt(dir, p, oflags, rightsBase, rightsInheriting, fdflags, null, out int nfd);
+        if (r == Success) WriteU32(memory, opened, (uint)nfd);
+        return r;
+    }
+
+    /// <summary>
+    /// path_open on a resolved path: opens it and enters the descriptor. A file it creates gets
+    /// the permission bits of <paramref name="mode"/> where the file system keeps them, or the
+    /// file system's default for null.
+    /// </summary>
+    private int OpenAt(DirectoryDescriptor dir, string p, int oflags, long rightsBase, long rightsInheriting, int fdflags, uint? mode, out int opened)
+    {
+        opened = -1;
         if ((oflags & ~0xF) != 0 || (uint)fdflags > 0x1F) return Inval;
         ulong rb = (ulong)rightsBase & RightsAll, ri = (ulong)rightsInheriting & RightsAll;
         bool create = (oflags & OflagCreat) != 0, excl = (oflags & OflagExcl) != 0;
@@ -140,7 +153,7 @@ public partial class WasiPreview1
             {
                 if (write || trunc) return E(WasiErrno.IsDir);
                 var dd = new DirectoryDescriptor(dir.Fs, p, null) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
-                WriteU32(memory, opened, (uint)Add(dd));
+                opened = Add(dd);
                 return Success;
             }
             if (wantDir) return E(WasiErrno.NotDir);
@@ -160,28 +173,29 @@ public partial class WasiPreview1
         if (create) flags |= WasiOpenFlags.Create;
         if (excl) flags |= WasiOpenFlags.Exclusive;
         if (trunc) flags |= WasiOpenFlags.Truncate;
-        e = dir.Fs.OpenFile(p, flags, out var file);
+        IWasiFile? file;
+        e = mode is { } m && dir.Fs is IWasiPosixFileSystem px ? px.OpenFile(p, flags, m, out file) : dir.Fs.OpenFile(p, flags, out file);
         if (e != WasiErrno.Success) return E(e);
         var fdesc = new FileDescriptor(file!, (flags & WasiOpenFlags.Read) != 0, write) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
-        WriteU32(memory, opened, (uint)Add(fdesc));
+        opened = Add(fdesc);
         return Success;
     }
 
-    public virtual int path_readlink(LinearMemory memory, int fd, int path, int pathLen, int buf, int bufLen, int bufUsed)
+    private int Do_path_readlink(LinearMemory memory, Abi abi, int fd, ulong path, ulong pathLen, ulong buf, ulong bufLen, ulong bufUsed)
     {
         int r = PathArg(memory, fd, path, pathLen, false, out var dir, out var p);
         if (r != Success) return r;
-        if (!TryBytes(memory, buf, bufLen, out var o) || !TryBytes(memory, bufUsed, 4, out _)) return Fault;
+        if (!TryBytes(memory, buf, bufLen, out var o) || !HasWord(memory, abi, bufUsed)) return Fault;
         var e = dir.Fs.ReadLink(p, out var target);
         if (e != WasiErrno.Success) return E(e);
         var bytes = Encoding.UTF8.GetBytes(target);
         int n = Math.Min(bytes.Length, o.Length);
         bytes.AsSpan(0, n).CopyTo(o);
-        WriteU32(memory, bufUsed, (uint)n);
+        WriteWord(memory, abi, bufUsed, (ulong)n);
         return Success;
     }
 
-    public virtual int path_remove_directory(LinearMemory memory, int fd, int path, int pathLen)
+    private int Do_path_remove_directory(LinearMemory memory, Abi abi, int fd, ulong path, ulong pathLen)
     {
         int r = PathArg(memory, fd, path, pathLen, false, out var dir, out var p);
         if (r != Success) return r;
@@ -189,7 +203,7 @@ public partial class WasiPreview1
         return E(dir.Fs.RemoveDirectory(p));
     }
 
-    public virtual int path_rename(LinearMemory memory, int fd, int oldPath, int oldPathLen, int newFd, int newPath, int newPathLen)
+    private int Do_path_rename(LinearMemory memory, Abi abi, int fd, ulong oldPath, ulong oldPathLen, int newFd, ulong newPath, ulong newPathLen)
     {
         int r = PathArg(memory, fd, oldPath, oldPathLen, false, out var od, out var op);
         if (r != Success) return r;
@@ -200,7 +214,7 @@ public partial class WasiPreview1
         return E(od.Fs.Rename(op, np));
     }
 
-    public virtual int path_symlink(LinearMemory memory, int oldPath, int oldPathLen, int fd, int newPath, int newPathLen)
+    private int Do_path_symlink(LinearMemory memory, Abi abi, ulong oldPath, ulong oldPathLen, int fd, ulong newPath, ulong newPathLen)
     {
         if (!TryReadString(memory, oldPath, oldPathLen, out var target)) return Fault;
         if (target.Contains('\0')) return Inval;
@@ -209,7 +223,7 @@ public partial class WasiPreview1
         return E(dir.Fs.Symlink(target, p));
     }
 
-    public virtual int path_unlink_file(LinearMemory memory, int fd, int path, int pathLen)
+    private int Do_path_unlink_file(LinearMemory memory, Abi abi, int fd, ulong path, ulong pathLen)
     {
         int r = PathArg(memory, fd, path, pathLen, false, out var dir, out var p);
         if (r != Success) return r;

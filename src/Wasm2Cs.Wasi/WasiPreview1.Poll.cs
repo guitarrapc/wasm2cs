@@ -23,14 +23,13 @@ public partial class WasiPreview1
     /// read or written without waiting. Regular files and directories are always ready; stdin is
     /// ready once it has data or is at its end; a socket by what the host's socket says.
     /// </summary>
-    public virtual int poll_oneoff(LinearMemory memory, int input, int output, int nsubscriptions, int nevents)
+    private int Do_poll_oneoff(LinearMemory memory, Abi abi, ulong input, ulong output, ulong nsubscriptions, ulong nevents)
     {
-        if (nsubscriptions <= 0) return Inval;
-        uint n = (uint)nsubscriptions;
-        if (n > int.MaxValue / 48) return Inval;
-        if (!TryBytes(memory, (uint)input, n * 48, out var subsMem)) return Fault;
-        if (!TryBytes(memory, (uint)output, n * 32, out _)) return Fault;
-        if (!TryBytes(memory, nevents, 4, out _)) return Fault;
+        if (nsubscriptions == 0 || nsubscriptions > int.MaxValue / 48) return Inval;
+        ulong n = nsubscriptions;
+        if (!TryBytes(memory, input, n * 48, out var subsMem)) return Fault;
+        if (!TryBytes(memory, output, n * 32, out _)) return Fault;
+        if (!HasWord(memory, abi, nevents)) return Fault;
 
         var subs = new List<Subscription>((int)n);
         for (int i = 0; i < (int)n; i++)
@@ -87,7 +86,7 @@ public partial class WasiPreview1
             WaitForDescriptors(fds, min is { } m ? m - elapsed : null);
         }
 
-        TryBytes(memory, (uint)output, (uint)events.Count * 32, out var o);
+        TryBytes(memory, output, (ulong)events.Count * 32, out var o);
         o.Clear();
         for (int i = 0; i < events.Count; i++)
         {
@@ -98,7 +97,7 @@ public partial class WasiPreview1
             U64(e, 16, events[i].NBytes);
             BinaryPrimitives.WriteUInt16LittleEndian(e[24..], events[i].Flags);
         }
-        WriteU32(memory, nevents, (uint)events.Count);
+        WriteWord(memory, abi, nevents, (ulong)events.Count);
         return Success;
     }
 

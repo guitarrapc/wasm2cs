@@ -151,9 +151,10 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>Closes the files the guest left open.</summary>
     public void Dispose()
     {
+        KillCommands();
         lock (_lock)
         {
-            foreach (var d in _fds) Close(d);
+            foreach (var d in _fds.Where(d => d != null).Distinct(ReferenceEqualityComparer.Instance)) Close((Descriptor?)d);
             _fds.Clear();
         }
         GC.SuppressFinalize(this);
@@ -180,6 +181,8 @@ public partial class WasiPreview1 : IDisposable
     {
         public ulong RightsBase = RightsAll, RightsInheriting = RightsAll;
         public ushort Flags;
+        /// <summary>How many users outside the table hold it open, such as the pumps of a command's streams.</summary>
+        public int Holds;
         public abstract WasiFileType Type { get; }
     }
 
@@ -187,7 +190,11 @@ public partial class WasiPreview1 : IDisposable
     {
         public readonly Stream? Input = input;
         public readonly Stream? Output = output;
-        public override WasiFileType Type => WasiFileType.CharacterDevice;
+        /// <summary>The type the guest sees: a character device for the standard streams, unknown for a pipe.</summary>
+        public WasiFileType Kind = WasiFileType.CharacterDevice;
+        /// <summary>Whether the descriptor's close disposes the streams (a pipe's ends).</summary>
+        public bool Owned;
+        public override WasiFileType Type => Kind;
 
         /// <summary>
         /// Reads <see cref="Input"/> ahead on a thread of its own, once the guest has polled it:
@@ -295,14 +302,48 @@ public partial class WasiPreview1 : IDisposable
         public override WasiFileType Type => WasiFileType.Directory;
     }
 
-    /// <summary>Releases what a descriptor holds once no slot of the table has it.</summary>
+    /// <summary>Releases what a descriptor holds. See <see cref="Drop"/>.</summary>
     private static void Close(Descriptor? d)
     {
         switch (d)
         {
             case FileDescriptor f: f.File.Dispose(); break;
             case SocketDescriptor s: s.Socket.Dispose(); break;
+            case StreamDescriptor { Owned: true } p:
+                p.Input?.Dispose();
+                p.Output?.Dispose();
+                break;
         }
+    }
+
+    /// <summary>
+    /// Releases a descriptor taken out of a slot once no other slot has it: a duplicate
+    /// (<c>fd_dup</c>) shares the open file, its offset included, and the file closes with the
+    /// last slot that has it.
+    /// </summary>
+    private void Drop(Descriptor? d)
+    {
+        if (d == null) return;
+        lock (_lock)
+        {
+            if (d.Holds > 0) return;
+            foreach (var x in _fds)
+                if (ReferenceEquals(x, d)) return;
+        }
+        ReleaseFlocks(d);
+        Close(d);
+    }
+
+    /// <summary>Keeps a descriptor open outside the table until <see cref="Unhold"/>.</summary>
+    private void Hold(Descriptor d)
+    {
+        lock (_lock) d.Holds++;
+    }
+
+    private void Unhold(Descriptor d)
+    {
+        lock (_lock) d.Holds--;
+        Drop(d);
     }
 
     private Descriptor? Get(int fd)
@@ -330,11 +371,27 @@ public partial class WasiPreview1 : IDisposable
 
     // ------------------------------------------------------------------ guest memory
 
-    /// <summary>The bytes [addr, addr+len) of the guest's memory, or false when they are not all in it.</summary>
-    protected static unsafe bool TryBytes(LinearMemory? memory, int addr, int len, out Span<byte> span) =>
-        TryBytes(memory, (uint)addr, (uint)len, out span);
+    /// <summary>
+    /// The width of the guest's pointers and of <c>__wasi_size_t</c>: 4 bytes for a memory32
+    /// guest, 8 for a memory64 one. The words of the structures that hold them (iovecs, prestat)
+    /// and the sizes the functions write back have this width too.
+    /// </summary>
+    private readonly record struct Abi(int Word)
+    {
+        public static readonly Abi Wasm32 = new(4);
+        public static readonly Abi Wasm64 = new(8);
 
-    protected static unsafe bool TryBytes(LinearMemory? memory, uint addr, uint len, out Span<byte> span)
+        public ulong Read(ReadOnlySpan<byte> b) => Word == 4 ? BinaryPrimitives.ReadUInt32LittleEndian(b) : BinaryPrimitives.ReadUInt64LittleEndian(b);
+
+        public void Put(Span<byte> b, ulong v)
+        {
+            if (Word == 4) BinaryPrimitives.WriteUInt32LittleEndian(b, (uint)v);
+            else BinaryPrimitives.WriteUInt64LittleEndian(b, v);
+        }
+    }
+
+    /// <summary>The bytes [addr, addr+len) of the guest's memory, or false when they are not all in it.</summary>
+    protected static unsafe bool TryBytes(LinearMemory? memory, ulong addr, ulong len, out Span<byte> span)
     {
         span = default;
         if (memory == null || len > int.MaxValue || !memory.TryCheck(addr, len)) return false;
@@ -342,7 +399,7 @@ public partial class WasiPreview1 : IDisposable
         return true;
     }
 
-    private static bool TryReadString(LinearMemory memory, int addr, int len, out string s)
+    private static bool TryReadString(LinearMemory memory, ulong addr, ulong len, out string s)
     {
         s = "";
         if (!TryBytes(memory, addr, len, out var b)) return false;
@@ -354,29 +411,41 @@ public partial class WasiPreview1 : IDisposable
 
     private static void U64(Span<byte> b, int off, ulong v) => BinaryPrimitives.WriteUInt64LittleEndian(b[off..], v);
 
-    private static bool WriteU32(LinearMemory memory, int addr, uint v)
+    private static bool WriteU32(LinearMemory memory, ulong addr, uint v)
     {
         if (!TryBytes(memory, addr, 4, out var b)) return false;
         BinaryPrimitives.WriteUInt32LittleEndian(b, v);
         return true;
     }
 
-    private static bool WriteU64(LinearMemory memory, int addr, ulong v)
+    private static bool WriteU64(LinearMemory memory, ulong addr, ulong v)
     {
         if (!TryBytes(memory, addr, 8, out var b)) return false;
         BinaryPrimitives.WriteUInt64LittleEndian(b, v);
         return true;
     }
 
-    /// <summary>The buffers of an iovec or ciovec array.</summary>
-    private static bool TryIovecs(LinearMemory memory, int iovs, int count, out List<(uint Addr, uint Len)> list)
+    /// <summary>Writes a size (or pointer) of the guest's width.</summary>
+    private static bool WriteWord(LinearMemory memory, Abi abi, ulong addr, ulong v)
+    {
+        if (!TryBytes(memory, addr, (ulong)abi.Word, out var b)) return false;
+        abi.Put(b, v);
+        return true;
+    }
+
+    /// <summary>Whether a word of the guest's width at <paramref name="addr"/> is in its memory.</summary>
+    private static bool HasWord(LinearMemory memory, Abi abi, ulong addr) => TryBytes(memory, addr, (ulong)abi.Word, out _);
+
+    /// <summary>The buffers of an iovec or ciovec array: (pointer, length) pairs of the guest's width.</summary>
+    private static bool TryIovecs(LinearMemory memory, Abi abi, ulong iovs, ulong count, out List<(ulong Addr, ulong Len)> list)
     {
         list = [];
-        if ((uint)count > int.MaxValue / 8 || !TryBytes(memory, (uint)iovs, (uint)count * 8U, out var a)) return false;
-        for (int i = 0; i < count; i++)
+        int entry = 2 * abi.Word;
+        if (count > int.MaxValue / (ulong)entry || !TryBytes(memory, iovs, count * (ulong)entry, out var a)) return false;
+        for (int i = 0; i < (int)count; i++)
         {
-            uint p = BinaryPrimitives.ReadUInt32LittleEndian(a[(8 * i)..]);
-            uint n = BinaryPrimitives.ReadUInt32LittleEndian(a[(8 * i + 4)..]);
+            ulong p = abi.Read(a[(entry * i)..]);
+            ulong n = abi.Read(a[(entry * i + abi.Word)..]);
             if (!TryBytes(memory, p, n, out _)) return false;
             list.Add((p, n));
         }
@@ -385,37 +454,37 @@ public partial class WasiPreview1 : IDisposable
 
     // ------------------------------------------------------------------ args, environ
 
-    private static int SizesGet(LinearMemory memory, byte[][] items, int count, int size)
+    private static int SizesGet(LinearMemory memory, Abi abi, byte[][] items, ulong count, ulong size)
     {
-        if (!TryBytes(memory, count, 4, out _) || !TryBytes(memory, size, 4, out _)) return Fault;
-        WriteU32(memory, count, (uint)items.Length);
-        WriteU32(memory, size, (uint)items.Sum(a => a.Length));
+        if (!HasWord(memory, abi, count) || !HasWord(memory, abi, size)) return Fault;
+        WriteWord(memory, abi, count, (ulong)items.Length);
+        WriteWord(memory, abi, size, (ulong)items.Sum(a => (long)a.Length));
         return Success;
     }
 
-    private static int ItemsGet(LinearMemory memory, byte[][] items, int ptrs, int buf)
+    private static int ItemsGet(LinearMemory memory, Abi abi, byte[][] items, ulong ptrs, ulong buf)
     {
-        if (!TryBytes(memory, (uint)ptrs, (uint)items.Length * 4, out var p)) return Fault;
-        if (!TryBytes(memory, (uint)buf, (uint)items.Sum(a => a.Length), out var b)) return Fault;
-        uint at = (uint)buf;
+        if (!TryBytes(memory, ptrs, (ulong)items.Length * (ulong)abi.Word, out var p)) return Fault;
+        if (!TryBytes(memory, buf, (ulong)items.Sum(a => (long)a.Length), out var b)) return Fault;
+        ulong at = buf;
         int off = 0;
         for (int i = 0; i < items.Length; i++)
         {
-            U32(p, 4 * i, at);
+            abi.Put(p[(abi.Word * i)..], at);
             items[i].CopyTo(b[off..]);
-            at += (uint)items[i].Length;
+            at += (ulong)items[i].Length;
             off += items[i].Length;
         }
         return Success;
     }
 
-    public virtual int args_sizes_get(LinearMemory memory, int argc, int argvBufSize) => SizesGet(memory, _args, argc, argvBufSize);
+    private int Do_args_sizes_get(LinearMemory memory, Abi abi, ulong argc, ulong argvBufSize) => SizesGet(memory, abi, _args, argc, argvBufSize);
 
-    public virtual int args_get(LinearMemory memory, int argv, int argvBuf) => ItemsGet(memory, _args, argv, argvBuf);
+    private int Do_args_get(LinearMemory memory, Abi abi, ulong argv, ulong argvBuf) => ItemsGet(memory, abi, _args, argv, argvBuf);
 
-    public virtual int environ_sizes_get(LinearMemory memory, int count, int bufSize) => SizesGet(memory, _env, count, bufSize);
+    private int Do_environ_sizes_get(LinearMemory memory, Abi abi, ulong count, ulong bufSize) => SizesGet(memory, abi, _env, count, bufSize);
 
-    public virtual int environ_get(LinearMemory memory, int environ, int environBuf) => ItemsGet(memory, _env, environ, environBuf);
+    private int Do_environ_get(LinearMemory memory, Abi abi, ulong environ, ulong environBuf) => ItemsGet(memory, abi, _env, environ, environBuf);
 
     // ------------------------------------------------------------------ clocks, random, process
 
@@ -429,19 +498,19 @@ public partial class WasiPreview1 : IDisposable
         _ => null,
     };
 
-    public virtual int clock_res_get(LinearMemory memory, int id, int resolution)
+    private int Do_clock_res_get(LinearMemory memory, Abi abi, int id, ulong resolution)
     {
         if ((uint)id > ClockThreadCpu) return Inval;
         return WriteU64(memory, resolution, 100) ? Success : Fault;
     }
 
-    public virtual int clock_time_get(LinearMemory memory, int id, long precision, int time)
+    private int Do_clock_time_get(LinearMemory memory, Abi abi, int id, long precision, ulong time)
     {
         if (ClockNow(id) is not { } now) return Inval;
         return WriteU64(memory, time, now) ? Success : Fault;
     }
 
-    public virtual int random_get(LinearMemory memory, int buf, int bufLen)
+    private int Do_random_get(LinearMemory memory, Abi abi, ulong buf, ulong bufLen)
     {
         if (!TryBytes(memory, buf, bufLen, out var b)) return Fault;
         if (Config.Random is { } r)
@@ -456,19 +525,20 @@ public partial class WasiPreview1 : IDisposable
     }
 
     /// <summary>Ends the guest: throws <see cref="WasiExitException"/>, which <see cref="Run"/> catches.</summary>
-    public virtual void proc_exit(LinearMemory memory, int code) => throw new WasiExitException(code);
+    private void Do_proc_exit(LinearMemory memory, Abi abi, int code) => throw new WasiExitException(code);
 
     /// <summary>
-    /// Raises a WASI signal (0 to 30) in the guest. preview1 has no handlers, so the signal takes
-    /// its default action: the ones ignored by default (SIGCHLD, SIGURG, SIGWINCH) and the ones that
-    /// stop or continue a process, which cannot stop a guest, do nothing; any other ends the guest
-    /// with <see cref="WasiSignalException"/>. Signal 0 does nothing.
+    /// Raises a WASI signal (0 to 30) in the guest. A signal the guest handles through the POSIX
+    /// extension is left pending for it; otherwise it takes its default action: the ones ignored by
+    /// default (SIGCHLD, SIGURG, SIGWINCH) and the ones that stop or continue a process, which
+    /// cannot stop a guest, do nothing; any other ends the guest with <see cref="WasiSignalException"/>.
+    /// Signal 0 does nothing.
     /// </summary>
-    public virtual int proc_raise(LinearMemory memory, int signal)
+    private int Do_proc_raise(LinearMemory memory, Abi abi, int signal)
     {
         if ((uint)signal > 30) return Inval;
-        if (signal == 0 || (DefaultIgnoredSignals & (1u << signal)) != 0) return Success;
-        throw new WasiSignalException(LinuxSignal(signal));
+        if (signal == 0) return Success;
+        return PostSignal(LinuxSignal(signal), synchronous: true);
     }
 
     // WASI numbering: SIGCHLD 16, SIGCONT 17, SIGSTOP 18, SIGTSTP 19, SIGTTIN 20, SIGTTOU 21, SIGURG 22, SIGWINCH 27.
@@ -477,7 +547,7 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>The Linux number of a WASI signal: WASI has no SIGSTKFLT (Linux 16), so the ones past it are one apart.</summary>
     private static int LinuxSignal(int wasi) => wasi < 16 ? wasi : wasi + 1;
 
-    public virtual int sched_yield(LinearMemory memory)
+    private int Do_sched_yield(LinearMemory memory, Abi abi)
     {
         Thread.Yield();
         return Success;

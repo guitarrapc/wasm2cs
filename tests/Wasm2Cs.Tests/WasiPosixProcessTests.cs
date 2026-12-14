@@ -1,0 +1,184 @@
+using System.Buffers.Binary;
+using System.Text;
+using Wasm2Cs.Runtime;
+using Wasm2Cs.Wasi;
+using Xunit;
+
+namespace Wasm2Cs.Tests;
+
+/// <summary>The POSIX extension's processes and signals of <see cref="WasiPreview1"/>, called as a translated module calls them.</summary>
+public sealed unsafe class WasiPosixProcessTests : IDisposable
+{
+    private readonly LinearMemory _mem = new(1);
+    private int _next = 4096;
+
+    public void Dispose() => _mem.Dispose();
+
+    private static int Neg(WasiErrno e) => -(int)e;
+    private Span<byte> Mem(int addr, int len) => new(_mem.Base + addr, len);
+    private uint U32(int addr) => BinaryPrimitives.ReadUInt32LittleEndian(Mem(addr, 4));
+    private ulong U64(int addr) => BinaryPrimitives.ReadUInt64LittleEndian(Mem(addr, 8));
+
+    /// <summary>Puts a C string in memory and returns its address.</summary>
+    private int CStr(string s)
+    {
+        var b = Encoding.UTF8.GetBytes(s + "\0");
+        int at = _next;
+        b.CopyTo(Mem(at, b.Length));
+        _next += (b.Length + 7) & ~7;
+        return at;
+    }
+
+    /// <summary>Puts a NULL-terminated array of C strings in memory and returns its address.</summary>
+    private int Argv(params string[] items)
+    {
+        var ptrs = items.Select(CStr).ToList();
+        int at = _next;
+        for (int i = 0; i < ptrs.Count; i++) BinaryPrimitives.WriteUInt32LittleEndian(Mem(at + i * 4, 4), (uint)ptrs[i]);
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(at + ptrs.Count * 4, 4), 0);
+        _next += (ptrs.Count + 1) * 4 + 8;
+        return at;
+    }
+
+    private int Spawn(WasiPreview1 w, string[] argv, int stdout = -1, int stderr = -1, int cwd = 0)
+    {
+        int r = w.proc_spawn(_mem, CStr(argv[0]), Argv(argv), 0, -1, stdout, stderr, cwd, 100);
+        return r == 0 ? (int)U32(100) : r;
+    }
+
+    private string ReadAll(WasiPreview1 w, int fd)
+    {
+        var sb = new StringBuilder();
+        while (true)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(200, 4), 1024);
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 512);
+            Assert.Equal(0, w.fd_read(_mem, fd, 200, 1, 208));
+            int n = (int)U32(208);
+            if (n == 0) return sb.ToString();
+            sb.Append(Encoding.UTF8.GetString(Mem(1024, n)));
+        }
+    }
+
+    [Fact]
+    public void CommandsAreDeniedByDefault()
+    {
+        using var w = new WasiPreview1();
+        Assert.Equal(Neg(WasiErrno.Acces), Spawn(w, ["/bin/sh", "-c", "true"]));
+        Assert.Equal(Neg(WasiErrno.Child), w.proc_wait_any(_mem, 0, 300, 304));
+        Assert.Equal(Neg(WasiErrno.Child), w.proc_wait(_mem, 4194304, 0, 304));
+    }
+
+    [Fact]
+    public void SpawnWaitAndPipes()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        var stderr = new MemoryStream();
+        WasiCommand? asked = null;
+        using var w = new WasiPreview1(new WasiConfig { Stderr = stderr, AllowCommand = c => (asked = c) != null });
+        Assert.Equal(0, w.pipe(_mem, 300));
+        int rfd = (int)U32(300), wfd = (int)U32(304);
+        int pid = Spawn(w, ["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], stdout: wfd);
+        Assert.True(pid >= 4194304, $"pid {pid}");
+        Assert.Equal("/bin/sh", asked!.Path);
+        Assert.Equal(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], asked.Args);
+        // The guest closes its write end, as after a fork; the command's copy keeps the pipe open.
+        Assert.Equal(0, w.fd_close(_mem, wfd));
+        Assert.Equal(0, w.proc_wait(_mem, pid, 0, 308));
+        Assert.Equal(3u << 8, U32(308));
+        Assert.Equal("out\n", ReadAll(w, rfd));
+        Assert.Equal("err\n", Encoding.UTF8.GetString(stderr.ToArray()));
+        Assert.Equal(Neg(WasiErrno.Child), w.proc_wait(_mem, pid, 0, 308)); // waited for once
+    }
+
+    [Fact]
+    public void KillAndWaitAny()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var w = new WasiPreview1(new WasiConfig { AllowCommand = _ => true });
+        int pid = Spawn(w, ["/bin/sleep", "30"]);
+        Assert.Equal(Neg(WasiErrno.Again), w.proc_wait_any(_mem, 1 /* WNOHANG */, 300, 304));
+        Assert.Equal(0, w.proc_kill(_mem, pid, 0));
+        Assert.Equal(0, w.proc_kill(_mem, pid, 15));
+        Assert.Equal(0, w.proc_wait_any(_mem, 0, 300, 304));
+        Assert.Equal((uint)pid, U32(300));
+        Assert.Equal(15u, U32(304)); // ended by SIGTERM
+        Assert.Equal(Neg(WasiErrno.Srch), w.proc_kill(_mem, pid, 15));
+    }
+
+    [Fact]
+    public void ExecEndsTheGuestAsTheCommandEnds()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        var dir = Directory.CreateTempSubdirectory("wasiexec").FullName;
+        try
+        {
+            var stdout = new MemoryStream();
+            using var host = new HostFileSystem(dir);
+            using var w = new WasiPreview1(new WasiConfig { Stdout = stdout, Preopens = [new("/", host)], AllowCommand = _ => true });
+            // The command starts in the host directory of the guest's working directory.
+            int code = w.Run(() => w.proc_exec(_mem, CStr("/bin/sh"), Argv("/bin/sh", "-c", "pwd; exit 7"), 0, CStr("/")));
+            Assert.Equal(7, code);
+            Assert.Equal(Path.GetFullPath(dir), Encoding.UTF8.GetString(stdout.ToArray()).TrimEnd('\n'));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void IdsAndGroups()
+    {
+        using var w = new WasiPreview1(new WasiConfig { Identity = new WasiIdentity(Pid: 42, ParentPid: 7, Uid: 1000, Gid: 100) { Groups = [100, 27] } });
+        Assert.Equal(0, w.proc_ids(_mem, 0));
+        Assert.Equal([42u, 7u, 1000u, 1000u, 100u, 100u], Enumerable.Range(0, 6).Select(i => U32(i * 4)));
+        Assert.Equal(0, w.proc_groups(_mem, 100, 0, 200));
+        Assert.Equal(2u, U32(200));
+        Assert.Equal(Neg(WasiErrno.Range), w.proc_groups(_mem, 100, 1, 200));
+        Assert.Equal(0, w.proc_groups(_mem, 100, 2, 200));
+        Assert.Equal(27u, U32(104));
+        Assert.Equal(0, w.proc_getpgid(_mem, 0, 300));
+        Assert.Equal(42u, U32(300));
+        Assert.Equal(Neg(WasiErrno.Perm), w.proc_setsid(_mem, 300)); // it leads its group
+        Assert.Equal(0, w.proc_setpgid(_mem, 0, 9));
+        Assert.Equal(0, w.proc_setsid(_mem, 300));
+        Assert.Equal(42u, U32(300));
+        Assert.Equal(Neg(WasiErrno.Srch), w.proc_getpgid(_mem, 5, 300));
+        Assert.Equal(0, w.proc_times(_mem, 400));
+    }
+
+    [Fact]
+    public void SignalsTheGuestHandles()
+    {
+        using var w = new WasiPreview1(new WasiConfig { Identity = new WasiIdentity(Pid: 5) });
+        const int Usr1 = 10, Term = 15, Alrm = 14;
+        Assert.Equal(0, w.proc_signal_register(_mem, 64));
+        Assert.Equal(1, w.proc_signal_register(_mem, 64));
+        Assert.Equal(Neg(WasiErrno.Inval), w.proc_signal_register(_mem, 66));
+        Assert.Equal(0, w.proc_signal_dispositions(_mem, (long)(1UL << (Usr1 - 1) | 1UL << (Alrm - 1)), 0, 0));
+
+        Assert.Equal(0, w.proc_kill(_mem, 5, Usr1));
+        Assert.Equal(1u, U32(64));
+        Assert.Equal(0, w.proc_signal_take(_mem, 80));
+        Assert.Equal(1UL << (Usr1 - 1), U64(80));
+        Assert.Equal(0, w.proc_signal_take(_mem, 80));
+        Assert.Equal(0UL, U64(80)); // taken
+
+        // SIGCHLD does nothing by default; SIGTERM, which the guest does not handle, ends it.
+        Assert.Equal(0, w.proc_kill(_mem, 5, 17));
+        Assert.Equal(128 + Term, w.Run(() => w.proc_kill(_mem, 0, Term)));
+
+        // The interval timer posts SIGALRM.
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(64, 4), 0);
+        Assert.Equal(0, w.proc_itimer(_mem, 1, 20_000_000, 0, 96));
+        Assert.Equal(0, w.proc_itimer(_mem, 0, 0, 0, 96));
+        Assert.InRange(U64(96), 1UL, 20_000_000UL);
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (U32(64) == 0 && DateTime.UtcNow < until) Thread.Sleep(5);
+        Assert.Equal(0, w.proc_signal_take(_mem, 80));
+        Assert.Equal(1UL << (Alrm - 1), U64(80));
+        Assert.Equal(0, w.proc_itimer(_mem, 0, 0, 0, 96));
+        Assert.Equal(0UL, U64(96)); // fired once
+    }
+}

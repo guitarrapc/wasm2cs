@@ -17,7 +17,7 @@ wasm2cs -i <module.wasm> -o <output directory> [options]
 | `--max-file-size <MiB>` | split output files at about this size (default 4) |
 | `--outline <bytes>` | split blocks and loops of functions above this wasm size into methods of their own, so that no method reaches the JIT's size limits (default 0, off; 16000 suits JIT-only builds) |
 | `--table-calls <f,...>` | put the named functions in table 0, past its entries, and route direct calls to them through those entries, so that a host can replace them (cs-linux puts its basic-block JIT in front of the kernel's `kw_run`) |
-| `--wasi` | also write `{Class}.Wasi.cs`: `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi`, and `{Class}.WasiThreadsImports` for wasi-threads (see [WASI runtime](wasi.md)) |
+| `--wasi` | also write `{Class}.Wasi.cs`: `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension, and `{Class}.WasiThreadsImports` for wasi-threads (see [WASI runtime](wasi.md)) |
 
 Generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
 the following:

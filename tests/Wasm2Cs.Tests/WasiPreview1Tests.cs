@@ -390,6 +390,44 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         }
     }
 
+    [Fact]
+    public void HostFileSystemHoldsTheRootOnLinux()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = TempDir();
+        var outside = TempDir();
+        File.WriteAllText(Path.Combine(outside, "secret"), "secret");
+        Directory.CreateDirectory(Path.Combine(root, "d"));
+        File.WriteAllText(Path.Combine(root, "d", "f"), "data");
+        using var fs = new HostFileSystem(root);
+        Assert.True(fs.DescriptorRelative);
+
+        // A directory replaced with a link after WasiPreview1 resolved the path: the call is
+        // given a path through a link, and refuses it instead of following it out of the root.
+        Directory.CreateSymbolicLink(Path.Combine(root, "swapped"), outside);
+        Assert.Equal(WasiErrno.NotCapable, fs.Stat("swapped/secret", out _));
+        Assert.Equal(WasiErrno.NotCapable, fs.OpenFile("swapped/secret", WasiOpenFlags.Read, out _));
+        Assert.Equal(WasiErrno.NotCapable, fs.Unlink("swapped/secret"));
+        Assert.Equal(WasiErrno.Loop, fs.OpenFile("swapped", WasiOpenFlags.Read, out _));
+        Assert.True(File.Exists(Path.Combine(outside, "secret")));
+
+        // Hard links, and the host's inode numbers.
+        Assert.Equal(WasiErrno.Success, fs.Link("d/f", "g"));
+        Assert.Equal(WasiErrno.Success, fs.Stat("d/f", out var a));
+        Assert.Equal(WasiErrno.Success, fs.Stat("g", out var b));
+        Assert.Equal(a.Inode, b.Inode);
+        Assert.Equal(2UL, b.LinkCount);
+        Assert.Equal(4UL, b.Size);
+        Assert.Equal(WasiErrno.Success, fs.ReadDirectory("", out var entries));
+        Assert.Equal(["d", "g", "swapped"], entries.Select(x => x.Name));
+        Assert.Equal(a.Inode, entries[1].Inode);
+        Assert.Equal(WasiFileType.SymbolicLink, entries[2].Type);
+        Assert.Equal(WasiErrno.Success, fs.ReadLink("swapped", out var target));
+        Assert.Equal(outside, target);
+        Assert.Equal(WasiErrno.IsDir, fs.OpenFile("d", WasiOpenFlags.Read, out _));
+        Assert.Equal(WasiErrno.NotCapable, fs.Stat("../x", out _));
+    }
+
     /// <summary>Writes subscriptions at 0: (userdata, tag, fd or clock id, timeout ns).</summary>
     private void Subs(params (ulong UserData, byte Tag, uint Fd, ulong Timeout)[] subs)
     {

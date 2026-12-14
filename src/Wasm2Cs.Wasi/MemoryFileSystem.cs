@@ -4,19 +4,24 @@ namespace Wasm2Cs.Wasi;
 /// A file system held in memory: nothing of the host. Files keep their data while they are open,
 /// also after they are removed, as on POSIX.
 /// </summary>
-public sealed class MemoryFileSystem : IWasiFileSystem
+public sealed class MemoryFileSystem : IWasiPosixFileSystem
 {
     private abstract class Node(ulong inode, ulong now)
     {
         public ulong Inode { get; } = inode;
         public ulong Links = 1;
         public ulong Atime = now, Mtime = now, Ctime = now;
+        /// <summary>The twelve permission bits.</summary>
+        public uint Mode = 0x1A4; // 0644
+        public uint Uid, Gid;
         public abstract WasiFileType Type { get; }
         public abstract ulong Size { get; }
     }
 
-    private sealed class DirNode(ulong inode, ulong now) : Node(inode, now)
+    private sealed class DirNode : Node
     {
+        public DirNode(ulong inode, ulong now) : base(inode, now) => Mode = 0x1ED; // 0755
+
         public readonly SortedDictionary<string, Node> Entries = new(StringComparer.Ordinal);
         public override WasiFileType Type => WasiFileType.Directory;
         public override ulong Size => 0;
@@ -30,9 +35,15 @@ public sealed class MemoryFileSystem : IWasiFileSystem
         public override ulong Size => Length;
     }
 
-    private sealed class LinkNode(ulong inode, ulong now, string target) : Node(inode, now)
+    private sealed class LinkNode : Node
     {
-        public readonly string Target = target;
+        public LinkNode(ulong inode, ulong now, string target) : base(inode, now)
+        {
+            Target = target;
+            Mode = 0x1FF; // 0777
+        }
+
+        public readonly string Target;
         public override WasiFileType Type => WasiFileType.SymbolicLink;
         public override ulong Size => (ulong)System.Text.Encoding.UTF8.GetByteCount(Target);
     }
@@ -138,6 +149,55 @@ public sealed class MemoryFileSystem : IWasiFileSystem
 
     private static WasiFileStat StatOf(Node n) => new(0, n.Inode, n.Type, n.Links, n.Size, n.Atime, n.Mtime, n.Ctime);
 
+    private static WasiPosixStat PosixStatOf(Node n) =>
+        new(WasiPosixStat.TypeBits(n.Type) | n.Mode, n.Uid, n.Gid, 4096, 0, (n.Size + 511) / 512);
+
+    public WasiErrno PosixStat(string path, out WasiPosixStat stat)
+    {
+        lock (_lock)
+        {
+            var e = Find(path, out var n);
+            stat = e == WasiErrno.Success ? PosixStatOf(n) : default;
+            return e;
+        }
+    }
+
+    public WasiErrno SetMode(string path, uint mode)
+    {
+        lock (_lock)
+        {
+            var e = Find(path, out var n);
+            if (e != WasiErrno.Success) return e;
+            if (n is LinkNode) return WasiErrno.NotSup;
+            SetMode(n, mode);
+            return WasiErrno.Success;
+        }
+    }
+
+    private void SetMode(Node n, uint mode)
+    {
+        n.Mode = mode & 0xFFF;
+        n.Ctime = Now();
+    }
+
+    public WasiErrno SetOwner(string path, int uid, int gid)
+    {
+        lock (_lock)
+        {
+            var e = Find(path, out var n);
+            if (e != WasiErrno.Success) return e;
+            SetOwner(n, uid, gid);
+            return WasiErrno.Success;
+        }
+    }
+
+    private void SetOwner(Node n, int uid, int gid)
+    {
+        if (uid != -1) n.Uid = (uint)uid;
+        if (gid != -1) n.Gid = (uint)gid;
+        n.Ctime = Now();
+    }
+
     public WasiErrno Stat(string path, out WasiFileStat stat)
     {
         lock (_lock)
@@ -161,7 +221,9 @@ public sealed class MemoryFileSystem : IWasiFileSystem
         }
     }
 
-    public WasiErrno OpenFile(string path, WasiOpenFlags flags, out IWasiFile? file)
+    public WasiErrno OpenFile(string path, WasiOpenFlags flags, out IWasiFile? file) => OpenFile(path, flags, 0x1A4, out file);
+
+    public WasiErrno OpenFile(string path, WasiOpenFlags flags, uint mode, out IWasiFile? file)
     {
         lock (_lock)
         {
@@ -178,7 +240,7 @@ public sealed class MemoryFileSystem : IWasiFileSystem
             else
             {
                 if ((flags & WasiOpenFlags.Create) == 0) return WasiErrno.NoEnt;
-                n = new FileNode(_nextInode++, Now());
+                n = new FileNode(_nextInode++, Now()) { Mode = mode & 0xFFF };
                 parent.Entries[name] = n;
                 parent.Mtime = parent.Ctime = Now();
             }
@@ -207,7 +269,9 @@ public sealed class MemoryFileSystem : IWasiFileSystem
         }
     }
 
-    public WasiErrno CreateDirectory(string path)
+    public WasiErrno CreateDirectory(string path) => CreateDirectory(path, 0x1ED);
+
+    public WasiErrno CreateDirectory(string path, uint mode)
     {
         lock (_lock)
         {
@@ -215,7 +279,7 @@ public sealed class MemoryFileSystem : IWasiFileSystem
             if (e == WasiErrno.Busy) return WasiErrno.Exist;
             if (e != WasiErrno.Success) return e;
             if (parent.Entries.ContainsKey(name)) return WasiErrno.Exist;
-            parent.Entries[name] = new DirNode(_nextInode++, Now()) { Links = 2 };
+            parent.Entries[name] = new DirNode(_nextInode++, Now()) { Links = 2, Mode = mode & 0xFFF };
             parent.Links++;
             parent.Mtime = parent.Ctime = Now();
             return WasiErrno.Success;
@@ -354,7 +418,7 @@ public sealed class MemoryFileSystem : IWasiFileSystem
         n.Ctime = Now();
     }
 
-    private sealed class MemoryFile(MemoryFileSystem fs, FileNode node) : IWasiFile
+    private sealed class MemoryFile(MemoryFileSystem fs, FileNode node) : IWasiPosixFile
     {
         public WasiErrno Read(Span<byte> buffer, ulong offset, out int read)
         {
@@ -424,6 +488,24 @@ public sealed class MemoryFileSystem : IWasiFileSystem
         }
 
         public WasiErrno Sync() => WasiErrno.Success;
+
+        public WasiErrno PosixStat(out WasiPosixStat stat)
+        {
+            lock (fs._lock) stat = PosixStatOf(node);
+            return WasiErrno.Success;
+        }
+
+        public WasiErrno SetMode(uint mode)
+        {
+            lock (fs._lock) fs.SetMode(node, mode);
+            return WasiErrno.Success;
+        }
+
+        public WasiErrno SetOwner(int uid, int gid)
+        {
+            lock (fs._lock) fs.SetOwner(node, uid, gid);
+            return WasiErrno.Success;
+        }
 
         public void Dispose() { }
     }
