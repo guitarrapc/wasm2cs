@@ -68,6 +68,9 @@ internal static class WasiBinding
 
     private static FuncType T(params ValType[] ps) => new(ps, [I]);
 
+    /// <summary>The type a memory64 guest imports a function with: every parameter i64.</summary>
+    private static FuncType Widened(FuncType t) => new([.. t.Params.Select(_ => L)], t.Results);
+
     public const string ThreadsModule = "wasi";
     public const string ThreadsClassName = "WasiThreadsImports";
 
@@ -103,9 +106,11 @@ internal static class WasiBinding
                 sb.Append("        public ").Append(ModuleEmitter.ReturnType(t.Results)).Append(' ').Append(f.Method).Append('(').Append(className).Append(" m");
                 for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(ModuleEmitter.CsType(t.Params[i])).Append(" p").Append(i);
                 sb.Append(')');
-                if (Functions.TryGetValue(f.Name, out var want) && want.Equals(t))
+                // A memory64 guest imports each function with every argument widened to i64.
+                bool wide = Functions.TryGetValue(f.Name, out var want) && !want.Equals(t) && Widened(want).Equals(t);
+                if (want != null && (want.Equals(t) || wide))
                 {
-                    var call = new StringBuilder("_wasi.").Append(f.Name).Append('(').Append(mem);
+                    var call = new StringBuilder("_wasi.").Append(f.Name).Append(wide ? "64" : "").Append('(').Append(mem);
                     for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
                     call.Append(')');
                     // With threads, a call ends a thread once another has ended the guest.
@@ -123,7 +128,9 @@ internal static class WasiBinding
         if (threads)
         {
             var start = module.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == "wasi_thread_start");
-            bool startOk = start != null && module.FuncTypeOf(start.Index).Equals(new FuncType([I, I], []));
+            // A memory64 guest passes the start argument, a pointer, as i64.
+            bool start64 = start != null && module.FuncTypeOf(start.Index).Equals(new FuncType([I, L], []));
+            bool startOk = start != null && (start64 || module.FuncTypeOf(start.Index).Equals(new FuncType([I, I], [])));
             sb.Append("    /// <summary>\n");
             sb.Append("    /// The module's wasi-threads import <c>thread-spawn</c>: each thread is a new instance of the module, made\n");
             sb.Append("    /// with the imports and the shared memory of the one that spawns it, that runs\n");
@@ -139,7 +146,7 @@ internal static class WasiBinding
                 sb.Append("        public ").Append(ModuleEmitter.ReturnType(t.Results)).Append(' ').Append(f.Method).Append('(').Append(className).Append(" m");
                 for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(ModuleEmitter.CsType(t.Params[i])).Append(" p").Append(i);
                 sb.Append(") => ");
-                if (f.Name == "thread-spawn" && t.Equals(new FuncType([I], [I])) && startOk)
+                if (f.Name == "thread-spawn" && t.Equals(new FuncType([start64 ? L : I], [I])) && startOk)
                 {
                     sb.Append("_threads.Spawn(() => new ").Append(className).Append("(m.imports_, m), (inst, tid) => ")
                       .Append(funcName(start!.Index)).Append("(inst, tid, p0));\n");

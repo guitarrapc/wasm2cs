@@ -21,7 +21,7 @@ public partial class WasiPreview1
         U64(b, 56, s.ChangeTime);
     }
 
-    public virtual int fd_advise(LinearMemory memory, int fd, long offset, long len, int advice)
+    private int Do_fd_advise(LinearMemory memory, Abi abi, int fd, long offset, long len, int advice)
     {
         if ((uint)advice > 5) return Inval;
         return Get(fd) switch
@@ -33,7 +33,7 @@ public partial class WasiPreview1
         };
     }
 
-    public virtual int fd_allocate(LinearMemory memory, int fd, long offset, long len)
+    private int Do_fd_allocate(LinearMemory memory, Abi abi, int fd, long offset, long len)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
@@ -45,7 +45,7 @@ public partial class WasiPreview1
         return end > size ? E(f.File.SetSize(end)) : Success;
     }
 
-    public virtual int fd_close(LinearMemory memory, int fd)
+    private int Do_fd_close(LinearMemory memory, Abi abi, int fd)
     {
         Descriptor? d;
         lock (_lock)
@@ -72,11 +72,11 @@ public partial class WasiPreview1
         }
     }
 
-    public virtual int fd_datasync(LinearMemory memory, int fd) => SyncFd(fd);
+    private int Do_fd_datasync(LinearMemory memory, Abi abi, int fd) => SyncFd(fd);
 
-    public virtual int fd_sync(LinearMemory memory, int fd) => SyncFd(fd);
+    private int Do_fd_sync(LinearMemory memory, Abi abi, int fd) => SyncFd(fd);
 
-    public virtual int fd_fdstat_get(LinearMemory memory, int fd, int stat)
+    private int Do_fd_fdstat_get(LinearMemory memory, Abi abi, int fd, ulong stat)
     {
         var d = Get(fd);
         if (d == null) return Badf;
@@ -89,7 +89,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_fdstat_set_flags(LinearMemory memory, int fd, int flags)
+    private int Do_fd_fdstat_set_flags(LinearMemory memory, Abi abi, int fd, int flags)
     {
         var d = Get(fd);
         if (d == null) return Badf;
@@ -98,7 +98,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_fdstat_set_rights(LinearMemory memory, int fd, long rightsBase, long rightsInheriting)
+    private int Do_fd_fdstat_set_rights(LinearMemory memory, Abi abi, int fd, long rightsBase, long rightsInheriting)
     {
         var d = Get(fd);
         if (d == null) return Badf;
@@ -109,7 +109,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_filestat_get(LinearMemory memory, int fd, int buf)
+    private int Do_fd_filestat_get(LinearMemory memory, Abi abi, int fd, ulong buf)
     {
         var d = Get(fd);
         if (d == null) return Badf;
@@ -127,7 +127,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_filestat_set_size(LinearMemory memory, int fd, long size)
+    private int Do_fd_filestat_set_size(LinearMemory memory, Abi abi, int fd, long size)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : Inval;
@@ -151,7 +151,7 @@ public partial class WasiPreview1
         return true;
     }
 
-    public virtual int fd_filestat_set_times(LinearMemory memory, int fd, long atim, long mtim, int fstflags)
+    private int Do_fd_filestat_set_times(LinearMemory memory, Abi abi, int fd, long atim, long mtim, int fstflags)
     {
         var d = Get(fd);
         if (d == null) return Badf;
@@ -166,7 +166,7 @@ public partial class WasiPreview1
 
     // ------------------------------------------------------------------ read, write
 
-    private int ReadInto(FileDescriptor f, LinearMemory memory, List<(uint Addr, uint Len)> bufs, ulong offset, out ulong total)
+    private int ReadInto(FileDescriptor f, LinearMemory memory, List<(ulong Addr, ulong Len)> bufs, ulong offset, out ulong total)
     {
         total = 0;
         foreach (var (addr, len) in bufs)
@@ -180,7 +180,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    private int WriteFrom(FileDescriptor f, LinearMemory memory, List<(uint Addr, uint Len)> bufs, ulong offset, out ulong total)
+    private int WriteFrom(FileDescriptor f, LinearMemory memory, List<(ulong Addr, ulong Len)> bufs, ulong offset, out ulong total)
     {
         total = 0;
         foreach (var (addr, len) in bufs)
@@ -194,11 +194,11 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_read(LinearMemory memory, int fd, int iovs, int iovsLen, int nread)
+    private int Do_fd_read(LinearMemory memory, Abi abi, int fd, ulong iovs, ulong iovsLen, ulong nread)
     {
         var d = Get(fd);
         if (d == null) return Badf;
-        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nread, 4, out _)) return Fault;
+        if (!TryIovecs(memory, abi, iovs, iovsLen, out var bufs) || !HasWord(memory, abi, nread)) return Fault;
         ulong total = 0;
         switch (d)
         {
@@ -233,28 +233,28 @@ public partial class WasiPreview1
             case DirectoryDescriptor: return E(WasiErrno.IsDir);
             default: return Badf;
         }
-        WriteU32(memory, nread, (uint)total);
+        WriteWord(memory, abi, nread, (ulong)total);
         return Success;
     }
 
-    public virtual int fd_pread(LinearMemory memory, int fd, int iovs, int iovsLen, long offset, int nread)
+    private int Do_fd_pread(LinearMemory memory, Abi abi, int fd, ulong iovs, ulong iovsLen, long offset, ulong nread)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
         if (!f.CanRead) return Badf;
         if (offset < 0) return Inval;
-        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nread, 4, out _)) return Fault;
+        if (!TryIovecs(memory, abi, iovs, iovsLen, out var bufs) || !HasWord(memory, abi, nread)) return Fault;
         int r = ReadInto(f, memory, bufs, (ulong)offset, out var total);
         if (r != Success) return r;
-        WriteU32(memory, nread, (uint)total);
+        WriteWord(memory, abi, nread, (ulong)total);
         return Success;
     }
 
-    public virtual int fd_write(LinearMemory memory, int fd, int iovs, int iovsLen, int nwritten)
+    private int Do_fd_write(LinearMemory memory, Abi abi, int fd, ulong iovs, ulong iovsLen, ulong nwritten)
     {
         var d = Get(fd);
         if (d == null) return Badf;
-        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nwritten, 4, out _)) return Fault;
+        if (!TryIovecs(memory, abi, iovs, iovsLen, out var bufs) || !HasWord(memory, abi, nwritten)) return Fault;
         ulong total = 0;
         switch (d)
         {
@@ -301,24 +301,24 @@ public partial class WasiPreview1
             case DirectoryDescriptor: return E(WasiErrno.IsDir);
             default: return Badf;
         }
-        WriteU32(memory, nwritten, (uint)total);
+        WriteWord(memory, abi, nwritten, (ulong)total);
         return Success;
     }
 
-    public virtual int fd_pwrite(LinearMemory memory, int fd, int iovs, int iovsLen, long offset, int nwritten)
+    private int Do_fd_pwrite(LinearMemory memory, Abi abi, int fd, ulong iovs, ulong iovsLen, long offset, ulong nwritten)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
         if (!f.CanWrite) return Badf;
         if (offset < 0) return Inval;
-        if (!TryIovecs(memory, iovs, iovsLen, out var bufs) || !TryBytes(memory, nwritten, 4, out _)) return Fault;
+        if (!TryIovecs(memory, abi, iovs, iovsLen, out var bufs) || !HasWord(memory, abi, nwritten)) return Fault;
         int r = WriteFrom(f, memory, bufs, (ulong)offset, out var total);
         if (r != Success) return r;
-        WriteU32(memory, nwritten, (uint)total);
+        WriteWord(memory, abi, nwritten, (ulong)total);
         return Success;
     }
 
-    public virtual int fd_seek(LinearMemory memory, int fd, long offset, int whence, int newOffset)
+    private int Do_fd_seek(LinearMemory memory, Abi abi, int fd, long offset, int whence, ulong newOffset)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
@@ -355,7 +355,7 @@ public partial class WasiPreview1
         return Success;
     }
 
-    public virtual int fd_tell(LinearMemory memory, int fd, int offset)
+    private int Do_fd_tell(LinearMemory memory, Abi abi, int fd, ulong offset)
     {
         var d = Get(fd);
         if (d is not FileDescriptor f) return d == null ? Badf : d is DirectoryDescriptor ? E(WasiErrno.IsDir) : E(WasiErrno.Spipe);
@@ -364,30 +364,31 @@ public partial class WasiPreview1
 
     // ------------------------------------------------------------------ preopens, directories
 
-    public virtual int fd_prestat_get(LinearMemory memory, int fd, int buf)
+    private int Do_fd_prestat_get(LinearMemory memory, Abi abi, int fd, ulong buf)
     {
         if (Get(fd) is not DirectoryDescriptor { Preopen: { } name }) return Badf;
-        if (!TryBytes(memory, buf, 8, out var b)) return Fault;
+        // prestat: the tag (0, a directory), then the length of its name as a word.
+        if (!TryBytes(memory, buf, 2 * (ulong)abi.Word, out var b)) return Fault;
         b.Clear();
-        U32(b, 4, (uint)Encoding.UTF8.GetByteCount(name));
+        abi.Put(b[abi.Word..], (ulong)Encoding.UTF8.GetByteCount(name));
         return Success;
     }
 
-    public virtual int fd_prestat_dir_name(LinearMemory memory, int fd, int path, int pathLen)
+    private int Do_fd_prestat_dir_name(LinearMemory memory, Abi abi, int fd, ulong path, ulong pathLen)
     {
         if (Get(fd) is not DirectoryDescriptor { Preopen: { } name }) return Badf;
         var bytes = Encoding.UTF8.GetBytes(name);
-        if ((uint)pathLen < (uint)bytes.Length) return E(WasiErrno.NameTooLong);
-        if (!TryBytes(memory, path, bytes.Length, out var b)) return Fault;
+        if (pathLen < (ulong)bytes.Length) return E(WasiErrno.NameTooLong);
+        if (!TryBytes(memory, path, (ulong)bytes.Length, out var b)) return Fault;
         bytes.CopyTo(b);
         return Success;
     }
 
-    public virtual int fd_readdir(LinearMemory memory, int fd, int buf, int bufLen, long cookie, int bufUsed)
+    private int Do_fd_readdir(LinearMemory memory, Abi abi, int fd, ulong buf, ulong bufLen, long cookie, ulong bufUsed)
     {
         var d = Get(fd);
         if (d is not DirectoryDescriptor dir) return d == null ? Badf : E(WasiErrno.NotDir);
-        if (!TryBytes(memory, buf, bufLen, out var o) || !TryBytes(memory, bufUsed, 4, out _)) return Fault;
+        if (!TryBytes(memory, buf, bufLen, out var o) || !HasWord(memory, abi, bufUsed)) return Fault;
         var e = dir.Fs.ReadDirectory(dir.Path, out var entries);
         if (e != WasiErrno.Success) return E(e);
         dir.Fs.Stat(dir.Path, out var self);
@@ -417,11 +418,11 @@ public partial class WasiPreview1
             name.AsSpan(0, n).CopyTo(o[used..]);
             used += n;
         }
-        WriteU32(memory, bufUsed, (uint)used);
+        WriteWord(memory, abi, bufUsed, (ulong)used);
         return Success;
     }
 
-    public virtual int fd_renumber(LinearMemory memory, int fd, int to)
+    private int Do_fd_renumber(LinearMemory memory, Abi abi, int fd, int to)
     {
         Descriptor? old;
         lock (_lock)
