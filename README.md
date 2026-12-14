@@ -178,3 +178,7 @@ scripts/build-wasi-fixture.sh                                # rebuild the WASI 
 ```
 
 Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
