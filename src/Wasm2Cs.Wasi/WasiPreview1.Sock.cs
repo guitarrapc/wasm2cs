@@ -17,6 +17,8 @@ public partial class WasiPreview1
         public readonly Socket Socket = socket;
         public override WasiFileType Type => Socket.SocketType == SocketType.Dgram ? WasiFileType.SocketDgram : WasiFileType.SocketStream;
         public bool NonBlocking => (Flags & FdflagNonblock) != 0;
+        /// <summary>The names of a Unix-domain socket and its peer as the guest gave them.</summary>
+        public string? UnixLocal, UnixPeer;
     }
 
     internal static WasiErrno SocketErrno(SocketError e) => e switch
@@ -43,7 +45,7 @@ public partial class WasiPreview1
 
     private int NotSocket(int fd) => Get(fd) == null ? Badf : E(WasiErrno.NotSock);
 
-    public virtual int sock_accept(LinearMemory memory, int fd, int flags, int resultFd)
+    private int Do_sock_accept(LinearMemory memory, Abi abi, int fd, int flags, ulong resultFd)
     {
         if (Get(fd) is not SocketDescriptor s) return NotSocket(fd);
         if ((flags & ~FdflagNonblock) != 0) return Inval;
@@ -63,30 +65,30 @@ public partial class WasiPreview1
 
     private const ushort RiRecvPeek = 1, RiRecvWaitall = 2, RoRecvDataTruncated = 1;
 
-    public virtual int sock_recv(LinearMemory memory, int fd, int riData, int riDataLen, int riFlags, int roDataLen, int roFlags)
+    private int Do_sock_recv(LinearMemory memory, Abi abi, int fd, ulong riData, ulong riDataLen, int riFlags, ulong roDataLen, ulong roFlags)
     {
         if (Get(fd) is not SocketDescriptor s) return NotSocket(fd);
         if ((riFlags & ~(RiRecvPeek | RiRecvWaitall)) != 0) return Inval;
-        if (!TryIovecs(memory, riData, riDataLen, out var bufs) || !TryBytes(memory, roDataLen, 4, out _) || !TryBytes(memory, roFlags, 2, out var rof)) return Fault;
+        if (!TryIovecs(memory, abi, riData, riDataLen, out var bufs) || !HasWord(memory, abi, roDataLen) || !TryBytes(memory, roFlags, 2, out var rof)) return Fault;
         int r = SocketRead(s, memory, bufs, (riFlags & RiRecvPeek) != 0, (riFlags & RiRecvWaitall) != 0, out var total, out bool truncated);
         if (r != Success) return r;
-        WriteU32(memory, roDataLen, (uint)total);
+        WriteWord(memory, abi, roDataLen, (ulong)total);
         BinaryPrimitives.WriteUInt16LittleEndian(rof, truncated ? RoRecvDataTruncated : (ushort)0);
         return Success;
     }
 
-    public virtual int sock_send(LinearMemory memory, int fd, int siData, int siDataLen, int siFlags, int soDataLen)
+    private int Do_sock_send(LinearMemory memory, Abi abi, int fd, ulong siData, ulong siDataLen, int siFlags, ulong soDataLen)
     {
         if (Get(fd) is not SocketDescriptor s) return NotSocket(fd);
         if (siFlags != 0) return Inval;
-        if (!TryIovecs(memory, siData, siDataLen, out var bufs) || !TryBytes(memory, soDataLen, 4, out _)) return Fault;
+        if (!TryIovecs(memory, abi, siData, siDataLen, out var bufs) || !HasWord(memory, abi, soDataLen)) return Fault;
         int r = SocketWrite(s, memory, bufs, out var total);
         if (r != Success) return r;
-        WriteU32(memory, soDataLen, (uint)total);
+        WriteWord(memory, abi, soDataLen, (ulong)total);
         return Success;
     }
 
-    public virtual int sock_shutdown(LinearMemory memory, int fd, int how)
+    private int Do_sock_shutdown(LinearMemory memory, Abi abi, int fd, int how)
     {
         if (Get(fd) is not SocketDescriptor s) return NotSocket(fd);
         var h = how switch
@@ -107,7 +109,7 @@ public partial class WasiPreview1
     }
 
     /// <summary>Receives into the guest's buffers: what one receive gives, or with <paramref name="waitAll"/> until they are full or the stream ends.</summary>
-    private int SocketRead(SocketDescriptor s, LinearMemory memory, List<(uint Addr, uint Len)> bufs, bool peek, bool waitAll, out ulong total, out bool truncated)
+    private int SocketRead(SocketDescriptor s, LinearMemory memory, List<(ulong Addr, ulong Len)> bufs, bool peek, bool waitAll, out ulong total, out bool truncated)
     {
         total = 0;
         truncated = false;
@@ -146,7 +148,7 @@ public partial class WasiPreview1
         catch (ObjectDisposedException) { return Badf; }
     }
 
-    private int SocketWrite(SocketDescriptor s, LinearMemory memory, List<(uint Addr, uint Len)> bufs, out ulong total)
+    private int SocketWrite(SocketDescriptor s, LinearMemory memory, List<(ulong Addr, ulong Len)> bufs, out ulong total)
     {
         total = 0;
         try
@@ -166,7 +168,7 @@ public partial class WasiPreview1
         catch (ObjectDisposedException) { return Badf; }
     }
 
-    private static void Scatter(LinearMemory memory, List<(uint Addr, uint Len)> bufs, ReadOnlySpan<byte> data)
+    private static void Scatter(LinearMemory memory, List<(ulong Addr, ulong Len)> bufs, ReadOnlySpan<byte> data)
     {
         foreach (var (addr, len) in bufs)
         {
@@ -178,7 +180,7 @@ public partial class WasiPreview1
         }
     }
 
-    private static byte[] Gather(LinearMemory memory, List<(uint Addr, uint Len)> bufs)
+    private static byte[] Gather(LinearMemory memory, List<(ulong Addr, ulong Len)> bufs)
     {
         var data = new byte[bufs.Sum(b => (long)b.Len)];
         int off = 0;

@@ -36,7 +36,7 @@ dotnet run --project src/Wasm2Cs.Cli -- -i module.wasm -o Generated -n MyApp.Was
 | `--no-names` | do not use the name section for method names |
 | `--max-file-size <MiB>` | split output files at about this size (default 4) |
 | `--table-calls <f,...>` | put the named functions in table 0, past its entries, and route direct calls to them through those entries, so that a host can replace them (cs-linux puts its basic-block JIT in front of the kernel's `kw_run`) |
-| `--wasi` | also write `{Class}.Wasi.cs`: `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi`, and `{Class}.WasiThreadsImports` for wasi-threads (see [WASI](#wasi)) |
+| `--wasi` | also write `{Class}.Wasi.cs`: `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension, and `{Class}.WasiThreadsImports` for wasi-threads (see [WASI](#wasi)) |
 
 The generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
 the following:
@@ -86,8 +86,11 @@ streams, and still no files but the preopens named.
 
 - Paths: `WasiPreview1` resolves `.`, `..` and symbolic links itself, and refuses a path
   or link that leads out of a preopened directory (`ENOTCAPABLE`); absolute link targets
-  are refused too. `HostFileSystem` checks before each call, so give a guest a directory
-  that nothing else changes while it runs. Hard links work in `MemoryFileSystem` only.
+  are refused too. On Linux `HostFileSystem` also holds the root open and works with
+  `openat`-style calls that never follow a link, so a directory swapped for a link while
+  the guest runs cannot lead out; there hard links work and inode numbers are the host's.
+  Elsewhere it uses full paths checked before each call (hard links with .NET 11's
+  `File.CreateHardLink`): give a guest a directory that nothing else changes while it runs.
 - `proc_exit` throws `WasiExitException`, which `Run` turns into the exit code.
 - Every function is `virtual`, taking the guest's `LinearMemory` and its wasm arguments
   and returning the errno, so a host can derive from `WasiPreview1` and replace what it
@@ -99,9 +102,17 @@ streams, and still no files but the preopens named.
   `{Class}.WasiThreadsImports`. Pass it `new WasiThreads(wasi)`: each thread is a new
   instance sharing the guest's memory, run on a .NET thread. An `exit` or trap in any thread
   ends the guest.
-- Not included: memory64 guests, and wasm2go's own POSIX extension ABI
-  (`wasip1_posix_extension`: fork, exec, signal handlers, sockets the guest opens). See
-  [the WASI comparison](docs/comparison/wasm2go-wasm2cs-wasi.md) (in Japanese).
+- memory64 guests: every function has a `*64` form taking its arguments as i64, with
+  pointers and sizes of 8 bytes; `--wasi` binds such imports to it.
+- wasm2go's own POSIX extension ABI (`wasip1_posix_extension`, for guests built with a C
+  library that uses it): `--wasi` also generates `{Class}.WasiPosixImports`. 72 of its 84
+  functions are implemented: dup and close-on-exec, pipes, modes and owners, flock, sockets
+  the guest opens, commands of the host (spawn, exec, wait, kill), signal handlers and
+  timers, ids, users, uname, syslog and time zones. Each reaches the host only when
+  `WasiConfig` allows it (`AllowConnect`, `AllowListen`, `AllowResolve`, `AllowCommand`,
+  `Users`, `System`, `Syslog`). Not included: fork, mkfifo, setuid, System V IPC and
+  syscall (ENOSYS). See [the WASI comparison](docs/comparison/wasm2go-wasm2cs-wasi.md)
+  (in Japanese).
 
 ### Supported features
 
@@ -187,6 +198,8 @@ wasm2go の関係と同じです）。
 wasi-threads（`wasi.thread-spawn`）を import するモジュールには `{Class}.WasiThreadsImports` も生成され、`new WasiThreads(wasi)` を渡すと各スレッドが共有メモリの新しいインスタンスとして .NET のスレッドで動きます。wasm2go との関数ごとの対比は [docs/comparison/wasm2go-wasm2cs-wasi.md](docs/comparison/wasm2go-wasm2cs-wasi.md) にあります。
 
 既定（`new WasiConfig()`）ではゲストにホストのものを何も渡しません。引数と環境変数はなし、stdin は空、stdout と stderr は捨て、ディレクトリは preopen しません。`Args`、`Environment`、`Stdin`/`Stdout`/`Stderr`、`Preopens`（`MemoryFileSystem`、`HostFileSystem`、独自の `IWasiFileSystem`）で必要なものだけ明示的に渡します。パスの `..` とシンボリックリンクは `WasiPreview1` が解決し、preopen の外へ出るものは `ENOTCAPABLE` で拒否します。全関数が `virtual` なので、cs-linux のようなホストは派生クラスで必要な関数（コンソール、デバイスなど）だけ差し替えられます。
+
+wasm2go 独自の POSIX 拡張（`wasip1_posix_extension`）を import するモジュールには `{Class}.WasiPosixImports` も生成されます。84 関数のうち 72 関数（dup、パイプ、mode と所有者、flock、ゲストが作るソケット、ホストのコマンドの spawn/exec/wait/kill、シグナルハンドラとタイマー、ID、ユーザー DB、uname、syslog、時刻帯）を実装しています。ホストに届くものは `AllowConnect`、`AllowListen`、`AllowResolve`、`AllowCommand`、`Users`、`System`、`Syslog` で許可したときだけです。fork、mkfifo、setuid 系、System V IPC、syscall は ENOSYS です。
 
 ### wasm2go との対比
 
