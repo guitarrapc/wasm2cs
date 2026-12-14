@@ -64,6 +64,18 @@ public sealed class WasiConfig
     /// <summary>The ids the guest runs as (<c>getpid</c>, <c>getuid</c>, ...): pid 1 of user and group 0 by default.</summary>
     public WasiIdentity Identity { get; init; } = new();
 
+    /// <summary>What <c>uname</c> and <c>gethostname</c> report; null, the default, fails them (<c>ENOSYS</c>). <see cref="WasiSystem.Host"/> is the host's.</summary>
+    public WasiSystem? System { get; init; }
+
+    /// <summary>The user and group database (<c>getpwnam</c>, <c>getgrgid</c>, <c>getpwent</c>, ...); null, the default, finds nobody.</summary>
+    public WasiUserDatabase? Users { get; init; }
+
+    /// <summary>The system logger of <c>openlog</c> and <c>syslog</c>; null, the default, fails them (<c>ENOSYS</c>).</summary>
+    public Action<WasiSyslogMessage>? Syslog { get; init; }
+
+    /// <summary>The time zone of a guest that names none (no <c>TZ</c>): UTC by default.</summary>
+    public TimeZoneInfo TimeZone { get; init; } = TimeZoneInfo.Utc;
+
     /// <summary>
     /// The guest's clocks: <c>CLOCK_REALTIME</c> is its <see cref="TimeProvider.GetUtcNow"/>, the
     /// monotonic and CPU time clocks count its timestamps from the creation of the
@@ -81,7 +93,7 @@ public sealed class WasiConfig
     public static WasiConfig FromHost(IReadOnlyList<string> args, params IReadOnlyList<WasiPreopen> preopens)
     {
         var env = new List<string>();
-        foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
+        foreach (global::System.Collections.DictionaryEntry e in global::System.Environment.GetEnvironmentVariables())
             env.Add(e.Key + "=" + e.Value);
         env.Sort(StringComparer.Ordinal);
         return new WasiConfig

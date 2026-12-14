@@ -90,3 +90,48 @@ public sealed record WasiIdentity(int Pid = 1, int ParentPid = 0, uint Uid = 0, 
     /// <summary>The supplementary groups (<c>getgroups</c>).</summary>
     public IReadOnlyList<uint> Groups { get; init; } = [];
 }
+
+/// <summary>What <c>uname</c> reports.</summary>
+public sealed record WasiSystem(string SysName, string NodeName, string Release, string Version, string Machine)
+{
+    /// <summary>The host's system, as .NET knows it: the OS, the machine name and the architecture.</summary>
+    public static WasiSystem Host()
+    {
+        string sys = OperatingSystem.IsLinux() ? "Linux" : OperatingSystem.IsMacOS() ? "Darwin" : OperatingSystem.IsWindows() ? "Windows" : "Unknown";
+        string machine = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture switch
+        {
+            System.Runtime.InteropServices.Architecture.X64 => "x86_64",
+            System.Runtime.InteropServices.Architecture.Arm64 => OperatingSystem.IsMacOS() ? "arm64" : "aarch64",
+            System.Runtime.InteropServices.Architecture.X86 => "i686",
+            System.Runtime.InteropServices.Architecture.Arm => "armv7l",
+            var a => a.ToString().ToLowerInvariant(),
+        };
+        return new(sys, Environment.MachineName, Environment.OSVersion.Version.ToString(), System.Runtime.InteropServices.RuntimeInformation.OSDescription, machine);
+    }
+}
+
+/// <summary>A user of <see cref="WasiUserDatabase"/>.</summary>
+public sealed record WasiUser(uint Uid, uint Gid, string Name, string RealName = "", string Home = "/", string Shell = "/bin/sh");
+
+/// <summary>A group of <see cref="WasiUserDatabase"/>.</summary>
+public sealed record WasiGroup(uint Gid, string Name);
+
+/// <summary>The users and groups the guest's C library looks up. The default methods look in <see cref="Users"/> and <see cref="Groups"/>.</summary>
+public class WasiUserDatabase(IReadOnlyList<WasiUser> users, IReadOnlyList<WasiGroup> groups)
+{
+    public IReadOnlyList<WasiUser> Users { get; } = users;
+    public IReadOnlyList<WasiGroup> Groups { get; } = groups;
+
+    public virtual WasiUser? UserById(uint uid) => Users.FirstOrDefault(u => u.Uid == uid);
+    public virtual WasiUser? UserByName(string name) => Users.FirstOrDefault(u => u.Name == name);
+    public virtual WasiGroup? GroupById(uint gid) => Groups.FirstOrDefault(g => g.Gid == gid);
+    public virtual WasiGroup? GroupByName(string name) => Groups.FirstOrDefault(g => g.Name == name);
+}
+
+/// <summary>A message of the guest's <c>syslog</c>.</summary>
+/// <param name="Severity">0 (emergency) to 7 (debug).</param>
+/// <param name="Facility">The facility number, 0 to 23.</param>
+/// <param name="Options">The option flags of the guest's <c>openlog</c>.</param>
+/// <param name="Ident">The ident of the guest's <c>openlog</c>.</param>
+/// <param name="Message">The text.</param>
+public sealed record WasiSyslogMessage(int Severity, int Facility, int Options, string Ident, string Message);

@@ -330,6 +330,7 @@ public partial class WasiPreview1 : IDisposable
             foreach (var x in _fds)
                 if (ReferenceEquals(x, d)) return;
         }
+        ReleaseFlocks(d);
         Close(d);
     }
 

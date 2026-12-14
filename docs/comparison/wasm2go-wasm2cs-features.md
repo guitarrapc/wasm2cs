@@ -41,7 +41,7 @@
 | デッドコード削除 | ✅（`-entry-exports`、`-keep-dead-funcs`） | ❌ |
 | 実行ステップ上限・割り込み | ✅（`-step-budget`、`Interrupt()`） | ❌ |
 | メモリの CoW スナップショット・fork | ✅ | ❌ |
-| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ✅（`Wasm2Cs.Wasi`、preview1 全 46 関数と wasi-threads、host アクセスは既定で拒否。`--wasi` で接続クラスを生成し、付けなければホストが interface を実装する。memory64 のゲストにも対応。POSIX 拡張はなし。詳細は [WASI の対比](wasm2go-wasm2cs-wasi.md)） |
+| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ✅（`Wasm2Cs.Wasi`、preview1 全 46 関数と wasi-threads、host アクセスは既定で拒否。`--wasi` で接続クラスを生成し、付けなければホストが interface を実装する。memory64 のゲストにも対応。POSIX 拡張は 84 関数中 72 関数（fork、IPC などを除く）。詳細は [WASI の対比](wasm2go-wasm2cs-wasi.md)） |
 | WASI のファイルシステム | `HostFS(root)`（`os.Root`）、`NewMemFS` | `HostFileSystem(root)`（パス解決を自前で行い、root の外へのリンクを拒否）、`MemoryFileSystem`、独自の `IWasiFileSystem` |
 
 ## 安全性
