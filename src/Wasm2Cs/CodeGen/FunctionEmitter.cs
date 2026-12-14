@@ -196,8 +196,15 @@ internal sealed class FunctionEmitter
         var sb = new StringBuilder();
         foreach (int mem in _memsUsed.Order())
         {
-            // memory64 is always bounds checked.
-            if (_mod.Options.BoundsChecks || _m.MemoryOf(mem).Is64)
+            string n = mem == 0 ? "" : mem.ToString(CultureInfo.InvariantCulture);
+            if (!_mod.Options.BoundsChecks && _m.MemoryOf(mem).Is64)
+            {
+                // A guarded memory64: its base, and the limit its addresses are compared with.
+                sb.Append("            byte* M").Append(n).Append(" = m.Mem").Append(mem).Append(".Base;\n");
+                sb.Append("            ulong L").Append(n).Append(" = m.Mem").Append(mem).Append(".Limit;\n");
+                continue;
+            }
+            if (_mod.Options.BoundsChecks)
                 sb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
             else
                 sb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");
@@ -1336,9 +1343,14 @@ internal sealed class FunctionEmitter
     private string Address(int mem, string addr, ulong offset, int size)
     {
         string M = mem == 0 ? "M" : "M" + mem.ToString(CultureInfo.InvariantCulture);
-        // A 64-bit memory has no guard region that a 64-bit address could not jump over.
         if (_m.MemoryOf(mem).Is64)
+        {
+            // A guard cannot cover a 64-bit address: one compare with the reservation's limit, the
+            // guard after it covering the offset and width.
+            if (!_mod.Options.BoundsChecks)
+                return $"W.Ea64G({M}, L{M[1..]}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
             return $"W.Ea64({M}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
+        }
         if (_mod.Options.BoundsChecks)
             return $"W.Ea({M}, (uint){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         string a = $"{M} + (uint){addr}";

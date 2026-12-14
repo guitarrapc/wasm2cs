@@ -82,11 +82,13 @@ A prototype that works without it:
 | # | Step | wasm2go | Status |
 |---|---|---|---|
 | 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
-| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (this PR) |
+| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (this PR) |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
-| 4 | Step budget and `Interrupt()` | `steps.go` | ✅ (this PR) |
+| 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
-| 6 | Copy-on-write snapshots and fork | `sharedimage`, `proc_fork` | planned |
+| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | planned |
+| 7 | Large tables: element segments split into functions (wasm2go: 39 `InitElemSeg` for the kernel's ~8,600 entries) and named slot constants (`kwslots.go`) | linuxwasm2go `InitElemSeg`, `kwslots.go` | planned |
+| 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | planned |
 
 ### 2. Guard pages that trap
 
@@ -117,12 +119,17 @@ Next:
 - Package the libraries per RID (linux-x64, linux-arm64, osx-x64,
   osx-arm64) in LinuxWasm2Cs, with the targets as `buildTransitive`.
 - Windows: a vectored exception handler could do the same.
-- memory64: one compare with a constant limit, the guard covering the
-  offset and width, as wasm2go does.
+- ~~memory64: one compare with a constant limit, the guard covering the
+  offset and width, as wasm2go does.~~ Done: a guarded memory64 reserves
+  its limit (`LinearMemory.Limit`, the maximum or 64 GiB) plus the
+  4 GiB + 64 KiB guard. `W.Ea64G` compares the address with the limit once
+  when offset + width fit in the guard, and checks exactly otherwise.
+  NativeAOT, a loop summing 2M i64 loads, 200 times: 193–270 ms guarded
+  against 265–373 ms with `--bounds-checks` (about 25% faster).
 
 ### 3. Cheaper bounds checks
 
-For hosts without guard pages and for memory64:
+For hosts without guard pages (`--bounds-checks`):
 
 - Keep a memory's base and size in locals; reload them only after
   calls and `memory.grow` (today each access reads the size with

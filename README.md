@@ -74,7 +74,7 @@ it with the other wasm-to-Go translator.
 | SIMD | ✅ | ✅ |
 | Exception handling | legacy `try`/`catch` | ✅ legacy and `try_table`/`exnref` |
 | Threads and atomics | ✅ | ✅ |
-| memory64 | ✅ | ✅ always bounds checked |
+| memory64 | ✅ | ✅ one compare with the reservation's limit; the guard covers offset and width |
 | Multi-value, multi-memory, reference types, tail calls | ❌ | ✅ |
 | Official spec test suite | ❌ hand-written fixtures | ✅ |
 | Library API | ✅ `transpile` package | ✅ `Translator` |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Guard traps in a NativeAOT single binary (tests/Wasm2Cs.AotSmoke): translates smoke.wat without
-# bounds checks, publishes with PublishAot, and runs the binary with nothing beside it.
+# Guard traps in a NativeAOT single binary (tests/Wasm2Cs.AotSmoke): translates smoke.wat and
+# smoke64.wat without bounds checks, publishes with PublishAot, and runs the binary with nothing beside it.
 #
 #   scripts/aot-smoke.sh        (needs wat2wasm on PATH, or .cache/wabt-* from prepare-spectest.sh)
 set -euo pipefail
@@ -13,8 +13,10 @@ wat2wasm="$(command -v wat2wasm || ls "$root"/.cache/wabt-*/bin/wat2wasm 2>/dev/
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$wat2wasm" "$dir/smoke.wat" -o "$tmp/smoke.wasm"
+"$wat2wasm" --enable-memory64 "$dir/smoke64.wat" -o "$tmp/smoke64.wasm"
 rm -rf "$dir/Generated"
-dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release -- -i "$tmp/smoke.wasm" -o "$dir/Generated" -n Smoke -c Module
+dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release -- -i "$tmp/smoke.wasm" -o "$dir/Generated/Smoke" -n Smoke -c Module
+dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release --no-build -- -i "$tmp/smoke64.wasm" -o "$dir/Generated/Smoke64" -n Smoke64 -c Module
 dotnet publish "$dir" -c Release -o "$tmp/publish" -nologo -v quiet
 # The binary alone: wasm2cs_guard is linked into it.
 mkdir "$tmp/alone"
