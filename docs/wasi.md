@@ -157,7 +157,21 @@ and keep the rest.
 
 `Identity` is a `WasiIdentity(Pid, ParentPid, Uid, Gid)` with
 `Groups`; the guest reads it and its own changes stay in the guest.
-`setuid` and the other id changes are not implemented (`ENOSYS`).
+
+## Credential changes (`ProcessChanges`)
+
+The `setuid` family, `setgroups` and `setpriority` return `ENOSYS`
+unless `ProcessChanges` is set. With an `IWasiProcessChanges`, the
+instance keeps the guest's real, effective and saved ids, its groups
+and its nice value (starting from `Identity` and 0), decides each
+change by Linux's rules (an effective uid of 0 may set any id;
+otherwise only to the real, effective or saved one; lowering the nice
+value needs uid 0), and then asks `SetIds`, `SetGroups` or
+`SetPriority`, keeping the change only when it returns `Success`.
+`WasiProcessChanges.GuestOnly` accepts every change, which then
+stays in the guest; a host that wants to change its own process
+implements the interface. A forked instance keeps its changes to
+itself and does not call it.
 
 ## Clock (`TimeProvider`)
 

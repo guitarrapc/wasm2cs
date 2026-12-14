@@ -101,8 +101,8 @@ Neither gives the guest anything of the host by default.
 | Commands (`proc_spawn`, `proc_exec`, `proc_wait`, `proc_wait_any`, `proc_wait_group`, `proc_kill`) | ✅ | refused by default by `AllowCommand`. pids are tokens from 4194304. Standard streams are relayed to and from the guest's descriptors (pipes, files, sockets). `exec` waits for the command it started and ends the guest the way it ended (Cygwin-style, as in wasm2go) |
 | `proc_fork` | ✅ | with `AllowFork`: the child is a copy of the instance (copy-on-write memory on Linux, where wasm2go copies the whole memory into the Go heap; globals; undropped data segments) that runs `__wasip1_posix_extension_fork_child` on a thread of its own. Descriptors share their open file descriptions; the parent waits for it, signals it and gets `SIGCHLD`. No process groups or sessions across the family beyond the parent's group |
 | Signals (`proc_signal_register`, `proc_signal_dispositions`, `proc_signal_take`, `proc_signal_ignored`, `proc_terminate`, `proc_itimer`) | ✅ | a signal with a handler is made pending and the thread's notification word is set; one without takes its default action. `setitimer` sends SIGALRM with a `TimeProvider` timer. When a signal with a handler arrives, a waiting `poll_oneoff`, `waitpid` or `flock` ends with `EINTR` (blocking socket receives and accepts not yet) |
-| Ids, groups, times (`proc_ids`, `proc_groups`, `proc_getpgid`, `proc_setpgid`, `proc_setsid`, `proc_times`, `proc_priority`) | ✅ | ids come from `Identity`. Process groups and sessions are only recorded in the guest and do not change the host's. `proc_priority` only reads |
-| `proc_setids`, `proc_setgroups` | ❌ | ENOSYS (as in wasm2go without `ProcessChanges`) |
+| Ids, groups, times (`proc_ids`, `proc_groups`, `proc_getpgid`, `proc_setpgid`, `proc_setsid`, `proc_times`, `proc_priority`) | ✅ | ids start from `Identity`. Process groups and sessions are only recorded in the guest and do not change the host's. Setting the nice value goes through `ProcessChanges` |
+| `proc_setids`, `proc_setgroups` | ✅ | with `ProcessChanges` (ENOSYS without, as in wasm2go): changes are decided by Linux's rules, kept by the instance and handed to `IWasiProcessChanges`; `WasiProcessChanges.GuestOnly` keeps them inside the guest. No ready-made host implementation (wasm2go's `HostProcessChanges`) |
 | User database, system (`proc_user_*`, `proc_group_*`, `proc_uname`, `proc_syslog*`, `clock_zone`, `host_numbering`, `host_number_at`) | ✅ | ENOENT / ENOSYS without `Users`, `System`, `Syslog`. `clock_zone` uses .NET's `TimeZoneInfo`, with abbreviations in numeric form such as `+09` (except `UTC`). `host_numbering` is 0 (the guest libc's numbers are used as they are) |
 | IPC, syscall (`ipc_*`, `sys_syscall`) | ❌ | ENOSYS |
 
@@ -121,4 +121,4 @@ Neither gives the guest anything of the host by default.
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
 | `Errors` (reporting host errors) | ❌ | |
-| POSIX extension | 🟡 | 74 of 84 functions; what remains is the `setuid` family, System V IPC and `syscall` |
+| POSIX extension | 🟡 | 76 of 84 functions; what remains is System V IPC and `syscall` |

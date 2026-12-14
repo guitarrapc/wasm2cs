@@ -35,6 +35,7 @@ public partial class WasiPreview1
             _syslogIdent = parent._syslogIdent;
             _family.Add(this);
         }
+        CopyCredentials(parent);
         lock (parent._sigLock)
         {
             _sigHandled = parent._sigHandled;

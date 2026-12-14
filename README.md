@@ -66,7 +66,7 @@ it with the other wasm-to-Go translator.
 | Output | Go, plus amd64/arm64 assembly | C# |
 | Out-of-bounds protection | guard pages, no per-access check (wasm32) | guard pages, no per-access check (wasm32); `--bounds-checks` for a check on every access |
 | CPU limit / interruption | ✅ step budget, `Interrupt()` | ✅ step budget, `Interrupt()` |
-| WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (74 of 84, `fork` included) |
+| WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (76 of 84, `fork` included) |
 | Copy-on-write snapshots and forks | ✅ | ✅ `MemoryImage`, `LinearMemory.Fork()` (Linux; a copy elsewhere), WASI `fork` |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |
 | Dead-code elimination | ✅ | ✅ |

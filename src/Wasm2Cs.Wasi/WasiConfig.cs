@@ -72,6 +72,15 @@ public sealed class WasiConfig
     /// <summary>The ids the guest runs as (<c>getpid</c>, <c>getuid</c>, ...): pid 1 of user and group 0 by default.</summary>
     public WasiIdentity Identity { get; init; } = new();
 
+    /// <summary>
+    /// Where the guest's changes of its credentials and nice value go (<c>setuid</c> family,
+    /// <c>setgroups</c>, <c>setpriority</c>). The instance first decides a change by Linux's rules
+    /// and keeps it only when this accepts it. Null (the default): those calls return ENOSYS.
+    /// <see cref="WasiProcessChanges.GuestOnly"/> accepts every change, which then stays inside
+    /// the guest.
+    /// </summary>
+    public IWasiProcessChanges? ProcessChanges { get; init; }
+
     /// <summary>What <c>uname</c> and <c>gethostname</c> report; null, the default, fails them (<c>ENOSYS</c>). <see cref="WasiSystem.Host"/> is the host's.</summary>
     public WasiSystem? System { get; init; }
 

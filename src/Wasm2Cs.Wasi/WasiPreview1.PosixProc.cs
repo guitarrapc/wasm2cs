@@ -21,8 +21,8 @@ namespace Wasm2Cs.Wasi;
 // One that it neither handles nor ignores takes its default action: nothing for SIGCHLD, SIGCONT,
 // SIGURG, SIGWINCH and the stop signals (a guest cannot stop), the end of the guest for the others.
 //
-// The process is a sandbox's: the ids are WasiConfig.Identity's, the process group and session
-// are the guest's own bookkeeping, and fork is not provided (ENOSYS).
+// The process is a sandbox's: the ids start as WasiConfig.Identity's (changes: PosixCreds.cs),
+// and the process group and session are the guest's own bookkeeping.
 public partial class WasiPreview1
 {
     // ------------------------------------------------------------------ signals
@@ -235,33 +235,32 @@ public partial class WasiPreview1
     private int Px_proc_ids(LinearMemory memory, Abi abi, ulong outPtr)
     {
         if (!TryBytes(memory, outPtr, 24, out var o)) return Neg(WasiErrno.Fault);
-        var id = Config.Identity;
+        int uid, euid, gid, egid;
+        lock (_credLock)
+        {
+            var ids = IdsLocked();
+            (uid, euid, gid, egid) = (ids[0], ids[1], ids[3], ids[4]);
+        }
         U32(o, 0, (uint)_pid);
         U32(o, 4, (uint)_ppid);
-        U32(o, 8, id.Uid);
-        U32(o, 12, id.Uid);
-        U32(o, 16, id.Gid);
-        U32(o, 20, id.Gid);
+        U32(o, 8, (uint)uid);
+        U32(o, 12, (uint)euid);
+        U32(o, 16, (uint)gid);
+        U32(o, 20, (uint)egid);
         return Success;
     }
 
     private int Px_proc_groups(LinearMemory memory, Abi abi, ulong bufPtr, int capacity, ulong countPtr)
     {
         if (capacity < 0) return Neg(WasiErrno.Inval);
-        var groups = Config.Identity.Groups;
-        if (!WriteU32(memory, countPtr, (uint)groups.Count)) return Neg(WasiErrno.Fault);
+        uint[] groups;
+        lock (_credLock) groups = GroupsLocked();
+        if (!WriteU32(memory, countPtr, (uint)groups.Length)) return Neg(WasiErrno.Fault);
         if (capacity == 0) return Success;
-        if (capacity < groups.Count) return Neg(WasiErrno.Range);
-        if (!TryBytes(memory, bufPtr, (ulong)groups.Count * 4, out var o)) return Neg(WasiErrno.Fault);
-        for (int i = 0; i < groups.Count; i++) U32(o, i * 4, groups[i]);
+        if (capacity < groups.Length) return Neg(WasiErrno.Range);
+        if (!TryBytes(memory, bufPtr, (ulong)groups.Length * 4, out var o)) return Neg(WasiErrno.Fault);
+        for (int i = 0; i < groups.Length; i++) U32(o, i * 4, groups[i]);
         return Success;
-    }
-
-    private int Px_proc_priority(LinearMemory memory, Abi abi, int which, int who, int set, int value, ulong outPtr)
-    {
-        if (which is < 0 or > 2) return Neg(WasiErrno.Inval);
-        if (set != 0) return Neg(WasiErrno.NoSys);
-        return WriteU32(memory, outPtr, 0) ? Success : Neg(WasiErrno.Fault);
     }
 
     private int Px_proc_getpgid(LinearMemory memory, Abi abi, int pid, ulong outPtr)
