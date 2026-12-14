@@ -97,6 +97,8 @@ gives it:
 | `AllowCommand` | `posix_spawn` and `exec` of a host command | a delegate of the embedder |
 | `AllowFork` | `fork` (`proc_fork`): a copy of the instance | `true` |
 | `Identity` | `getpid`, `getuid`, `getgroups`, ... | supplied by the embedder |
+| `ProcessChanges` | `setuid` family, `setgroups`, `setpriority` | `WasiProcessChanges.GuestOnly`, or the embedder's |
+| `Ipc` | System V message queues, semaphores, shared memory | `WasiIpc.Host` |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |
@@ -220,7 +222,20 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
 | `Syslog` | each `WasiSyslogMessage` of the guest's `syslog` |
 | `TimeZone` | the guest's local time when it names no `TZ` |
 
-System V IPC and the raw `syscall` are not implemented (`ENOSYS`).
+## System V IPC (`Ipc`)
+
+`msgget`, `semget`, `shmget` and the rest reach the `IWasiIpc` in
+`Ipc`, and return `ENOSYS` without one. `WasiIpc.Host` passes them to
+the host's objects, which the host's other processes share, on Linux
+x64 and arm64 (`ENOTSUP` elsewhere). The structures are Linux's for a
+64-bit process, so a wasm32 guest gets only `msgget`, `semget`,
+`shmget`, `semop` and the `*ctl` commands that pass no structure (as
+in wasm2go); a memory64 guest gets them all. `shmat` attaches the
+segment over the guest's own memory, at an address on a host page
+boundary that the guest has set aside, and `shmdt` leaves zero pages
+there. A blocking `semop` or `msgrcv` is not interrupted by a signal.
+
+The raw `syscall` is not implemented (`ENOSYS`).
 
 ## File locks and FIFOs
 

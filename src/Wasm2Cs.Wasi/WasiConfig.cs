@@ -81,6 +81,13 @@ public sealed class WasiConfig
     /// </summary>
     public IWasiProcessChanges? ProcessChanges { get; init; }
 
+    /// <summary>
+    /// The System V IPC (message queues, semaphore sets, shared memory) the guest's calls reach.
+    /// Null (the default): the <c>ipc_*</c> functions return ENOSYS. <see cref="WasiIpc.Host"/>
+    /// gives the host's objects, which other processes share.
+    /// </summary>
+    public IWasiIpc? Ipc { get; init; }
+
     /// <summary>What <c>uname</c> and <c>gethostname</c> report; null, the default, fails them (<c>ENOSYS</c>). <see cref="WasiSystem.Host"/> is the host's.</summary>
     public WasiSystem? System { get; init; }
 
