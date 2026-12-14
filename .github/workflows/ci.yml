@@ -37,12 +37,10 @@ jobs:
 
   # macOS: the tests (the JIT's runtime takes faults as Mach exceptions, so guarded memories do not
   # trap there), and guard traps in a NativeAOT binary, which takes them as signals.
+  # arm64 only: Homebrew has no wabt bottle for the Intel image and builds it from source (over
+  # 30 minutes).
   macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-dotnet@v6.1.0

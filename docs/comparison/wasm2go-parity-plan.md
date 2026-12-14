@@ -122,8 +122,8 @@ Next:
 - macOS (done for NativeAOT): NativeAOT takes faults as signals there
   too, but only SIGSEGV, and macOS reports an access to a `PROT_NONE`
   page as SIGBUS: the helper shows a guest fault to the runtime as
-  SIGSEGV. CI runs the NativeAOT smoke on macos-latest (arm64) and
-  macos-15-intel. Under the JIT, CoreCLR takes faults as Mach exceptions
+  SIGSEGV. CI runs the NativeAOT smoke on macos-latest (arm64); the
+  Intel image has no wabt bottle. Under the JIT, CoreCLR takes faults as Mach exceptions
   on a thread-level port before any signal: `GuardTraps.Available` is
   false there. Making it trap would need a Mach exception port of our
   own that forwards to the runtime's with the address cleared.
