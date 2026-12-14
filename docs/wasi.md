@@ -211,5 +211,4 @@ and FIFOs (`mkfifo`) work.
   imports to it.
 
 How each function compares with wasm2go's is in
-[comparison/wasm2go-wasm2cs-wasi.md](comparison/wasm2go-wasm2cs-wasi.md)
-(in Japanese).
+[comparison/wasm2go-wasm2cs-wasi.md](comparison/wasm2go-wasm2cs-wasi.md).

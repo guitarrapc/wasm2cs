@@ -79,7 +79,7 @@ it with the other wasm-to-Go translator.
 | Library API | ✅ `transpile` package | ✅ `Translator` |
 
 As of December 2026 (goccy/wasm2go 540e546). Every row, with notes, is in
-[docs/comparison](docs/comparison/README.md) (in Japanese).
+[docs/comparison](docs/comparison/README.md).
 
 ## Install
 
@@ -169,7 +169,7 @@ the sources in memory instead.
 | [WASI runtime](docs/wasi.md) | `WasiConfig` reference |
 | [Performance](docs/performance.md) | benchmarks and their conditions |
 | [Command-line reference](docs/cli.md) | every flag |
-| [Comparison with wasm2go](docs/comparison/README.md) | features, implementation and WASI, row by row (in Japanese) |
+| [Comparison with wasm2go](docs/comparison/README.md) | features, implementation and WASI, row by row |
 | [GitHub Actions](docs/github-actions.md) | the workflows, `actions.lock`, and how to update an action |
 
 ## Development
