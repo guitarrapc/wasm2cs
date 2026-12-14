@@ -8,8 +8,9 @@ namespace Wasm2Cs.Runtime;
 /// pointer for the life of the instance.
 /// </summary>
 /// <remarks>
-/// With <see cref="Guarded"/> the reservation is followed by 4 GiB of inaccessible address space,
-/// so that any 32-bit address plus a 32-bit offset lands inside the reservation; an access past
+/// With <see cref="Guarded"/> the memory sits at the start of a reservation of 4 GiB (whatever its
+/// maximum) plus a guard of 4 GiB and a page, all inaccessible past the committed size, so that any
+/// 32-bit address plus a 32-bit offset plus the access's width lands inside the reservation; an access past
 /// the committed size then faults in hardware instead of needing a check per access. Where
 /// <see cref="GuardTraps.Available"/> the fault becomes a <see cref="WasmTrap"/> at the export
 /// the host called; elsewhere it ends the process. Bounds-checked code uses <see cref="Size"/>
@@ -18,7 +19,15 @@ namespace Wasm2Cs.Runtime;
 public sealed unsafe class LinearMemory : IDisposable
 {
     public const ulong PageSize = 65536;
-    private const ulong GuardSize = 4UL << 30;
+    /// <summary>
+    /// The guard after the 4 GiB a 32-bit address reaches: a u32 offset plus the widest access
+    /// (16 bytes), rounded up to a page.
+    /// </summary>
+    private const ulong GuardSize = (4UL << 30) + PageSize;
+
+    /// <summary>The address space every guarded memory reserves, whatever its maximum: a u32
+    /// address plus a u32 offset plus the access's width stays inside it.</summary>
+    internal const ulong GuardedReservation = (4UL << 30) + GuardSize;
 
     private readonly object _growLock = new();
     private byte* _base;
@@ -59,6 +68,8 @@ public sealed unsafe class LinearMemory : IDisposable
     public LinearMemory(ulong initialPages, ulong? maxPages = null, ulong? reservePages = null, bool guarded = false, bool shared = false, bool is64 = false)
     {
         if (is64 && guarded) throw new ArgumentException("a 64-bit memory cannot be guarded", nameof(guarded));
+        if (guarded && !Environment.Is64BitProcess)
+            throw new PlatformNotSupportedException("a guarded memory needs a 64-bit process: translate the module with --bounds-checks");
         ulong limit = is64 ? MaxPages64 : 65536;
         ulong max = Math.Min(maxPages ?? limit, limit);
         if (initialPages > max) throw new ArgumentOutOfRangeException(nameof(initialPages));
@@ -68,7 +79,9 @@ public sealed unsafe class LinearMemory : IDisposable
         Is64 = is64;
         ulong reserve = Math.Max(Math.Min(reservePages ?? (is64 ? Math.Min(max, DefaultReserve64Pages) : max), max), initialPages) * PageSize;
         _reserved = reserve;
-        ulong total = reserve + (guarded ? GuardSize : 0);
+        // A guarded memory reserves the whole 32-bit range and the guard even when its maximum is
+        // smaller: generated code does not check addresses against the maximum.
+        ulong total = guarded ? GuardedReservation : reserve;
         if (total == 0) total = PageSize;
         _base = (byte*)Native.Reserve(total);
         if (_base == null) throw new OutOfMemoryException($"cannot reserve {total} bytes of address space for linear memory");
