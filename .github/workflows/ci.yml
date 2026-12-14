@@ -31,3 +31,5 @@ jobs:
         run: dotnet test Wasm2Cs.slnx -c Release
         env:
           WASM2CS_SPECTEST_DIR: ${{ github.workspace }}/.cache/spectest
+      - name: Guard traps in a NativeAOT binary
+        run: scripts/aot-smoke.sh

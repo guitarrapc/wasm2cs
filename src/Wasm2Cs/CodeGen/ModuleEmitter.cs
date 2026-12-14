@@ -732,9 +732,20 @@ public sealed class ModuleEmitter
                         var t = m.FuncTypeOf(x.Index);
                         sb.Append("    public ").Append(ReturnType(t.Results)).Append(' ').Append(member).Append('(');
                         sb.Append(string.Join(", ", t.Params.Select((p, i) => CsType(p) + " p" + i)));
-                        sb.Append(") => ").Append(FuncName(x.Index)).Append("(this");
-                        for (int i = 0; i < t.Params.Length; i++) sb.Append(", p").Append(i);
-                        sb.Append(");\n\n");
+                        var call = new StringBuilder(FuncName(x.Index)).Append("(this");
+                        for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
+                        call.Append(')');
+                        if (Options.BoundsChecks)
+                        {
+                            sb.Append(") => ").Append(call).Append(";\n\n");
+                            break;
+                        }
+                        // A fault in a guarded memory arrives as a NullReferenceException.
+                        sb.Append(")\n    {\n        try\n        {\n            ");
+                        if (t.Results.Length > 0) sb.Append("return ");
+                        sb.Append(call).Append(";\n        }\n");
+                        sb.Append("        catch (NullReferenceException e) when (GuardTraps.Take())\n        {\n");
+                        sb.Append("            throw new WasmTrap(WasmTrap.MemoryOutOfBounds, e);\n        }\n    }\n\n");
                         break;
                     }
                 case ExternalKind.Global:

@@ -9,7 +9,7 @@ cannot change what runs here.
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests |
+| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`) |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
 
 ## Updating an action

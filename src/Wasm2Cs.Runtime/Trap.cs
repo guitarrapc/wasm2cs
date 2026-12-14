@@ -22,11 +22,14 @@ public sealed class WasmTrap : Exception
 
     /// <summary>
     /// Maps an exception escaping generated code to the trap it stands for: .NET raises its own
-    /// arithmetic exceptions for integer division, which are wasm traps.
+    /// arithmetic exceptions for integer division, which are wasm traps, and a fault in a guarded
+    /// memory surfaces as a <see cref="NullReferenceException"/> (see <see cref="GuardTraps"/>).
+    /// Call it on the thread that caught the exception.
     /// </summary>
     public static WasmTrap? From(Exception e) => e switch
     {
         WasmTrap t => t,
+        NullReferenceException when GuardTraps.Take() => new WasmTrap(MemoryOutOfBounds, e),
         DivideByZeroException => new WasmTrap(IntegerDivideByZero, e),
         OverflowException => new WasmTrap(IntegerOverflow, e),
         ArithmeticException => new WasmTrap(IntegerOverflow, e),

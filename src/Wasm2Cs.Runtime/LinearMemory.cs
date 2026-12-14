@@ -10,9 +10,10 @@ namespace Wasm2Cs.Runtime;
 /// <remarks>
 /// With <see cref="Guarded"/> the reservation is followed by 4 GiB of inaccessible address space,
 /// so that any 32-bit address plus a 32-bit offset lands inside the reservation; an access past
-/// the committed size then faults in hardware instead of needing a check per access. A fault
-/// cannot be caught by .NET and ends the process: guarded memories are for trusted modules
-/// translated without bounds checks. Bounds-checked code uses <see cref="Size"/> instead.
+/// the committed size then faults in hardware instead of needing a check per access. Where
+/// <see cref="GuardTraps.Available"/> the fault becomes a <see cref="WasmTrap"/> at the export
+/// the host called; elsewhere it ends the process. Bounds-checked code uses <see cref="Size"/>
+/// instead.
 /// </remarks>
 public sealed unsafe class LinearMemory : IDisposable
 {
@@ -72,6 +73,7 @@ public sealed unsafe class LinearMemory : IDisposable
         _base = (byte*)Native.Reserve(total);
         if (_base == null) throw new OutOfMemoryException($"cannot reserve {total} bytes of address space for linear memory");
         _total = total;
+        if (guarded) _guardSlot = GuardTraps.Register(_base, total);
         if (initialPages > 0)
         {
             if (!Native.Commit(_base, initialPages * PageSize))
@@ -81,6 +83,7 @@ public sealed unsafe class LinearMemory : IDisposable
     }
 
     private readonly ulong _total;
+    private int _guardSlot = -1;
 
     /// <summary>Grows the memory by <paramref name="deltaPages"/>; returns the old size in pages, or -1.</summary>
     public long Grow(ulong deltaPages)
@@ -123,6 +126,8 @@ public sealed unsafe class LinearMemory : IDisposable
     {
         if (_base != null)
         {
+            GuardTraps.Unregister(_guardSlot);
+            _guardSlot = -1;
             Native.Release(_base, _total);
             _base = null;
             _size = 0;

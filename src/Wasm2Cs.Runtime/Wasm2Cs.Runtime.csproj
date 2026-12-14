@@ -3,4 +3,36 @@
     <RootNamespace>Wasm2Cs.Runtime</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+
+  <!--
+    native/wasm2cs_guard.c turns faults in guarded linear memories into traps (see GuardTraps).
+    It is built for the host with the C compiler on Linux and macOS and copied next to the
+    assembly; without a compiler, or on Windows, guarded memories still work but an out of bounds
+    access ends the process. WASM2CS_GUARD_CC names the compiler (default cc).
+  -->
+  <PropertyGroup>
+    <GuardLibName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libwasm2cs_guard.so</GuardLibName>
+    <GuardLibName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libwasm2cs_guard.dylib</GuardLibName>
+    <GuardCc>$(WASM2CS_GUARD_CC)</GuardCc>
+    <GuardCc Condition="'$(GuardCc)' == ''">cc</GuardCc>
+    <GuardLib>$(BaseIntermediateOutputPath)native/$(GuardLibName)</GuardLib>
+    <GuardStaticLib>$(BaseIntermediateOutputPath)native/libwasm2cs_guard.a</GuardStaticLib>
+  </PropertyGroup>
+
+  <Target Name="BuildGuardLib" BeforeTargets="AssignTargetPaths" Condition="'$(GuardLibName)' != ''"
+          Inputs="native/wasm2cs_guard.c" Outputs="$(GuardLib);$(GuardStaticLib)">
+    <MakeDir Directories="$(BaseIntermediateOutputPath)native/" />
+    <!-- The shared library for the JIT, and a static one that NativeAOT links into the binary. -->
+    <Exec Command="$(GuardCc) -O2 -shared -fPIC -o &quot;$(GuardLib)&quot; native/wasm2cs_guard.c &amp;&amp; $(GuardCc) -O2 -fPIC -c -o &quot;$(BaseIntermediateOutputPath)native/wasm2cs_guard.o&quot; native/wasm2cs_guard.c &amp;&amp; rm -f &quot;$(GuardStaticLib)&quot; &amp;&amp; ar rcs &quot;$(GuardStaticLib)&quot; &quot;$(BaseIntermediateOutputPath)native/wasm2cs_guard.o&quot;" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="GuardCcExit" />
+    </Exec>
+    <Warning Condition="'$(GuardCcExit)' != '0'" Text="wasm2cs_guard was not built: out of bounds accesses to guarded memories will end the process instead of trapping" />
+  </Target>
+
+  <Target Name="IncludeGuardLib" BeforeTargets="AssignTargetPaths" AfterTargets="BuildGuardLib" Condition="'$(GuardLibName)' != ''">
+    <ItemGroup Condition="Exists('$(GuardLib)')">
+      <None Include="$(GuardLib)" Link="$(GuardLibName)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(GuardStaticLib)" Link="libwasm2cs_guard.a" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    </ItemGroup>
+  </Target>
 </Project>

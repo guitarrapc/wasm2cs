@@ -192,7 +192,8 @@ internal sealed class FunctionEmitter
         var sb = new StringBuilder();
         foreach (int mem in _memsUsed.Order())
         {
-            if (_mod.Options.BoundsChecks)
+            // memory64 is always bounds checked.
+            if (_mod.Options.BoundsChecks || _m.MemoryOf(mem).Is64)
                 sb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
             else
                 sb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");

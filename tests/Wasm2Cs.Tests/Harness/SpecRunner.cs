@@ -34,8 +34,9 @@ public sealed class SpecRunner
     private object? _current;
     private Assembly? _asm;
 
-    private readonly LinearMemory _specMemory = new(1, 2);
-    private readonly LinearMemory _specSharedMemory = new(1, 2, shared: true);
+    private LinearMemory? _specMemory, _specSharedMemory;
+    private LinearMemory SpecMemory => _specMemory ??= new(1, 2, guarded: !BoundsChecks);
+    private LinearMemory SpecSharedMemory => _specSharedMemory ??= new(1, 2, guarded: !BoundsChecks, shared: true);
     private readonly Table _specTable = new(10, 20);
 
     private sealed class Compiled
@@ -48,6 +49,9 @@ public sealed class SpecRunner
 
     /// <summary>Outlining threshold for the translation (0 turns it off; 1 outlines every block and loop).</summary>
     public int OutlineThreshold { get; init; } = new TranslateOptions().OutlineThreshold;
+
+    /// <summary>Check each memory access (the default), or rely on guarded memories.</summary>
+    public bool BoundsChecks { get; init; } = true;
 
     public SpecRunner(string jsonPath)
     {
@@ -105,7 +109,7 @@ public sealed class SpecRunner
             try
             {
                 var module = Parser.Parse(File.ReadAllBytes(Path.Combine(_dir, file)));
-                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = true, OutlineThreshold = OutlineThreshold });
+                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = BoundsChecks, OutlineThreshold = OutlineThreshold });
                 foreach (var (name, src) in c.Translation.Sources) sources.Add((c.ClassName + "/" + name, src));
                 sources.Add((c.ClassName + "/Adapters.cs", Adapters(c)));
             }
@@ -259,7 +263,7 @@ public sealed class SpecRunner
         {
             return v.Kind switch
             {
-                ExternalKind.Memory => v.Name == "shared_memory" ? _specSharedMemory : _specMemory,
+                ExternalKind.Memory => v.Name == "shared_memory" ? SpecSharedMemory : SpecMemory,
                 ExternalKind.Table => _specTable,
                 ExternalKind.Global => v.GlobalType switch
                 {
