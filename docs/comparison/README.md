@@ -1,29 +1,29 @@
-# 対比ドキュメント
+# Comparison documents
 
-wasm2cs を、手本にしている [goccy/wasm2go](https://github.com/goccy/wasm2go) と比べた表です。go-linux と cs-linux の対比は [cs-linux の docs/comparison](https://github.com/guitarrapc/cs-linux/tree/main/docs/comparison) に移りました。
-実装を進めるたびに更新します。
+Tables comparing wasm2cs with [goccy/wasm2go](https://github.com/goccy/wasm2go), the project it follows. The comparison of go-linux and cs-linux has moved to [cs-linux's docs/comparison](https://github.com/guitarrapc/cs-linux/tree/main/docs/comparison).
+They are updated together with the code.
 
-| ドキュメント | 内容 |
+| Document | Covers |
 | --- | --- |
-| [wasm2go-wasm2cs-features.md](wasm2go-wasm2cs-features.md) | wasm2go と wasm2cs の機能対比（できること） |
-| [wasm2go-wasm2cs-implementation.md](wasm2go-wasm2cs-implementation.md) | wasm2go と wasm2cs の実装対比（どうやっているか） |
-| [wasm2go-wasm2cs-wasi.md](wasm2go-wasm2cs-wasi.md) | WASI の実装の対比（関数ごと、設定、実装、残り） |
+| [wasm2go-wasm2cs-features.md](wasm2go-wasm2cs-features.md) | wasm2go and wasm2cs, feature by feature (what each can do) |
+| [wasm2go-wasm2cs-implementation.md](wasm2go-wasm2cs-implementation.md) | wasm2go and wasm2cs, implementation by implementation (how each does it) |
+| [wasm2go-wasm2cs-wasi.md](wasm2go-wasm2cs-wasi.md) | the WASI implementations (function by function, configuration, implementation, what remains) |
 
-## 比較の基準
+## Versions compared
 
-| プロジェクト | 版 |
+| Project | Version |
 | --- | --- |
 | goccy/wasm2go | 540e546 (2026-12-09) |
-| wasm2cs | このリポジトリの現行版 |
+| wasm2cs | this repository as it is |
 
-## 記号
+## Symbols
 
-- ✅ 対応
-- 🟡 一部対応、または実装済みだがテストしていない
-- ❌ 未対応
-- ― 該当しない
+- ✅ supported
+- 🟡 partly supported, or implemented but not tested
+- ❌ not supported
+- ― not applicable
 
-## 更新のルール
+## How they are kept up to date
 
-- 機能を追加・変更したら、同じ PR で該当する行を更新します。
-- 相手側の版を上げたら、上の「比較の基準」も更新します。
+- A change that adds or changes a feature updates its rows in the same PR.
+- Moving to a newer version of the other project updates "Versions compared" above.
