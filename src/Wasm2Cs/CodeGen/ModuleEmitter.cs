@@ -222,7 +222,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -237,6 +237,7 @@ public sealed class ModuleEmitter
 
         // Reserve member names that the class declares.
         for (int i = 0; i < m.TotalGlobalCount; i++) _memberNames.Add("G" + i);
+        if (Options.StepBudget) foreach (var api in (string[])["Steps", "SetStepLimit", "Interrupt"]) _memberNames.Add(api);
         for (int i = 0; i < m.TotalMemoryCount; i++) _memberNames.Add("Mem" + i);
         for (int i = 0; i < m.TotalTableCount; i++) _memberNames.Add("Tab" + i);
         for (int i = 0; i < m.Datas.Count; i++) _memberNames.Add("D" + i);
@@ -534,6 +535,18 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal byte[]? D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
+        if (Options.StepBudget)
+        {
+            sb.Append("    // ---------------------------------------------------------------- step budget\n\n");
+            sb.Append("    internal long __stepsLeft;\n");
+            sb.Append("    internal readonly StepBudget __steps = new();\n\n");
+            sb.Append("    /// <summary>The steps the code has taken: one per function entry and per pass through a loop header.</summary>\n");
+            sb.Append("    public ulong Steps => __steps.Steps(__stepsLeft);\n\n");
+            sb.Append("    /// <summary>Has the code trap with \"step limit reached\" once it has taken <paramref name=\"n\"/> more steps; 0 removes the limit.</summary>\n");
+            sb.Append("    public void SetStepLimit(ulong n) => __steps.SetLimit(n, ref __stepsLeft);\n\n");
+            sb.Append("    /// <summary>Has the code trap with \"interrupted\" within the next 65536 steps it takes. Callable from any thread.</summary>\n");
+            sb.Append("    public void Interrupt() => __steps.Interrupt();\n\n");
+        }
         if (Options.Wasi) sb.Append("    /// <summary>The imports the instance was made with, for the instances of more threads (wasi-threads).</summary>\n    internal readonly Imports imports_;\n\n");
 
         // ---- constructor ----

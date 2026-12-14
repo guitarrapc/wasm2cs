@@ -29,6 +29,7 @@ const string Usage = """
                                   functions they, the start function and the tables reach
                                   (NONE for no export; default: every export)
           --keep-dead-funcs       translate every function, also those nothing reaches
+          --step-budget           count steps, for SetStepLimit, Steps and Interrupt
           --wasi                  also generate <class>.WasiImports, which implements the
                                   wasi_snapshot_preview1 imports with Wasm2Cs.Wasi
     """;
@@ -70,6 +71,7 @@ try
             case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--table-calls": options.TableCalls = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
             case "--wasi": options.Wasi = true; break;
+            case "--step-budget": options.StepBudget = true; break;
             case "--entry-exports":
                 {
                     var v = Next();

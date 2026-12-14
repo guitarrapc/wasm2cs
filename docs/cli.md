@@ -28,6 +28,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 |---|---|
 | `--bounds-checks` | Check every memory access against `memory.size`. By default a wasm32 memory is a guarded `LinearMemory` (a 4 GiB reservation plus a guard) and its accesses carry no check: an out-of-bounds access is a `WasmTrap` on 64-bit Linux and macOS, and ends the process elsewhere. Use it for 32-bit hosts, or to trap on Windows. See [Security model](security.md#memory-confinement). |
 | `--no-bounds-checks` | The default; accepted for older scripts. |
+| `--step-budget` | Count steps, for `SetStepLimit`, `Steps` and `Interrupt()`. See [Security model](security.md#cpu-limits). |
 | `--wasi` | Also write `{Class}.Wasi.cs`: `{Class}.WasiImports` for `wasi_snapshot_preview1`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension and `{Class}.WasiThreadsImports` for wasi-threads, all implemented by `Wasm2Cs.Wasi`. See [WASI runtime](wasi.md). |
 
 ## Code generation

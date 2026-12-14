@@ -76,6 +76,13 @@ public sealed class TranslateOptions
     /// </summary>
     public bool KeepDeadFunctions { get; set; }
 
+    /// <summary>
+    /// Count the steps the code takes (one per function entry and per pass through a loop header)
+    /// so that the host can limit them (<c>SetStepLimit</c>), read them (<c>Steps</c>) and stop the
+    /// code from another thread (<c>Interrupt</c>). Off by default.
+    /// </summary>
+    public bool StepBudget { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

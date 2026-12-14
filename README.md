@@ -22,6 +22,7 @@ flowchart LR
 | Feature | What you get |
 |---|---|
 | **[Sandboxed memory](docs/security.md#memory-confinement)** | Linear memory lives in a guarded address-space reservation. An out-of-bounds access traps and never reaches host memory, with **zero per-access checks** for wasm32, also in a NativeAOT single binary. (64-bit Linux and macOS; `--bounds-checks` checks every access instead) |
+| **[Deterministic CPU limits](docs/security.md#cpu-limits)** | A step budget stops a runaway guest after an exact amount of work; `Interrupt()` stops it from any thread (`--step-budget`). |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 73 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
 | **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
@@ -64,7 +65,7 @@ it with the other wasm-to-Go translator.
 |---|:---:|:---:|
 | Output | Go, plus amd64/arm64 assembly | C# |
 | Out-of-bounds protection | guard pages, no per-access check (wasm32) | guard pages, no per-access check (wasm32); `--bounds-checks` for a check on every access |
-| CPU limit / interruption | ✅ step budget, `Interrupt()` | ❌ |
+| CPU limit / interruption | ✅ step budget, `Interrupt()` | ✅ step budget, `Interrupt()` |
 | WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (73 of 84; no `fork`) |
 | Copy-on-write snapshots and forks | ✅ | ❌ |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |

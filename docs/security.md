@@ -2,14 +2,13 @@
 
 A translated module is ordinary C# code in your process, so isolation
 cannot come from a separate engine. wasm2cs builds it into the generated
-code instead, in two layers; the third that wasm2go has, CPU limits, is
-not implemented yet.
+code instead, in three layers.
 
 | Layer | Threat | Mechanism | Cost |
 |---|---|---|---|
 | [Memory](#memory-confinement) | the guest reads or writes host memory | guarded address-space reservation | none for wasm32; one compare per memory64 access |
 | [Host access](#host-access) | the guest opens files, sockets or processes | deny-by-default WASI configuration | none |
-| [CPU](#cpu-limits) | the guest never returns | not implemented | — |
+| [CPU](#cpu-limits) | the guest never returns | step budget and `Interrupt` | opt-in (`--step-budget`) |
 
 ## Memory confinement
 
@@ -62,6 +61,35 @@ See [WASI runtime](wasi.md) for the full reference.
 
 ## CPU limits
 
-wasm2cs has no step budget and no `Interrupt()` yet: a guest that never
-returns holds its thread. Run an untrusted guest where the host can give
-up on it, such as a process of its own.
+Translate with `--step-budget` (`TranslateOptions.StepBudget`) and the
+module counts its steps: one per function entry, one per pass through a
+loop header.
+
+| API | Effect |
+|---|---|
+| `m.SetStepLimit(n)` | the code throws `WasmTrap` ("step limit reached") after `n` more steps |
+| `m.Interrupt()` | the code throws `WasmTrap` ("interrupted"); callable from any thread |
+| `m.Steps` | the steps taken so far |
+
+- **Deterministic**: the same calls with the same inputs take the same
+  number of steps, unlike a timer.
+- **Cheap**: the code tests the count only where it takes a step; the
+  budget is drawn in slices of 65536 steps. Measured on unkernel's
+  Linux kernel in a NativeAOT build: about 10% on a shell loop, none
+  measurable on `sha256sum`.
+- **Not catchable by the guest**: the traps are `WasmTrap`, which wasm's
+  `catch` does not catch.
+
+```csharp
+m.SetStepLimit(10_000_000);
+try
+{
+    m.run();
+}
+catch (WasmTrap t) when (t.Message == WasmTrap.StepLimit)
+{
+    // the guest ran out of budget
+}
+```
+
+Calls into host functions take no steps.

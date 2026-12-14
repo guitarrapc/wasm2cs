@@ -39,7 +39,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Exports | methods, or package functions | members marked `[WasmExport]`, `ExportedFunction(name)` / `ExportedGlobal(name)` |
 | Visibility | ― | `--internal` |
 | Dead-code elimination | ✅ (`-entry-exports`, `-keep-dead-funcs`) | ✅ (`--entry-exports`, `--keep-dead-funcs`) |
-| Step limit and interruption | ✅ (`-step-budget`, `Interrupt()`) | ❌ |
+| Step limit and interruption | ✅ (`-step-budget`, `Interrupt()`) | ✅ (`--step-budget`, `SetStepLimit`, `Steps`, `Interrupt()`; steps at function entries and loop headers, where wasm2go counts calls and loop headers) |
 | Copy-on-write snapshots and forks of memory | ✅ | ❌ |
 | Bundled WASI implementation | ✅ (every preview1 function, the POSIX extension, host access denied by default) | ✅ (`Wasm2Cs.Wasi`: all 46 preview1 functions and wasi-threads, host access denied by default. `--wasi` generates the binding classes; without it the host implements the interfaces. memory64 guests are supported. The POSIX extension: 73 of 84 functions (all but fork, IPC and a few others). Details in [the WASI comparison](wasm2go-wasm2cs-wasi.md)) |
 | WASI file systems | `HostFS(root)` (`os.Root`), `NewMemFS` | `HostFileSystem(root)` (resolves paths itself and refuses links out of the root), `MemoryFileSystem`, an `IWasiFileSystem` of your own |

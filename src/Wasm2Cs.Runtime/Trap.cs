@@ -19,6 +19,8 @@ public sealed class WasmTrap : Exception
     public const string NullExceptionReference = "null exception reference";
     public const string UnalignedAtomic = "unaligned atomic";
     public const string ExpectedSharedMemory = "expected shared memory";
+    public const string StepLimit = "step limit reached";
+    public const string Interrupted = "interrupted";
 
     /// <summary>
     /// Maps an exception escaping generated code to the trap it stands for: .NET raises its own

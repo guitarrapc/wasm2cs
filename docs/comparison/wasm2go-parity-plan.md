@@ -84,7 +84,7 @@ A prototype that works without it:
 | 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
 | 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (this PR) |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
-| 4 | Step budget and `Interrupt()` | `steps.go` | planned |
+| 4 | Step budget and `Interrupt()` | `steps.go` | ✅ (this PR) |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
 | 6 | Copy-on-write snapshots and fork | `sharedimage`, `proc_fork` | planned |
 
@@ -137,6 +137,11 @@ For hosts without guard pages and for memory64:
 - `SetStepLimit(n)`, `Steps`, `Interrupt()` (any thread), with traps
   for "step limit reached" and "interrupted".
 - Deterministic like wasm2go's; overhead measured on the kernel.
+- Done: the count lives in a field of the instance (`__stepsLeft`),
+  which keeps outlined regions, tail calls and exception handling
+  simple. NativeAOT, kernel: about 10% on the shell loop, nothing
+  measurable on `sha256sum`. Next: keep it in a local between calls, as
+  wasm2go does, if the overhead matters.
 
 ### 5. Generation-time optimization
 
