@@ -400,8 +400,9 @@ public partial class WasiPreview1
             server = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
             client = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle);
         }
-        catch (IOException)
+        catch (IOException e)
         {
+            Report("pipe", e);
             return Neg(WasiErrno.Nfile);
         }
         int rfd = Add(new StreamDescriptor(server, null) { Kind = WasiFileType.Unknown, Owned = true, RightsBase = RightFdRead | PollRight, RightsInheriting = 0 });

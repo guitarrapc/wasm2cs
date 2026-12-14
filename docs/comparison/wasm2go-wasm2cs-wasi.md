@@ -121,5 +121,5 @@ Neither gives the guest anything of the host by default.
 | `EINTR` on signals (interrupting waiting calls) | 🟡 | `poll_oneoff`, `waitpid`, `flock`; blocking socket receives and accepts not yet |
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
-| `Errors` (reporting host errors) | ❌ | |
+| `Errors` (reporting host errors) | ✅ | `WasiConfig.Errors(op, exception)`: errors with no errno of their own (the call fails with EIO), including those of a `HostFileSystem` preopen, and failures on the runtime's threads (output relays of commands, `SIGCHLD` to a parent, killing children) |
 | POSIX extension | ✅ | all 84 functions |

@@ -100,6 +100,7 @@ gives it:
 | `ProcessChanges` | `setuid` family, `setgroups`, `setpriority` | `WasiProcessChanges.GuestOnly`, or the embedder's |
 | `Ipc` | System V message queues, semaphores, shared memory | `WasiIpc.Host` |
 | `Syscalls` | the raw `syscall(2)` | `WasiSyscalls.Host` |
+| `Errors` | host errors the guest's call cannot be given (EIO, failures on the runtime's threads) | a delegate of the embedder (logging) |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |

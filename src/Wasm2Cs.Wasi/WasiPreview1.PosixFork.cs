@@ -84,7 +84,7 @@ public partial class WasiPreview1
             {
                 PostSignal(SigChld, synchronous: false);
             }
-            catch (Exception) { }
+            catch (Exception e) { Report("proc_fork", e); }
         }, _threadStackSize > 0 ? _threadStackSize : 8 << 20)
         { IsBackground = true, Name = "wasi fork " + pid };
         try

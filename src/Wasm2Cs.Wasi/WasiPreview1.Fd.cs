@@ -267,8 +267,9 @@ public partial class WasiPreview1
                     {
                         output.Write(b);
                     }
-                    catch (IOException)
+                    catch (IOException e)
                     {
+                        Report("fd_write", e);
                         if (total > 0) break;
                         return E(WasiErrno.Io);
                     }

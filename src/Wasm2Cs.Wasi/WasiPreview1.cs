@@ -54,12 +54,17 @@ public partial class WasiPreview1 : IDisposable
         _fds.Add(new StreamDescriptor(null, Config.Stdout ?? Stream.Null));
         _fds.Add(new StreamDescriptor(null, Config.Stderr ?? Stream.Null));
         foreach (var p in Config.Preopens)
+            if (p.FileSystem is HostFileSystem { Errors: null } host) host.Errors = Config.Errors;
+        foreach (var p in Config.Preopens)
             _fds.Add(new DirectoryDescriptor(p.FileSystem, "", p.GuestPath) { RightsBase = DirRights, RightsInheriting = RightsAll });
         // Sockets come after the directories: wasi-libc looks for preopened directories from fd 3
         // up and stops at the first descriptor that is none.
         foreach (var sock in Config.Sockets)
             _fds.Add(new SocketDescriptor(sock) { RightsBase = SocketRights, RightsInheriting = SocketRights });
     }
+
+    /// <summary>Tells <see cref="WasiConfig.Errors"/> of <paramref name="e"/>, an error of <paramref name="op"/> that no call returns.</summary>
+    private void Report(string op, Exception e) => Config.Errors?.Invoke(op, e);
 
     private static byte[] Utf8Z(string s)
     {

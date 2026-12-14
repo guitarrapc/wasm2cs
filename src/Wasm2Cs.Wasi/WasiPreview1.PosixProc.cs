@@ -451,7 +451,7 @@ public partial class WasiPreview1
             {
                 PostSignal(SigChld, synchronous: false);
             }
-            catch (Exception) { }
+            catch (Exception e) { Report("proc_spawn", e); }
         }, TaskScheduler.Default);
         return Success;
     }
@@ -478,7 +478,7 @@ public partial class WasiPreview1
                     to.Flush();
                 }
             }
-            catch (Exception) { }
+            catch (Exception e) when (e is not (ObjectDisposedException or IOException)) { Report("proc_spawn", e); }
             finally
             {
                 try { to.Dispose(); } catch (Exception) { }
@@ -501,7 +501,7 @@ public partial class WasiPreview1
                 while ((n = from.Read(buf, 0, buf.Length)) > 0)
                     if (to != null) WriteDescriptor(to, buf.AsSpan(0, n));
             }
-            catch (Exception) { }
+            catch (Exception e) when (e is not (ObjectDisposedException or IOException)) { Report("proc_spawn", e); }
             finally
             {
                 if (to != null) Unhold(to);
@@ -721,7 +721,7 @@ public partial class WasiPreview1
                 if (c.Fork != null) c.Fork.End(new WasiSignalException(SigKill));
                 else if (!c.Process!.HasExited) c.Process.Kill(entireProcessTree: true);
             }
-            catch (Exception) { }
+            catch (Exception e) { Report("proc_kill", e); }
         }
         lock (_sigLock) _itimer?.Dispose();
     }

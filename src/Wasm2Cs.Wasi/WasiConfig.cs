@@ -95,6 +95,16 @@ public sealed class WasiConfig
     /// </summary>
     public IWasiSyscalls? Syscalls { get; init; }
 
+    /// <summary>
+    /// Told of the host errors the guest's call cannot be given: the operation and the exception,
+    /// for an error that has no errno of its own (the call fails with EIO) and for a failure on a
+    /// thread of the runtime with no call to return to (relaying a command's output, a signal to a
+    /// fork's parent). Null (the default) drops them. Called on the thread that met the error.
+    /// A <see cref="HostFileSystem"/> preopen with no <see cref="HostFileSystem.Errors"/> of its
+    /// own is given this one.
+    /// </summary>
+    public Action<string, Exception>? Errors { get; init; }
+
     /// <summary>What <c>uname</c> and <c>gethostname</c> report; null, the default, fails them (<c>ENOSYS</c>). <see cref="WasiSystem.Host"/> is the host's.</summary>
     public WasiSystem? System { get; init; }
 

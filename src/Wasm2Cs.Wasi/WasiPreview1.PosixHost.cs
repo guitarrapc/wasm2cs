@@ -116,7 +116,11 @@ public partial class WasiPreview1
             log(new WasiSyslogMessage(severity, facility, options, ident, msg));
             return Success;
         }
-        catch (Exception) { return Neg(WasiErrno.Io); }
+        catch (Exception e)
+        {
+            Report("proc_syslog", e);
+            return Neg(WasiErrno.Io);
+        }
     }
 
     private int Px_proc_syslog_close(LinearMemory memory, Abi abi) => Config.Syslog == null ? Neg(WasiErrno.NoSys) : Success;
