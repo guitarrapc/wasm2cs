@@ -222,7 +222,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Refs", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -554,13 +554,17 @@ public sealed class ModuleEmitter
         if (Options.Wasi)
         {
             // wasi-threads: a thread's instance shares the shared memories the module defines.
-            sb.Append($"    public {C}(Imports imports) : this(imports, null)\n    {{\n    }}\n\n");
+            sb.Append($"    public {C}(Imports imports) : this(imports, null, InstanceInit.Full)\n    {{\n    }}\n\n");
+            sb.Append(ResumeCtorDoc);
+            sb.Append($"    public {C}(Imports imports, InstanceInit init) : this(imports, null, init)\n    {{\n    }}\n\n");
             sb.Append("    /// <summary>An instance that uses the shared memories of <paramref name=\"shareMemoriesOf\"/> in place of the ones the module defines (wasi-threads).</summary>\n");
-            sb.Append($"    internal {C}(Imports imports, {C}? shareMemoriesOf)\n    {{\n");
+            sb.Append($"    internal {C}(Imports imports, {C}? shareMemoriesOf, InstanceInit init = InstanceInit.Full)\n    {{\n");
         }
         else
         {
-            sb.Append($"    public {C}(Imports imports)\n    {{\n");
+            sb.Append($"    public {C}(Imports imports) : this(imports, InstanceInit.Full)\n    {{\n    }}\n\n");
+            sb.Append(ResumeCtorDoc);
+            sb.Append($"    public {C}(Imports imports, InstanceInit init)\n    {{\n");
         }
         sb.Append("        ArgumentNullException.ThrowIfNull(imports);\n");
         if (Options.Wasi) sb.Append("        imports_ = imports;\n");
@@ -640,15 +644,16 @@ public sealed class ModuleEmitter
             var d = m.Datas[i];
             string span = $"data.AsSpan({segOffsets[i]}, {d.DataLength})";
             if (d.Mode == SegmentMode.Active)
-                sb.Append(m.MemoryOf(d.Memory).Is64
-                    ? $"        W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
-                    : $"        W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
+                sb.Append("        if (init != InstanceInit.Resume) ").Append(m.MemoryOf(d.Memory).Is64
+                    ? $"W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
+                    : $"W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
             else
                 sb.Append($"        D{i} = {span}.ToArray();\n");
         }
         if (m.Start is int start)
-            sb.Append($"        {FuncName(start)}(this);\n");
+            sb.Append($"        if (init != InstanceInit.Resume) {FuncName(start)}(this);\n");
         sb.Append("    }\n\n");
+        EmitSavedState(sb, segOffsets);
 
         // ---- data ----
         if (hasData)
@@ -814,6 +819,107 @@ public sealed class ModuleEmitter
 
         sb.Append("}\n");
         return sb.ToString();
+    }
+
+    private const string ResumeCtorDoc =
+        "    /// <summary>\n" +
+        "    /// Instantiates the module. With <see cref=\"InstanceInit.Resume\"/>, the memories are taken to hold\n" +
+        "    /// saved contents: the active data segments are not written and the start function does not run;\n" +
+        "    /// call <c>RestoreGlobals</c> next.\n" +
+        "    /// </summary>\n";
+
+    /// <summary>
+    /// The members that save and restore an instance's state with its memory:
+    /// <c>SaveGlobals</c> / <c>RestoreGlobals</c>, and <c>InstallDataSegments</c> for a memory of the host's.
+    /// </summary>
+    private void EmitSavedState(StringBuilder sb, int[] segOffsets)
+    {
+        var m = Module;
+        // The module's own mutable globals of number types: imported ones are the host's, immutable
+        // ones the constructor sets, and references cannot be saved.
+        var saved = new List<(int Index, ValType Type)>();
+        for (int i = m.ImportedGlobalCount; i < m.TotalGlobalCount; i++)
+        {
+            var gt = m.GlobalTypeOf(i);
+            if (gt.Mutable && gt.Type is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.V128)
+                saved.Add((i, gt.Type));
+        }
+        int words = saved.Sum(g => g.Type == ValType.V128 ? 2 : 1);
+        sb.Append("    // ---------------------------------------------------------------- saved state\n\n");
+        sb.Append("    /// <summary>The words <c>SaveGlobals</c> returns: one for each mutable number global the module defines, two for a v128.</summary>\n");
+        sb.Append($"    public const int GlobalWords = {words};\n\n");
+        sb.Append("    /// <summary>\n");
+        sb.Append("    /// The values of the mutable number globals the module defines, in index order, as 64-bit words:\n");
+        sb.Append("    /// saved with the memory, they are the state an instance made with <see cref=\"InstanceInit.Resume\"/> needs.\n");
+        sb.Append("    /// </summary>\n");
+        sb.Append("    public ulong[] SaveGlobals()\n    {\n");
+        sb.Append($"        var w = new ulong[{words}];\n");
+        int k = 0;
+        foreach (var (i, t) in saved)
+        {
+            string g = IsCellGlobal(i) ? $"G{i}.Value" : $"G{i}";
+            switch (t)
+            {
+                case ValType.I32: sb.Append($"        w[{k++}] = (uint){g};\n"); break;
+                case ValType.I64: sb.Append($"        w[{k++}] = (ulong){g};\n"); break;
+                case ValType.F32: sb.Append($"        w[{k++}] = BitConverter.SingleToUInt32Bits({g});\n"); break;
+                case ValType.F64: sb.Append($"        w[{k++}] = BitConverter.DoubleToUInt64Bits({g});\n"); break;
+                default:
+                    sb.Append($"        w[{k++}] = {g}.AsUInt64().GetElement(0);\n");
+                    sb.Append($"        w[{k++}] = {g}.AsUInt64().GetElement(1);\n");
+                    break;
+            }
+        }
+        sb.Append("        return w;\n    }\n\n");
+        sb.Append("    /// <summary>Sets the globals <c>SaveGlobals</c> saved.</summary>\n");
+        sb.Append("    public void RestoreGlobals(ReadOnlySpan<ulong> words)\n    {\n");
+        sb.Append($"        if (words.Length != {words}) throw new ArgumentException(\"expected {words} words\", nameof(words));\n");
+        k = 0;
+        foreach (var (i, t) in saved)
+        {
+            string g = IsCellGlobal(i) ? $"G{i}.Value" : $"G{i}";
+            switch (t)
+            {
+                case ValType.I32: sb.Append($"        {g} = (int)(uint)words[{k++}];\n"); break;
+                case ValType.I64: sb.Append($"        {g} = (long)words[{k++}];\n"); break;
+                case ValType.F32: sb.Append($"        {g} = BitConverter.UInt32BitsToSingle((uint)words[{k++}]);\n"); break;
+                case ValType.F64: sb.Append($"        {g} = BitConverter.UInt64BitsToDouble(words[{k++}]);\n"); break;
+                default:
+                    sb.Append($"        {g} = Vector128.Create(words[{k}], words[{k + 1}]).AsByte();\n");
+                    k += 2;
+                    break;
+            }
+        }
+        sb.Append("    }\n\n");
+
+        // Data segments into a memory the host made: only when every active segment of memory 0
+        // has a constant offset (one that reads no global).
+        if (m.TotalMemoryCount == 0) return;
+        var segs = new List<(int Index, string Offset)>();
+        for (int i = 0; i < m.Datas.Count; i++)
+        {
+            var d = m.Datas[i];
+            if (d.Mode != SegmentMode.Active || d.Memory != 0) continue;
+            bool is64 = m.MemoryOf(0).Is64;
+            string off = ConstExprCs(d.Offset!, is64 ? ValType.I64 : ValType.I32);
+            if (System.Text.RegularExpressions.Regex.IsMatch(off, @"\bG\d")) return;
+            segs.Add((i, is64 ? $"unchecked((ulong)({off}))" : $"unchecked((uint)({off}))"));
+        }
+        sb.Append("    /// <summary>\n");
+        sb.Append("    /// Writes the module's active data segments into <paramref name=\"memory\"/>, as instantiation\n");
+        sb.Append("    /// writes them into memory 0: for a memory the host prepares (for example a pre-sized\n");
+        sb.Append("    /// reservation, or an image to snapshot) before it makes instances with <see cref=\"InstanceInit.Resume\"/>.\n");
+        sb.Append("    /// </summary>\n");
+        sb.Append("    public static void InstallDataSegments(LinearMemory memory)\n    {\n");
+        sb.Append("        ArgumentNullException.ThrowIfNull(memory);\n");
+        sb.Append($"        if (memory.Is64 != {m.MemoryOf(0).Is64.ToString().ToLowerInvariant()}) throw new ArgumentException(\"the memory's index type does not match memory 0\", nameof(memory));\n");
+        if (segs.Count > 0)
+        {
+            sb.Append("        byte[] data = __Data();\n");
+            foreach (var (i, off) in segs)
+                sb.Append($"        W.InitActive(memory, {off}, data.AsSpan({segOffsets[i]}, {m.Datas[i].DataLength}));\n");
+        }
+        sb.Append("    }\n\n");
     }
 
     private string ElemItems(ElemSegment e)

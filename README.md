@@ -67,7 +67,7 @@ it with the other wasm-to-Go translator.
 | Out-of-bounds protection | guard pages, no per-access check (wasm32) | guard pages, no per-access check (wasm32); `--bounds-checks` for a check on every access |
 | CPU limit / interruption | ✅ step budget, `Interrupt()` | ✅ step budget, `Interrupt()` |
 | WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (73 of 84; no `fork`) |
-| Copy-on-write snapshots and forks | ✅ | ❌ |
+| Copy-on-write snapshots and forks | ✅ | 🟡 save and resume (`SaveGlobals`, `InstanceInit.Resume`, `InstallDataSegments`); no copy-on-write yet |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |
 | Dead-code elimination | ✅ | ✅ |
 | Optimization passes at generation time | ✅ on SSA | 🟡 dead functions only; the rest is left to Roslyn and the .NET JIT/AOT |
