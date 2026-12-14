@@ -267,7 +267,30 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
         catch (Exception ex) { return Errno(ex); }
     }
 
-    public WasiErrno Link(string existing, string path) => WasiErrno.NotSup;
+    public WasiErrno Link(string existing, string path)
+    {
+#if NET11_0_OR_GREATER
+        // File.CreateHardLink (.NET 11) takes paths, as the rest of this class does: the checks
+        // of Full apply, with the same limits (see HostFileSystem). The source is linked as it is;
+        // a symbolic link there is not followed where the host's link(2) does not follow it.
+        var e = Full(existing, out var src);
+        if (e != WasiErrno.Success) return e;
+        e = Full(path, out var dst);
+        if (e != WasiErrno.Success) return e;
+        try
+        {
+            bool srcLink = new FileInfo(src).LinkTarget != null;
+            if (!srcLink && Directory.Exists(src)) return WasiErrno.Perm;
+            if (!srcLink && !File.Exists(src)) return WasiErrno.NoEnt;
+            if (Exists(dst)) return WasiErrno.Exist;
+            File.CreateHardLink(dst, src);
+            return WasiErrno.Success;
+        }
+        catch (Exception ex) { return Errno(ex); }
+#else
+        return WasiErrno.NotSup;
+#endif
+    }
 
     public WasiErrno SetTimes(string path, ulong? accessTime, ulong? modifyTime)
     {

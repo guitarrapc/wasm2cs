@@ -16,7 +16,7 @@ namespace Wasm2Cs.Wasi;
 /// <para>
 /// Elsewhere calls use full paths of the host, checked before each call, so such a replacement
 /// can make one call land outside the root: give a guest a directory that only it changes. Hard
-/// links of the host are not supported there.
+/// links there use <c>File.CreateHardLink</c> (.NET 11), a path call as the others are.
 /// </para>
 /// </remarks>
 public sealed class HostFileSystem : IWasiPosixFileSystem, IDisposable

@@ -89,8 +89,8 @@ streams, and still no files but the preopens named.
   are refused too. On Linux `HostFileSystem` also holds the root open and works with
   `openat`-style calls that never follow a link, so a directory swapped for a link while
   the guest runs cannot lead out; there hard links work and inode numbers are the host's.
-  Elsewhere it uses full paths checked before each call: give a guest a directory that
-  nothing else changes while it runs.
+  Elsewhere it uses full paths checked before each call (hard links with .NET 11's
+  `File.CreateHardLink`): give a guest a directory that nothing else changes while it runs.
 - `proc_exit` throws `WasiExitException`, which `Run` turns into the exit code.
 - Every function is `virtual`, taking the guest's `LinearMemory` and its wasm arguments
   and returning the errno, so a host can derive from `WasiPreview1` and replace what it
