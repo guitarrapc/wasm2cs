@@ -17,13 +17,17 @@ public static unsafe class GuardTraps
 {
     private static readonly bool s_available = Install();
 
-    /// <summary>Whether a fault in a guarded memory becomes a trap. False on Windows, on 32-bit
-    /// hosts, and where the helper library was not built.</summary>
+    /// <summary>Whether a fault in a guarded memory becomes a trap: on 64-bit Linux, and in a
+    /// NativeAOT binary on macOS. False on Windows, on 32-bit hosts, under the JIT on macOS, and
+    /// where the helper library was not built.</summary>
     public static bool Available => s_available;
 
     private static bool Install()
     {
         if (!Environment.Is64BitProcess || !(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())) return false;
+        // On macOS the JIT's runtime (CoreCLR) takes hardware faults as Mach exceptions, before
+        // any signal handler; NativeAOT takes them as signals, as on Linux.
+        if (OperatingSystem.IsMacOS() && System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return false;
         try
         {
             return Native.wasm2cs_guard_install() == 0;
