@@ -1,0 +1,67 @@
+namespace Wasm2Cs.Wasi;
+
+/// <summary>
+/// What a guest gets of the host. The default (<c>new WasiConfig()</c>) gives it nothing: no
+/// arguments or environment, an empty stdin, a stdout and stderr that discard what is written,
+/// and no files. Host access is opt-in, one property at a time, or all at once with
+/// <see cref="FromHost"/>.
+/// </summary>
+public sealed class WasiConfig
+{
+    /// <summary>The arguments, the program name first. None by default.</summary>
+    public IReadOnlyList<string> Args { get; init; } = [];
+
+    /// <summary>The environment, as <c>NAME=value</c> strings. None by default.</summary>
+    public IReadOnlyList<string> Environment { get; init; } = [];
+
+    /// <summary>What the guest reads from fd 0; null reads end of file at once.</summary>
+    public Stream? Stdin { get; init; }
+
+    /// <summary>Where fd 1 writes to; null discards.</summary>
+    public Stream? Stdout { get; init; }
+
+    /// <summary>Where fd 2 writes to; null discards.</summary>
+    public Stream? Stderr { get; init; }
+
+    /// <summary>The directories the guest finds open at fd 3 and up, in this order. None by default.</summary>
+    public IReadOnlyList<WasiPreopen> Preopens { get; init; } = [];
+
+    /// <summary>
+    /// Sockets the guest finds open after the preopened directories, such as a listening socket
+    /// for it to accept connections on (<c>sock_accept</c>), or a connection. preview1 has no
+    /// call that opens a socket, so these are all the network the guest gets. None by default.
+    /// The <see cref="WasiPreview1"/> closes them when the guest closes them or when it is disposed.
+    /// </summary>
+    public IReadOnlyList<System.Net.Sockets.Socket> Sockets { get; init; } = [];
+
+    /// <summary>
+    /// The guest's clocks: <c>CLOCK_REALTIME</c> is its <see cref="TimeProvider.GetUtcNow"/>, the
+    /// monotonic and CPU time clocks count its timestamps from the creation of the
+    /// <see cref="WasiPreview1"/>, and <c>poll_oneoff</c> waits by its timers.
+    /// </summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>The source of <c>random_get</c>; null uses the host's cryptographic generator.</summary>
+    public Random? Random { get; init; }
+
+    /// <summary>
+    /// The host process's environment and standard streams, with <paramref name="args"/> as the
+    /// arguments. The guest gets no files unless <paramref name="preopens"/> names some.
+    /// </summary>
+    public static WasiConfig FromHost(IReadOnlyList<string> args, params IReadOnlyList<WasiPreopen> preopens)
+    {
+        var env = new List<string>();
+        foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
+            env.Add(e.Key + "=" + e.Value);
+        env.Sort(StringComparer.Ordinal);
+        return new WasiConfig
+        {
+            Args = args,
+            Environment = env,
+            Stdin = Console.OpenStandardInput(),
+            Stdout = Console.OpenStandardOutput(),
+            Stderr = Console.OpenStandardError(),
+            Preopens = preopens,
+        };
+    }
+}

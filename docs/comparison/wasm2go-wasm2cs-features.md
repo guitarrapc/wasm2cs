@@ -18,7 +18,7 @@
 | multi-memory | ❌ | ✅ | wasm2cs は multi-memory の spec テスト 48 本が通る |
 | memory64 | ✅ | ✅ | wasm2cs は 64-bit メモリを常に境界チェックする（ガード領域を使わない）。spec テスト 8 本が通る |
 | fixed-width SIMD (v128) | ✅ | ✅ | wasm2cs は `Vector128<byte>`。SIMD の spec テスト 58 本が通る。relaxed SIMD は両方とも未対応 |
-| threads / atomics / shared memory | ✅ | ✅ | wasm2go は wasi-threads をゴルーチンで実行する。wasm2cs は atomic 命令と wait/notify を提供し、スレッドを起こすのはホスト（wasi-threads の実装は同梱しない）。threads の spec テスト 4 本が通る |
+| threads / atomics / shared memory | ✅ | ✅ | wasm2go は wasi-threads をゴルーチンで実行する。wasm2cs は atomic 命令と wait/notify を提供し、wasi-threads は `--wasi` と `Wasm2Cs.Wasi.WasiThreads` で .NET のスレッドとして実行する。threads の spec テスト 4 本が通る |
 | 例外処理（旧 proposal: try/catch） | ✅ | ✅ | `try`/`catch`/`catch_all`/`rethrow`/`delegate`。wasm2cs は spec テスト（legacy 4 本）が通る |
 | 例外処理（exnref / try_table） | ❌ | ✅ | `try_table`、`throw_ref`、`exnref`、tag の import/export、旧仕様の `try`/`catch`/`delegate`。wasm2cs は spec テスト 12 本が通る |
 | tail calls | ❌ | ✅ | wasm2cs はトランポリンで実行し、`return_call_indirect` でモジュールをまたいでもスタックが伸びない |
@@ -41,7 +41,8 @@
 | デッドコード削除 | ✅（`-entry-exports`、`-keep-dead-funcs`） | ❌ |
 | 実行ステップ上限・割り込み | ✅（`-step-budget`、`Interrupt()`） | ❌ |
 | メモリの CoW スナップショット・fork | ✅ | ❌ |
-| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ❌（ホストが interface を実装する。cs-linux は必要な分だけ実装） |
+| WASI 実装の同梱 | ✅（preview1 全関数、POSIX 拡張、host アクセスは既定で拒否） | ✅（`Wasm2Cs.Wasi`、preview1 全 46 関数と wasi-threads、host アクセスは既定で拒否。`--wasi` で接続クラスを生成し、付けなければホストが interface を実装する。POSIX 拡張と memory64 のゲストはなし。詳細は [WASI の対比](wasm2go-wasm2cs-wasi.md)） |
+| WASI のファイルシステム | `HostFS(root)`（`os.Root`）、`NewMemFS` | `HostFileSystem(root)`（パス解決を自前で行い、root の外へのリンクを拒否）、`MemoryFileSystem`、独自の `IWasiFileSystem` |
 
 ## 安全性
 

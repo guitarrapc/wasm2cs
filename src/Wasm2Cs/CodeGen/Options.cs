@@ -53,6 +53,13 @@ public sealed class TranslateOptions
     /// </summary>
     public IReadOnlyList<string> TableCalls { get; set; } = [];
 
+    /// <summary>
+    /// Add the class <c>WasiImports</c>, which implements the module's <c>wasi_snapshot_preview1</c>
+    /// imports with <c>Wasm2Cs.Wasi.WasiPreview1</c> (the generated code then needs the
+    /// Wasm2Cs.Wasi library). Off by default: the host implements the interface itself.
+    /// </summary>
+    public bool Wasi { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

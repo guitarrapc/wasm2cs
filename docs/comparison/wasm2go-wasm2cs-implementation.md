@@ -52,5 +52,6 @@
 | --- | --- | --- |
 | import | import モジュールごとの interface（例 `EnvImports`）。関数 import のみ | import モジュールごとのネストした interface（例 `IUnkernel`）。メモリ・テーブル・global は `Imports` クラスのプロパティ |
 | export | メソッド。エラーを返すラッパーは mutable global を退避・復元して `recover` する | `[WasmExport("name")]` 付きのインスタンスメンバー |
+| WASI | import した preview1 関数の実装を生成コードと一緒に出力する（`wasip1_native_*.go`、OS ごとのビルド制約付き）。`NewWASI(WASIConfig)` → `NewWithWASI` | 実装は変換と無関係のライブラリ `Wasm2Cs.Wasi`（`WasiPreview1`、各関数は `LinearMemory` と wasm の引数を取って errno を返す virtual メソッド）。`--wasi` は生成 interface を実装して `m.Mem0` で転送する `WasiImports`（と wasi-threads の `WasiThreadsImports`）だけを生成する。型が preview1 と違う import は呼ぶと trap。詳細は [WASI の対比](wasm2go-wasm2cs-wasi.md) |
 | trap の表現 | 文字列の panic、`memoryOutOfBounds{}` | `WasmTrap`。.NET の例外（ゼロ除算、オーバーフロー、範囲外）は呼び出し側が `WasmTrap.From` で変換する |
 | 例外処理 | `panic(&wasmExc{...})` と保留フラグ | .NET の例外 `WasmException`（tag と値の配列）を投げる。`try_table` と旧 `try` は C# の `try`/`catch` にし、tag を例外フィルタ（`when`）で比べる。catch 節は値を分岐先の一時変数に入れて `goto` する。`exnref` は例外オブジェクトそのもの。旧 `delegate` は例外に行き先の try の id を書いて投げ直し、途中の try はフィルタで素通りさせる（呼び出し元への delegate は関数全体を try で囲んで id を消す）。trap は `WasmTrap` なので wasm の catch には掛からない。例外処理を含む関数はアウトライン化しない |

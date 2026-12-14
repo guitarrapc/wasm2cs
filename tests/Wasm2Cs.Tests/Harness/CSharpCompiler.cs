@@ -18,6 +18,7 @@ public static class CSharpCompiler
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
             .ToList();
         list.Add(MetadataReference.CreateFromFile(typeof(Wasm2Cs.Runtime.LinearMemory).Assembly.Location));
+        list.Add(MetadataReference.CreateFromFile(typeof(Wasm2Cs.Wasi.WasiPreview1).Assembly.Location));
         return [.. list];
     });
 
@@ -41,7 +42,12 @@ public static class CSharpCompiler
         }
         pe.Position = 0;
         var alc = new AssemblyLoadContext(assemblyName, isCollectible: true);
-        alc.Resolving += (ctx, name) => name.Name == "Wasm2Cs.Runtime" ? typeof(Wasm2Cs.Runtime.LinearMemory).Assembly : null;
+        alc.Resolving += (ctx, name) => name.Name switch
+        {
+            "Wasm2Cs.Runtime" => typeof(Wasm2Cs.Runtime.LinearMemory).Assembly,
+            "Wasm2Cs.Wasi" => typeof(Wasm2Cs.Wasi.WasiPreview1).Assembly,
+            _ => null,
+        };
         return alc.LoadFromStream(pe);
     }
 }

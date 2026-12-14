@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Wasm2Cs.Wasi</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>A WASI preview1 implementation for modules translated by wasm2cs. The guest gets nothing of the host unless the host opts in.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+  </ItemGroup>
+</Project>

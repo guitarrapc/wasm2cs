@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Wasm2Cs/Wasm2Cs.csproj" />
     <ProjectReference Include="../../src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+    <ProjectReference Include="../../src/Wasm2Cs.Wasi/Wasm2Cs.Wasi.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
