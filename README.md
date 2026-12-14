@@ -168,6 +168,7 @@ the sources in memory instead.
 | [WASI runtime](docs/wasi.md) | `WasiConfig` reference, file systems, wasi-threads, POSIX extension |
 | [Supported WebAssembly](docs/translation.md) | proposals supported, how the code is translated, the spec tests |
 | [Comparison with wasm2go](docs/comparison/README.md) | features, implementation and WASI, row by row (in Japanese) |
+| [GitHub Actions](docs/github-actions.md) | the workflows, `actions.lock`, and how to update an action |
 
 ## Development
 
