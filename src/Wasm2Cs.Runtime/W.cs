@@ -94,11 +94,33 @@ public static unsafe class W
 
     // ---- float helpers with wasm semantics ----
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float Nearest(float x) => MathF.Round(x, MidpointRounding.ToEven);
+    // Rounding: a NaN result must be quiet (arithmetic). Optimized code rounds in hardware, which
+    // quiets a signaling NaN, but where the JIT does not expand the call (Tier0, a delegate) it
+    // reaches the C library, and the macOS one returns a signaling NaN as is. x + x quiets it.
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Nearest(double x) => Math.Round(x, MidpointRounding.ToEven);
+    public static float Ceil(float x) => float.IsNaN(x) ? x + x : MathF.Ceiling(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Floor(float x) => float.IsNaN(x) ? x + x : MathF.Floor(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Trunc(float x) => float.IsNaN(x) ? x + x : MathF.Truncate(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Nearest(float x) => float.IsNaN(x) ? x + x : MathF.Round(x, MidpointRounding.ToEven);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Ceil(double x) => double.IsNaN(x) ? x + x : Math.Ceiling(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Floor(double x) => double.IsNaN(x) ? x + x : Math.Floor(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Trunc(double x) => double.IsNaN(x) ? x + x : Math.Truncate(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Nearest(double x) => double.IsNaN(x) ? x + x : Math.Round(x, MidpointRounding.ToEven);
 
     // NaN results must be quiet (arithmetic) NaNs: Math.Min/Max return a NaN operand as is, and
     // the JIT may fold float→double→float away, so these quiet them explicitly.

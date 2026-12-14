@@ -363,10 +363,10 @@ public static unsafe class Simd
     public static Vector128<byte> F32Max(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, W.Max);
     public static Vector128<byte> F32Pmin(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, static (x, y) => y < x ? y : x);
     public static Vector128<byte> F32Pmax(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, static (x, y) => x < y ? y : x);
-    public static Vector128<byte> F32Ceil(Vector128<byte> a) => LanesF32(a, MathF.Ceiling);
-    public static Vector128<byte> F32Floor(Vector128<byte> a) => LanesF32(a, MathF.Floor);
-    public static Vector128<byte> F32Trunc(Vector128<byte> a) => LanesF32(a, MathF.Truncate);
-    public static Vector128<byte> F32Nearest(Vector128<byte> a) => LanesF32(a, static x => MathF.Round(x, MidpointRounding.ToEven));
+    public static Vector128<byte> F32Ceil(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Ceiling(a.AsSingle()).AsByte() : LanesF32(a, W.Ceil);
+    public static Vector128<byte> F32Floor(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Floor(a.AsSingle()).AsByte() : LanesF32(a, W.Floor);
+    public static Vector128<byte> F32Trunc(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Truncate(a.AsSingle()).AsByte() : LanesF32(a, W.Trunc);
+    public static Vector128<byte> F32Nearest(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Round(a.AsSingle()).AsByte() : LanesF32(a, W.Nearest);
 
     public static Vector128<byte> F64Abs(Vector128<byte> a) => (a.AsUInt64() & Vector128.Create(0x7FFFFFFFFFFFFFFFul)).AsByte();
     public static Vector128<byte> F64Neg(Vector128<byte> a) => (a.AsUInt64() ^ Vector128.Create(0x8000000000000000ul)).AsByte();
@@ -379,10 +379,10 @@ public static unsafe class Simd
     public static Vector128<byte> F64Max(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, W.Max);
     public static Vector128<byte> F64Pmin(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, static (x, y) => y < x ? y : x);
     public static Vector128<byte> F64Pmax(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, static (x, y) => x < y ? y : x);
-    public static Vector128<byte> F64Ceil(Vector128<byte> a) => LanesF64(a, Math.Ceiling);
-    public static Vector128<byte> F64Floor(Vector128<byte> a) => LanesF64(a, Math.Floor);
-    public static Vector128<byte> F64Trunc(Vector128<byte> a) => LanesF64(a, Math.Truncate);
-    public static Vector128<byte> F64Nearest(Vector128<byte> a) => LanesF64(a, static x => Math.Round(x, MidpointRounding.ToEven));
+    public static Vector128<byte> F64Ceil(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Ceiling(a.AsDouble()).AsByte() : LanesF64(a, W.Ceil);
+    public static Vector128<byte> F64Floor(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Floor(a.AsDouble()).AsByte() : LanesF64(a, W.Floor);
+    public static Vector128<byte> F64Trunc(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Truncate(a.AsDouble()).AsByte() : LanesF64(a, W.Trunc);
+    public static Vector128<byte> F64Nearest(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Round(a.AsDouble()).AsByte() : LanesF64(a, W.Nearest);
 
     // ---- conversions ----
 
