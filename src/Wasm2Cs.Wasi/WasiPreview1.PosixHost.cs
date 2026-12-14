@@ -274,9 +274,6 @@ public partial class WasiPreview1
     }
 
     // A descriptor of the guest is no terminal.
-    private int Px_fd_ioctl(LinearMemory memory, Abi abi, int fd, int request, ulong arg) =>
-        Get(fd) == null ? Neg(WasiErrno.Badf) : Neg(WasiErrno.NoTty);
-
     // The guest keeps the numbers of its own C library.
     private int Px_host_numbering(LinearMemory memory, Abi abi) => 0;
 

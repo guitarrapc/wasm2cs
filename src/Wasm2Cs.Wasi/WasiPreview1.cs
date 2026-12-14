@@ -51,9 +51,9 @@ public partial class WasiPreview1 : IDisposable
         _args = [.. Config.Args.Select(Utf8Z)];
         _env = [.. Config.Environment.Select(Utf8Z)];
         _start = Config.TimeProvider.GetTimestamp();
-        _fds.Add(new StreamDescriptor(Config.Stdin ?? Stream.Null, null));
-        _fds.Add(new StreamDescriptor(null, Config.Stdout ?? Stream.Null));
-        _fds.Add(new StreamDescriptor(null, Config.Stderr ?? Stream.Null));
+        _fds.Add(StandardStream(new StreamDescriptor(Config.Stdin ?? Stream.Null, null) { HostFd = Config.HostStdioFd(Config.Stdin, 0) }));
+        _fds.Add(StandardStream(new StreamDescriptor(null, Config.Stdout ?? Stream.Null) { HostFd = Config.HostStdioFd(Config.Stdout, 1) }));
+        _fds.Add(StandardStream(new StreamDescriptor(null, Config.Stderr ?? Stream.Null) { HostFd = Config.HostStdioFd(Config.Stderr, 2) }));
         foreach (var p in Config.Preopens)
             if (p.FileSystem is HostFileSystem { Errors: null } host) host.Errors = Config.Errors;
         foreach (var p in Config.Preopens)
@@ -230,6 +230,8 @@ public partial class WasiPreview1 : IDisposable
         public WasiFileType Kind = WasiFileType.CharacterDevice;
         /// <summary>Whether the descriptor's close disposes the streams (a pipe's ends).</summary>
         public bool Owned;
+        /// <summary>The host's descriptor of the stream, of a standard stream of <see cref="WasiConfig.FromHost"/>; -1 for none.</summary>
+        public int HostFd = -1;
         public override WasiFileType Type => Kind;
 
         /// <summary>
@@ -327,7 +329,9 @@ public partial class WasiPreview1 : IDisposable
         public readonly IWasiFile File = file;
         public readonly bool CanRead = canRead, CanWrite = canWrite;
         public ulong Position;
-        public override WasiFileType Type => WasiFileType.RegularFile;
+        /// <summary>The type the guest sees: a regular file, or a character device (a terminal, <c>/dev/null</c>).</summary>
+        public WasiFileType Kind = WasiFileType.RegularFile;
+        public override WasiFileType Type => Kind;
     }
 
     private sealed class DirectoryDescriptor(IWasiFileSystem fs, string path, string? preopen) : Descriptor

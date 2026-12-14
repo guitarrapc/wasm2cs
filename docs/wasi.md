@@ -27,6 +27,7 @@ Contents:
 - [Children, fork and exec](#children-fork-and-exec)
 - [Host databases and numbering](#host-databases-and-numbering)
 - [File locks and FIFOs](#file-locks-and-fifos)
+- [Terminals](#terminals)
 - [Threads and memory64](#threads-and-memory64)
 
 ## Quick start
@@ -266,6 +267,21 @@ each other, closing any descriptor of the file lets go of the
 instance's locks of it, and a wait ends with `EINTR` too. Neither
 kind excludes other processes of the host. Pipes and FIFOs (`mkfifo`)
 work.
+
+## Terminals
+
+On Linux (x64, arm64 and the other architectures that number terminal
+requests as asm-generic does), `tcgetattr`, `tcsetattr`, the window size
+(`TIOCGWINSZ`, `TIOCSWINSZ`), `tcflush`, `tcdrain` and the pseudo-terminal
+requests (`TIOCGPTN`, `TIOCSPTLCK`) are made of the host's terminal as the
+guest makes them. A descriptor is a terminal when the host's descriptor
+behind it is one: a standard stream of `WasiConfig.FromHost`, a
+`FileStream`, or a character device opened in a host directory (`/dev/ptmx`,
+`/dev/pts/N`; opened with `O_NOCTTY`). Such a descriptor is a character
+device that cannot seek, so `isatty` is true. Job control requests
+(`TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCSCTTY`) fail with `ENOTTY`, as the
+guest has no session of the host's. Elsewhere, and for any other
+descriptor, the requests fail with `ENOTTY`.
 
 ## Threads and memory64
 

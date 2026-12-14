@@ -177,6 +177,13 @@ public partial class WasiPreview1
         e = mode is { } m && dir.Fs is IWasiPosixFileSystem px ? px.OpenFile(p, flags, m, out file) : dir.Fs.OpenFile(p, flags, out file);
         if (e != WasiErrno.Success) return E(e);
         var fdesc = new FileDescriptor(file!, (flags & WasiOpenFlags.Read) != 0, write) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
+        if (file!.Stat(out var opened0) == WasiErrno.Success && opened0.Type == WasiFileType.CharacterDevice)
+        {
+            // A device has no offsets: wasi-libc's isatty asks for a character device that
+            // cannot seek.
+            fdesc.Kind = WasiFileType.CharacterDevice;
+            fdesc.RightsBase &= ~NoSeekRights;
+        }
         opened = Add(fdesc);
         return Success;
     }

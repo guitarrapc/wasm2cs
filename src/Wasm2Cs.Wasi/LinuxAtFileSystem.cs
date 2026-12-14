@@ -34,7 +34,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
     // O_DIRECTORY and O_NOFOLLOW are those of arm and arm64; x86 and x64 have the generic ones.
     private static readonly bool s_arm = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm;
     private const int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200;
-    private const int O_CLOEXEC = 0x80000, O_PATH = 0x200000;
+    private const int O_NOCTTY = 0x100, O_CLOEXEC = 0x80000, O_PATH = 0x200000;
     private static readonly int O_DIRECTORY = s_arm ? 0x4000 : 0x10000;
     private static readonly int O_NOFOLLOW = s_arm ? 0x8000 : 0x20000;
     private const int AT_SYMLINK_NOFOLLOW = 0x100, AT_REMOVEDIR = 0x200, AT_EMPTY_PATH = 0x1000;
@@ -335,10 +335,13 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
             if ((flags & WasiOpenFlags.Create) != 0) f |= O_CREAT;
             if ((flags & WasiOpenFlags.Exclusive) != 0) f |= O_EXCL;
             if ((flags & WasiOpenFlags.Truncate) != 0) f |= O_TRUNC;
-            int fd = Open(dirfd, name, f | O_NOFOLLOW | O_CLOEXEC, mode & 0xFFF); // less the process's umask
+            // A terminal the guest opens never becomes the controlling terminal of the host's process.
+            int fd = Open(dirfd, name, f | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, mode & 0xFFF); // less the process's umask
             if (fd < 0) return LastErrno();
-            // A directory opens for reading: it is no regular file. A FIFO is read and written as one.
-            if (StatAt(fd, "", AT_EMPTY_PATH, out var st) != WasiErrno.Success || (st.Type != WasiFileType.RegularFile && !IsFifo(fd)))
+            // A directory opens for reading: it is no regular file. A FIFO and a character device
+            // (a terminal, /dev/null) are read and written as streams.
+            if (StatAt(fd, "", AT_EMPTY_PATH, out var st) != WasiErrno.Success
+                || (st.Type != WasiFileType.RegularFile && st.Type != WasiFileType.CharacterDevice && !IsFifo(fd)))
             {
                 close(fd);
                 return st.Type == WasiFileType.Directory ? WasiErrno.IsDir : WasiErrno.Inval;
@@ -603,8 +606,10 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
     }
 
     /// <summary>An open file: a regular one, read and written at offsets, or a FIFO (<paramref name="stream"/>), which has none.</summary>
-    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle, bool stream) : IWasiPosixFile
+    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle, bool stream) : IWasiPosixFile, IWasiHostHandle
     {
+        public SafeFileHandle Handle => handle;
+
         private int Fd => (int)handle.DangerousGetHandle();
 
         public WasiErrno Read(Span<byte> buffer, ulong offset, out int read)
