@@ -60,14 +60,17 @@ public sealed unsafe class LinearMemory : IDisposable
     /// Pages of address space to reserve (no larger than <paramref name="maxPages"/>); growth past it fails.
     /// Null reserves the whole <paramref name="maxPages"/>.
     /// </param>
-    /// <param name="guarded">Reserve the 4 GiB guard region after the memory (see remarks). Not for 64-bit memories.</param>
+    /// <param name="guarded">
+    /// Reserve a guard after the memory (see remarks). A 64-bit memory is guarded past its
+    /// reservation (<see cref="Limit"/>): the code compares an address with the limit, and the
+    /// guard covers the offset and width.
+    /// </param>
     /// <param name="is64">
     /// A memory64 memory, addressed with 64-bit addresses: up to 2^48 pages. Without
     /// <paramref name="reservePages"/> it reserves no more than <see cref="DefaultReserve64Pages"/>.
     /// </param>
     public LinearMemory(ulong initialPages, ulong? maxPages = null, ulong? reservePages = null, bool guarded = false, bool shared = false, bool is64 = false)
     {
-        if (is64 && guarded) throw new ArgumentException("a 64-bit memory cannot be guarded", nameof(guarded));
         if (guarded && !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException("a guarded memory needs a 64-bit process: translate the module with --bounds-checks");
         ulong limit = is64 ? MaxPages64 : 65536;
@@ -81,7 +84,7 @@ public sealed unsafe class LinearMemory : IDisposable
         _reserved = reserve;
         // A guarded memory reserves the whole 32-bit range and the guard even when its maximum is
         // smaller: generated code does not check addresses against the maximum.
-        ulong total = guarded ? GuardedReservation : reserve;
+        ulong total = !guarded ? reserve : is64 ? reserve + GuardSize : GuardedReservation;
         if (total == 0) total = PageSize;
         _base = (byte*)Native.Reserve(total);
         if (_base == null) throw new OutOfMemoryException($"cannot reserve {total} bytes of address space for linear memory");
@@ -96,6 +99,17 @@ public sealed unsafe class LinearMemory : IDisposable
     }
 
     private readonly ulong _total;
+
+    /// <summary>
+    /// The bytes of address space the memory may grow into: it never grows past them. A guarded
+    /// 64-bit memory's code traps on an address at or past this, and the guard after it covers an
+    /// access's offset and width.
+    /// </summary>
+    public ulong Limit => _reserved;
+
+    /// <summary>The guard after a guarded 64-bit memory's <see cref="Limit"/>: an access whose
+    /// offset plus width is at most this needs one compare of its address.</summary>
+    public const ulong Guard64 = GuardSize;
     private int _guardSlot = -1;
 
     /// <summary>Grows the memory by <paramref name="deltaPages"/>; returns the old size in pages, or -1.</summary>

@@ -142,6 +142,27 @@ public static unsafe class W
         return mem.Base + ea;
     }
 
+    /// <summary>
+    /// The address of an access to a guarded 64-bit memory at <paramref name="mem"/> whose
+    /// reservation ends at <paramref name="limit"/>: one compare of the address, the guard covering
+    /// the offset and width; an access past the committed size faults in the guard or the
+    /// reservation, and the fault is the trap.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte* Ea64G(byte* mem, ulong limit, ulong addr, ulong offset, ulong size)
+    {
+        if (offset + size <= LinearMemory.Guard64)
+        {
+            if (addr >= limit) Trap(WasmTrap.MemoryOutOfBounds);
+        }
+        else
+        {
+            ulong ea = addr + offset;
+            if (ea < addr || size > limit || ea > limit - size) Trap(WasmTrap.MemoryOutOfBounds);
+        }
+        return mem + addr + offset;
+    }
+
     private static bool InBounds(ulong addr, ulong n, ulong size) => n <= size && addr <= size - n;
 
     public static void Fill(LinearMemory mem, ulong dst, int value, ulong n)

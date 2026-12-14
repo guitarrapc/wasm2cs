@@ -39,7 +39,13 @@ code instead, in three layers.
   instance's reservation. Translate with `--bounds-checks` to get the
   trap there instead, from a check on every access (`W.Ea`); a 32-bit
   host has no room for the reservation and needs it too.
-- **memory64**: always bounds checked, whatever the flags.
+- **memory64**: a 64-bit address can jump over any guard, so each access
+  compares its address once with the memory's reservation limit
+  (`LinearMemory.Limit`, at most 64 GiB by default). A 4 GiB + 64 KiB
+  guard after the reservation covers the offset and width; an offset
+  larger than that gets an exact check (`W.Ea64G`). With
+  `--bounds-checks`, every access is checked against the current size
+  (`W.Ea64`).
 - **`memory.grow`** commits pages in place. The memory never moves and
   never grows past the limit.
 

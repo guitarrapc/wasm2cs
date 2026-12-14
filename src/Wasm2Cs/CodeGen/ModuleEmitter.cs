@@ -572,7 +572,7 @@ public sealed class ModuleEmitter
             {
                 case ExternalKind.Memory:
                     sb.Append($"        Mem{idx} = imports.{prop} ?? throw new ArgumentException(\"missing memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
-                    if (!Options.BoundsChecks && !imp.Memory!.Is64)
+                    if (!Options.BoundsChecks)
                         sb.Append($"        if (!Mem{idx}.Guarded) throw new ArgumentException(\"the module was translated without bounds checks and needs a guarded LinearMemory\", nameof(imports));\n");
                     sb.Append($"        if (Mem{idx}.Pages < {imp.Memory!.Min}UL || Mem{idx}.MaxPages > {imp.Memory.Max ?? (imp.Memory.Is64 ? LinearMemory64Max : 65536)}UL || Mem{idx}.Is64 != {imp.Memory.Is64.ToString().ToLowerInvariant()} || Mem{idx}.Shared != {imp.Memory.Shared.ToString().ToLowerInvariant()}) throw new ArgumentException(\"incompatible memory import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     break;
@@ -594,7 +594,7 @@ public sealed class ModuleEmitter
             var l = m.Memories[i];
             int memIdx = m.ImportedMemoryCount + i;
             string share = Options.Wasi && l.Shared ? $"shareMemoriesOf?.Mem{memIdx} ?? " : "";
-            sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks && !l.Is64).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
+            sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
         for (int i = m.ImportedTagCount; i < m.TotalTagCount; i++)
             sb.Append($"        Tag{i} = new Tag({TypeIdField(m.TagTypeOf(i))});\n");

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    Guard traps in a NativeAOT single binary: scripts/aot-smoke.sh translates smoke.wat into
+    Guard traps in a NativeAOT single binary: scripts/aot-smoke.sh translates smoke.wat and smoke64.wat into
     Generated/ without bounds checks, publishes this project with PublishAot and runs the binary
     alone, without libwasm2cs_guard.so beside it.
   -->
