@@ -88,6 +88,13 @@ public sealed class WasiConfig
     /// </summary>
     public IWasiIpc? Ipc { get; init; }
 
+    /// <summary>
+    /// Makes the guest's raw <c>syscall(2)</c>. Null (the default): <c>sys_syscall</c> returns
+    /// ENOSYS. <see cref="WasiSyscalls.Host"/> gives the guest the host's kernel, which escapes
+    /// every other limit of this configuration: only for a guest that is trusted with it.
+    /// </summary>
+    public IWasiSyscalls? Syscalls { get; init; }
+
     /// <summary>What <c>uname</c> and <c>gethostname</c> report; null, the default, fails them (<c>ENOSYS</c>). <see cref="WasiSystem.Host"/> is the host's.</summary>
     public WasiSystem? System { get; init; }
 

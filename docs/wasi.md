@@ -99,6 +99,7 @@ gives it:
 | `Identity` | `getpid`, `getuid`, `getgroups`, ... | supplied by the embedder |
 | `ProcessChanges` | `setuid` family, `setgroups`, `setpriority` | `WasiProcessChanges.GuestOnly`, or the embedder's |
 | `Ipc` | System V message queues, semaphores, shared memory | `WasiIpc.Host` |
+| `Syscalls` | the raw `syscall(2)` | `WasiSyscalls.Host` |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |
@@ -235,7 +236,20 @@ segment over the guest's own memory, at an address on a host page
 boundary that the guest has set aside, and `shmdt` leaves zero pages
 there. A blocking `semop` or `msgrcv` is not interrupted by a signal.
 
-The raw `syscall` is not implemented (`ENOSYS`).
+## Raw system calls (`Syscalls`)
+
+`syscall(2)` reaches the `IWasiSyscalls` in `Syscalls`, and returns
+`ENOSYS` without one. Numbers are the Linux ABI's (asm-generic, as on
+arm64) on every host. `WasiSyscalls.Host` makes the call as the
+host's call of the same name: as it is on Linux arm64, through a
+table on Linux x64 (as wasm2go's `HostSyscalls`), and not at all
+elsewhere. Arguments the guest marks as pointers become host
+addresses of its bytes; nothing else is translated, and the call acts
+on the host process, past every other limit of `WasiConfig`, so give
+it only to a guest you trust with the host. A forked guest gets only
+the calls that need no state of the process (`clock_gettime` of a
+clock that is not a CPU-time one, `uname`, `getrandom` and a few
+more).
 
 ## File locks and FIFOs
 
