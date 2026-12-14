@@ -9,7 +9,7 @@ WASI の実装（wasm2go が生成コードと一緒に出す `WasiStubs`、wasm
 | `wasi_snapshot_preview1` | WASI preview1 の 46 関数。wasi-sdk などの標準の wasi-libc が使う | ✅ 全関数 | ✅ 全関数 |
 | `wasi.thread-spawn` | wasi-threads。`wasm32-wasip1-threads` の pthreads が使う | ✅ ゴルーチン | ✅ .NET のスレッド |
 | `wasip1_posix_extension` | wasm2go 独自の POSIX 拡張 ABI（約 90 関数）。この ABI で作った libc のゲストだけが使う | ✅ | ❌（下の「POSIX 拡張」） |
-| memory64 のゲスト | ポインタが i64 の WASI（各関数の `*64` 版） | ✅ | ❌ 型が違う import は呼ぶと trap |
+| memory64 のゲスト | 引数をすべて i64 に広げた WASI（各関数の `*64` 版）。ポインタと `__wasi_size_t` は 8 バイト | ✅ | ✅ `fd_write64` などの `*64` 版。iovec は 16 バイト、prestat の名前の長さは 8 バイト目から |
 
 ## preview1 の関数
 
@@ -28,7 +28,7 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | `fd_fdstat_get` | ✅ | |
 | `fd_fdstat_set_flags` | ✅ | `APPEND` と `NONBLOCK`（ソケット）が効く |
 | `fd_fdstat_set_rights` | ✅ | 権利を減らすことだけ許す。権利による操作の制限はしない（wasm2go も同じ） |
-| `fd_filestat_get` | ✅ | ホスト FS の inode はパスのハッシュ（.NET が inode を返さないため）。wasm2go はホストの値 |
+| `fd_filestat_get` | ✅ | ホスト FS は Linux ではホストの inode、デバイス、リンク数（`statx`）。他の OS では inode はパスのハッシュ |
 | `fd_filestat_set_size` | ✅ | |
 | `fd_filestat_set_times` | ✅ | stdio には何もしない |
 | `fd_pread` / `fd_pwrite` | ✅ | |
@@ -39,7 +39,7 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | `fd_seek` / `fd_tell` | ✅ | |
 | `path_create_directory` | ✅ | |
 | `path_filestat_get` / `path_filestat_set_times` | ✅ | |
-| `path_link` | 🟡 | `MemoryFileSystem` は ✅。`HostFileSystem` は `ENOTSUP`（.NET にハードリンクの API がない） |
+| `path_link` | ✅ | `MemoryFileSystem` と Linux の `HostFileSystem`（`linkat`）。他の OS の `HostFileSystem` は `ENOTSUP`（.NET にハードリンクの API がない） |
 | `path_open` | ✅ | `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_DIRECTORY`、`APPEND`、リンクを辿らない指定 |
 | `path_readlink` / `path_symlink` | ✅ | 絶対パスを指すリンクは辿らない（`ENOTCAPABLE`） |
 | `path_remove_directory` / `path_unlink_file` / `path_rename` | ✅ | |
@@ -74,7 +74,7 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | --- | --- | --- |
 | 置き場所 | import した関数の実装を生成コードと一緒に出す（`wasip1_native_*.go`、OS ごとのビルド制約） | 変換と無関係のライブラリ `Wasm2Cs.Wasi`。`--wasi` は生成 interface を実装する `WasiImports` / `WasiThreadsImports` だけを出す |
 | 生成コードの依存 | Go の標準ライブラリのみ | `--wasi` を付けたときだけ `Wasm2Cs.Wasi` に依存 |
-| ホスト FS の閉じ込め | `os.Root`（openat 系。途中でリンクに差し替えられても外に出ない） | `WasiPreview1` がパスとリンクを 1 段ずつ解決して root の外を拒否し、ホストへは完全なパスで渡す。解決と操作の間に root 内をリンクに差し替えられると外に出られる（ドキュメントに注意書き） |
+| ホスト FS の閉じ込め | `os.Root`（openat 系。途中でリンクに差し替えられても外に出ない） | `WasiPreview1` がパスとリンクを 1 段ずつ解決して root の外を拒否する。そのうえで Linux（x64、arm64）では root の記述子を持ち、`openat(O_NOFOLLOW)` で 1 段ずつ辿って `*at` 系の呼び出しで操作するので、途中をリンクに差し替えられても外に出ない（`HostFileSystem.DescriptorRelative`）。他の OS は完全なパスで渡すため、解決と操作の間の差し替えには弱い |
 | stdin の poll | OS の poll | 最初に poll されたときから別スレッドで先読みし、データか EOF の有無で判定 |
 | wasi-threads | スレッドごとにモジュールを複製し、ゴルーチンで `wasi_thread_start` | スレッドごとに新しいインスタンス（共有メモリは呼び出し元と同じものを使う）を作り、.NET のスレッド（既定 8 MiB のスタック）で `wasi_thread_start`。どれかのスレッドの `exit`、シグナル、trap でゲスト全体を終える。`Run` はすぐ返り、他のスレッドは次の WASI 呼び出しで終わる |
 | 終了の伝え方 | `WasiExitError`、`WasiSignalError` の panic | `WasiExitException`、`WasiSignalException`。`Run` が終了コードにする |
@@ -82,7 +82,7 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 
 ## POSIX 拡張（wasm2cs は未対応）
 
-`wasip1_posix_extension` は wasm2go 独自の import モジュールで、標準の wasi-libc は使いません。この ABI に合わせた libc でビルドしたゲストだけが import します。
+`wasip1_posix_extension` は wasm2go 独自の import モジュールで、標準の wasi-libc は使いません。この ABI に合わせた libc でビルドしたゲストだけが import します。wasm2go のリポジトリにもその libc は含まれておらず、テストは手書きの WAT です。そのため wasm2cs では、この ABI を使う実際のゲスト（libc）が用意できた時点で、それを使って検証しながら実装する方針です。
 
 | 分類 | 主な関数 | 数 |
 | --- | --- | --- |
@@ -103,9 +103,9 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | preopen したソケット | ✅ | |
 | `poll_oneoff` の実際の待ち（stdin、ソケット） | ✅ | |
 | wasi-threads | ✅ | |
-| memory64 のゲスト（`*64` 版） | ❌ | 64-bit アドレスで各関数を受ける版が必要 |
+| memory64 のゲスト（`*64` 版） | ✅ | |
 | シグナルでの `EINTR`（ホストから guest への通知） | ❌ | preview1 だけではハンドラがないため、POSIX 拡張と一緒に検討 |
-| ホスト FS の openat 相当の閉じ込め | ❌ | .NET に API がない。Linux/macOS なら P/Invoke で可能 |
-| ホストのハードリンク | ❌ | 同上 |
+| ホスト FS の openat 相当の閉じ込め | 🟡 | Linux は ✅（libc の `*at` を P/Invoke）。macOS と Windows は未対応 |
+| ホストのハードリンク | 🟡 | Linux は ✅。macOS と Windows は未対応 |
 | `Errors`（ホストのエラーの通知） | ❌ | |
-| POSIX 拡張 | ❌ | 使うゲスト（独自の libc）がないと意味がないため、必要になったら着手 |
+| POSIX 拡張 | ❌ | 下記の理由で保留 |
