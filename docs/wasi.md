@@ -81,7 +81,7 @@ gives it:
 | `Identity` | pid 1, parent 0, user and group 0, no supplementary groups |
 | Clocks | the system's; monotonic and CPU time count from the `WasiPreview1`'s creation |
 | `random_get` | the host's cryptographic generator |
-| `Users`, `System`, `Syslog` | none: a lookup finds nobody, `uname` and `syslog` fail with `ENOSYS` |
+| `Users`, `System`, `Services`, `Syslog` | none: a lookup finds nobody, `uname` and `syslog` fail with `ENOSYS` |
 | Time zone | UTC |
 
 ## `WasiConfig` at a glance
@@ -103,6 +103,7 @@ gives it:
 | `Errors` | host errors the guest's call cannot be given (EIO, failures on the runtime's threads) | a delegate of the embedder (logging) |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
+| `Services` | `getservbyname`, `getservbyport` | `WasiServices.Host()` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |
 | `TimeZone` | the zone of a guest with no `TZ` | `TimeZoneInfo.Local` |
 | `TimeProvider` | `CLOCK_REALTIME`, the monotonic clocks, `poll_oneoff` waits | `TimeProvider.System` |
@@ -223,6 +224,7 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
 |---|---|
 | `Users` | the user and group database (`WasiUserDatabase` of `WasiUser` and `WasiGroup`, with overridable lookups) |
 | `System` | `uname` and `gethostname` (`WasiSystem.Host()` for the host's) |
+| `Services` | `getservbyname` and `getservbyport` (`IWasiServices`; `WasiServices.Host()` reads `/etc/services` anew for each lookup, `WasiServices.Of(...)` holds a list) |
 | `Syslog` | each `WasiSyslogMessage` of the guest's `syslog` |
 | `TimeZone` | the guest's local time when it names no `TZ` |
 

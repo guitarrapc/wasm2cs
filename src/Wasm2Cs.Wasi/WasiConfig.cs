@@ -111,6 +111,13 @@ public sealed class WasiConfig
     /// <summary>The user and group database (<c>getpwnam</c>, <c>getgrgid</c>, <c>getpwent</c>, ...); null, the default, finds nobody.</summary>
     public WasiUserDatabase? Users { get; init; }
 
+    /// <summary>
+    /// The services database of <c>getservbyname</c> and <c>getservbyport</c>; null, the default,
+    /// finds no service (<c>ENOENT</c>). <see cref="WasiServices.Host"/> is the host's
+    /// <c>/etc/services</c>.
+    /// </summary>
+    public IWasiServices? Services { get; init; }
+
     /// <summary>The system logger of <c>openlog</c> and <c>syslog</c>; null, the default, fails them (<c>ENOSYS</c>).</summary>
     public Action<WasiSyslogMessage>? Syslog { get; init; }
 

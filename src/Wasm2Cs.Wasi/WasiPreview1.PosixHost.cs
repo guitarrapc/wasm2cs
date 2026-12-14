@@ -315,6 +315,33 @@ public partial class WasiPreview1
     }
 
     // The services database: none.
-    private int Px_sock_service(LinearMemory memory, Abi abi, ulong namePtr, int nameLen, int port, int byPort, ulong protoPtr, int protoLen, ulong bufPtr, int bufLen, ulong neededPtr) =>
-        Neg(WasiErrno.NoEnt);
+    // getservbyname and getservbyport: the record is the port (u32), the name, the protocol,
+    // the number of aliases (u32) and the aliases.
+    private int Px_sock_service(LinearMemory memory, Abi abi, ulong namePtr, int nameLen, int port, int byPort, ulong protoPtr, int protoLen, ulong bufPtr, int bufLen, ulong neededPtr)
+    {
+        if (nameLen < 0 || protoLen < 0
+            || !TryReadString(memory, namePtr, (ulong)nameLen, out var name)
+            || !TryReadString(memory, protoPtr, (ulong)protoLen, out var proto))
+            return Neg(WasiErrno.Fault);
+        if (Config.Services is not { } services) return Neg(WasiErrno.NoEnt);
+        WasiService? entry;
+        try
+        {
+            entry = byPort != 0 ? services.ServiceByPort(port, proto) : services.ServiceByName(name, proto);
+        }
+        catch (Exception e)
+        {
+            var errno = PathHostFileSystem.Errno(e);
+            if (errno == WasiErrno.Io) Report("sock_service", e);
+            return Neg(errno);
+        }
+        if (entry == null) return Neg(WasiErrno.NoEnt);
+        var rec = new List<byte>();
+        AppendU32(rec, (uint)entry.Port);
+        AppendString(rec, entry.Name);
+        AppendString(rec, entry.Proto);
+        AppendU32(rec, (uint)entry.Aliases.Count);
+        foreach (var alias in entry.Aliases) AppendString(rec, alias);
+        return WriteRecord(memory, rec.ToArray(), bufPtr, bufLen, neededPtr);
+    }
 }

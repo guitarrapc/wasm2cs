@@ -48,6 +48,49 @@ public sealed unsafe class WasiPosixHostTests : IDisposable
         Assert.Equal(0, w.host_numbering(_mem));
         Assert.Equal(Neg(WasiErrno.NoTty), w.fd_ioctl(_mem, 1, 0x5401, 0));
         Assert.Equal(Neg(WasiErrno.NoSys), w.proc_fork(_mem, 0));
+        Assert.Equal(Neg(WasiErrno.NoEnt), w.sock_service(_mem, 0, Str(0, "http"), 0, 0, 100, Str(100, "tcp"), 1000, 512, 200));
+    }
+
+    [Fact]
+    public void ServicesByNameAliasAndPort()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, """
+                # comment
+                http		80/tcp		www www-http  # WorldWideWeb HTTP
+                bogus
+                domain		53/udp
+                domain		53/tcp
+                """);
+            var skipped = new List<(string, Exception)>();
+            using var w = new WasiPreview1(new WasiConfig { Services = WasiServices.File(file, (op, e) => skipped.Add((op, e))) });
+
+            Assert.Equal(Neg(WasiErrno.Range), w.sock_service(_mem, 0, Str(0, "www"), 0, 0, 100, 0, 1000, 8, 200));
+            int needed = (int)U32(200);
+            Assert.Equal(0, w.sock_service(_mem, 0, Str(0, "www"), 0, 0, 100, 0, 1000, needed, 200));
+            Assert.Equal(80u, U32(1000));
+            Assert.Equal(["http", "tcp"], Strings(1004, 2));
+            int at = 1004 + 4 + 4 + 4 + 3;
+            Assert.Equal(2u, U32(at));
+            Assert.Equal(["www", "www-http"], Strings(at + 4, 2));
+            Assert.Empty(skipped); // found before the bad line
+
+            Assert.Equal(0, w.sock_service(_mem, 0, 0, 53, 1, 100, Str(100, "tcp"), 1000, 512, 200));
+            Assert.Equal(53u, U32(1000));
+            Assert.Equal(["domain", "tcp"], Strings(1004, 2));
+            Assert.Equal(0u, U32(1004 + 4 + 6 + 4 + 3));
+            Assert.Equal("ServiceByPort", Assert.Single(skipped).Item1);
+            Assert.Equal(0, w.sock_service(_mem, 0, 0, 53, 1, 100, 0, 1000, 512, 200));
+            Assert.Equal(["domain", "udp"], Strings(1004, 2));
+            Assert.Equal(Neg(WasiErrno.NoEnt), w.sock_service(_mem, 0, 0, 53, 1, 100, Str(100, "sctp"), 1000, 512, 200));
+            Assert.Equal(Neg(WasiErrno.NoEnt), w.sock_service(_mem, 0, Str(0, "gopher"), 0, 0, 100, 0, 1000, 512, 200));
+        }
+        finally { File.Delete(file); }
+
+        using var gone = new WasiPreview1(new WasiConfig { Services = WasiServices.File(file) });
+        Assert.Equal(Neg(WasiErrno.NoEnt), gone.sock_service(_mem, 0, Str(0, "http"), 0, 0, 100, 0, 1000, 512, 200));
     }
 
     [Fact]
