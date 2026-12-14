@@ -119,7 +119,11 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
             // The command starts in the host directory of the guest's working directory.
             int code = w.Run(() => w.proc_exec(_mem, CStr("/bin/sh"), Argv("/bin/sh", "-c", "pwd; exit 7"), 0, CStr("/")));
             Assert.Equal(7, code);
-            Assert.Equal(Path.GetFullPath(dir), Encoding.UTF8.GetString(stdout.ToArray()).TrimEnd('\n'));
+            string pwd = Encoding.UTF8.GetString(stdout.ToArray()).TrimEnd('\n');
+            // macOS's temporary directory is under /var, a link to /private/var: the command is
+            // in the directory's real path.
+            if (OperatingSystem.IsMacOS() && pwd.StartsWith("/private/", StringComparison.Ordinal)) pwd = pwd["/private".Length..];
+            Assert.Equal(Path.GetFullPath(dir), pwd);
         }
         finally
         {

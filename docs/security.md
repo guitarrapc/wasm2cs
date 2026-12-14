@@ -33,8 +33,12 @@ code instead, in three layers.
   process on such a fault, so the native helper `wasm2cs_guard` hands
   the runtime a null dereference in its place, which the entry point
   recognizes. It is built with Wasm2Cs.Runtime and, for NativeAOT,
-  linked into the binary (`Wasm2Cs.Runtime.Aot.targets`).
-- **Faults end the process** on Windows, or without the helper
+  linked into the binary (`Wasm2Cs.Runtime.Aot.targets`). This works
+  on 64-bit Linux (JIT and NativeAOT) and in NativeAOT binaries on macOS
+  (x64 and arm64).
+- **Faults end the process** on Windows, under the JIT on macOS (its
+  runtime takes faults as Mach exceptions, before any signal handler),
+  or without the helper
   (`GuardTraps.Available` is false): the access is still confined to the
   instance's reservation. Translate with `--bounds-checks` to get the
   trap there instead, from a check on every access (`W.Ea`); a 32-bit

@@ -22,6 +22,14 @@ public sealed class GuardTests
     ];
 
     [Fact]
+    public void GuardTrapsAreAvailableWhereCiExpectsThem()
+    {
+        // CI sets this on 64-bit Linux and macOS, where the helper must load and install.
+        if (Environment.GetEnvironmentVariable("WASM2CS_EXPECT_GUARD_TRAPS") == "1")
+            Assert.True(GuardTraps.Available);
+    }
+
+    [Fact]
     public void GuardedByDefault()
     {
         var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "G", ClassName = "M" });

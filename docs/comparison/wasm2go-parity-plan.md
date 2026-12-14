@@ -88,7 +88,7 @@ A prototype that works without it:
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
 | 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (this PR); WASI `fork` planned |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
-| 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | planned |
+| 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (this PR); the JIT on macOS and Windows planned |
 
 ### 2. Guard pages that trap
 
@@ -119,6 +119,14 @@ Next:
 - Package the libraries per RID (linux-x64, linux-arm64, osx-x64,
   osx-arm64) in LinuxWasm2Cs, with the targets as `buildTransitive`.
 - Windows: a vectored exception handler could do the same.
+- macOS (done for NativeAOT): NativeAOT takes faults as signals there
+  too, but only SIGSEGV, and macOS reports an access to a `PROT_NONE`
+  page as SIGBUS: the helper shows a guest fault to the runtime as
+  SIGSEGV. CI runs the NativeAOT smoke on macos-latest (arm64); the
+  Intel image has no wabt bottle. Under the JIT, CoreCLR takes faults as Mach exceptions
+  on a thread-level port before any signal: `GuardTraps.Available` is
+  false there. Making it trap would need a Mach exception port of our
+  own that forwards to the runtime's with the address cleared.
 - ~~memory64: one compare with a constant limit, the guard covering the
   offset and width, as wasm2go does.~~ Done: a guarded memory64 reserves
   its limit (`LinearMemory.Limit`, the maximum or 64 GiB) plus the

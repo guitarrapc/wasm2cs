@@ -48,6 +48,13 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	if (in_guest((uintptr_t)si->si_addr)) {
 		guest_fault = 1;
 		si->si_addr = 0;
+		// macOS reports an access to a PROT_NONE page as SIGBUS, and NativeAOT handles only
+		// SIGSEGV: the runtime is shown a null dereference whatever the signal.
+		if (sig == SIGBUS) {
+			sig = SIGSEGV;
+			si->si_signo = SIGSEGV;
+			si->si_code = SEGV_ACCERR;
+		}
 	}
 	chain(sig == SIGBUS ? &prev_bus : &prev_segv, sig, si, uc);
 }
