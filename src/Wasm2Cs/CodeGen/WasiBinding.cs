@@ -218,11 +218,16 @@ internal static class WasiBinding
         bool threads = spawn.Count > 0;
         string mem = module.TotalMemoryCount > 0 ? "m.Mem0" : "null!";
         var sb = new StringBuilder(header);
+        // fork: the child is a copy of the instance that runs the module's fork-child export.
+        var forkChild = module.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == ModuleEmitter.ForkChildExport);
+        string? fork = forkChild != null && module.FuncTypeOf(forkChild.Index).Equals(new FuncType([], [I])) && posix.Any(f => f.Name == "proc_fork")
+            ? $"wasi => {{ var child = m.__Fork(wasi); return () => {funcName(forkChild.Index)}(child); }}"
+            : null;
         if (funcs.Count > 0)
-            EmitClass(sb, className, ClassName, ModuleName, funcs, mem, threads,
+            EmitClass(sb, className, ClassName, ModuleName, funcs, mem, threads, null,
                 "The module's <c>wasi_snapshot_preview1</c> imports, implemented by a <see cref=\"global::Wasm2Cs.Wasi.WasiPreview1\"/>");
         if (posix.Count > 0)
-            EmitClass(sb, className, PosixClassName, PosixModule, posix, mem, threads,
+            EmitClass(sb, className, PosixClassName, PosixModule, posix, mem, threads, fork,
                 "The module's <c>wasip1_posix_extension</c> imports (wasm2go's POSIX extension), implemented by a\n    /// <see cref=\"global::Wasm2Cs.Wasi.WasiPreview1\"/>");
         if (threads)
         {
@@ -263,7 +268,7 @@ internal static class WasiBinding
         return sb.ToString();
     }
 
-    private static void EmitClass(StringBuilder sb, string className, string name, string module, List<ImportedFunction> funcs, string mem, bool threads, string summary)
+    private static void EmitClass(StringBuilder sb, string className, string name, string module, List<ImportedFunction> funcs, string mem, bool threads, string? fork, string summary)
     {
         sb.Append("    /// <summary>\n");
         sb.Append("    /// ").Append(summary).Append("\n");
@@ -286,6 +291,8 @@ internal static class WasiBinding
                 var call = new StringBuilder("_wasi.").Append(target).Append('(').Append(mem);
                 for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
                 call.Append(')');
+                if (fork != null && target is "proc_fork" or "proc_fork64")
+                    call = new StringBuilder("_wasi.Fork(").Append(mem).Append(target == "proc_fork" ? ", (ulong)(uint)p0, " : ", (ulong)p0, ").Append(fork).Append(')');
                 // With threads, a call ends a thread once another has ended the guest.
                 if (threads) sb.Append("\n        {\n            _wasi.ThrowIfEnded();\n            ").Append(t.Results.Length == 0 ? "" : "return ").Append(call).Append(";\n        }\n");
                 else sb.Append(" => ").Append(call).Append(";\n");
