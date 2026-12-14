@@ -178,11 +178,3 @@ scripts/build-wasi-fixture.sh                                # rebuild the WASI 
 ```
 
 Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.
-
-| Path | Contents |
-|---|---|
-| `src/Wasm2Cs` | parser and C# code generator (library) |
-| `src/Wasm2Cs.Cli` | `wasm2cs` command-line tool |
-| `src/Wasm2Cs.Runtime` | runtime used by generated code |
-| `src/Wasm2Cs.Wasi` | WASI preview1 implementation (optional, for `--wasi`) |
-| `tests/Wasm2Cs.Tests` | spec test runner and WASI tests (guests `Fixtures/wasi/*.c`, rebuilt with `scripts/build-wasi-fixture.sh`) |
