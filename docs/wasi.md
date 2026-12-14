@@ -255,8 +255,13 @@ more).
 ## File locks and FIFOs
 
 `flock` works, and its locks are released when the descriptor closes;
-a wait is interrupted by a signal the guest handles (`EINTR`). Pipes
-and FIFOs (`mkfifo`) work.
+a wait is interrupted by a signal the guest handles (`EINTR`).
+`fcntl`'s record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`) are the
+instance's, as a process's are: the processes of a fork family exclude
+each other, closing any descriptor of the file lets go of the
+instance's locks of it, and a wait ends with `EINTR` too. Neither
+kind excludes other processes of the host. Pipes and FIFOs (`mkfifo`)
+work.
 
 ## Threads and memory64
 

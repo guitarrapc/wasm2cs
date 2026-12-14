@@ -45,6 +45,7 @@ public partial class WasiPreview1 : IDisposable
         Config = config ?? new WasiConfig();
         _lock = new object();
         _family = [this];
+        _records = [];
         _pid = Config.Identity.Pid;
         _ppid = Config.Identity.ParentPid;
         _args = [.. Config.Args.Select(Utf8Z)];
@@ -174,6 +175,7 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>Leaves the fork family and closes the descriptors no other process of it has.</summary>
     private void CloseTable()
     {
+        ReleaseAllRecordLocks();
         List<Descriptor> closing = [];
         lock (_lock)
         {
@@ -358,6 +360,7 @@ public partial class WasiPreview1 : IDisposable
     private void Drop(Descriptor? d)
     {
         if (d == null) return;
+        ReleaseRecordLocks(d);
         lock (_lock)
         {
             if (d.Holds > 0 || InFamilyLocked(d)) return;

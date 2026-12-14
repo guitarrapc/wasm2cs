@@ -17,6 +17,7 @@ public partial class WasiPreview1
         Config = parent.Config;
         _lock = parent._lock;
         _family = parent._family;
+        _records = parent._records;
         _pid = pid;
         _ppid = parent._pid;
         _args = parent._args;

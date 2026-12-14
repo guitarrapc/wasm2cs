@@ -273,10 +273,6 @@ public partial class WasiPreview1
         }
     }
 
-    // fcntl's record locks: no file here is the host's to lock that way.
-    private int Px_fd_lock(LinearMemory memory, Abi abi, int fd, int cmd, ulong lockPtr) =>
-        Get(fd) == null ? Neg(WasiErrno.Badf) : Neg(WasiErrno.NotSup);
-
     // A descriptor of the guest is no terminal.
     private int Px_fd_ioctl(LinearMemory memory, Abi abi, int fd, int request, ulong arg) =>
         Get(fd) == null ? Neg(WasiErrno.Badf) : Neg(WasiErrno.NoTty);
