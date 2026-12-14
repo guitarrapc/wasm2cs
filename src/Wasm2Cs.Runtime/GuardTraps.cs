@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Wasm2Cs.Runtime;
@@ -15,30 +16,54 @@ namespace Wasm2Cs.Runtime;
 /// </remarks>
 public static unsafe class GuardTraps
 {
+    // On macOS the JIT's runtime (CoreCLR) takes hardware faults as Mach exceptions on a port it
+    // sets for each thread, before any signal: the helper puts a port of its own in front of the
+    // runtime's, thread by thread (EnterThread). NativeAOT takes faults as signals, as on Linux.
+    private static readonly bool s_perThread = OperatingSystem.IsMacOS() && RuntimeFeature.IsDynamicCodeSupported;
     private static readonly bool s_available = Install();
 
-    /// <summary>Whether a fault in a guarded memory becomes a trap: on 64-bit Linux, and in a
-    /// NativeAOT binary on macOS. False on Windows, on 32-bit hosts, under the JIT on macOS, and
-    /// where the helper library was not built.</summary>
+    [ThreadStatic] private static bool t_entered;
+
+    /// <summary>Whether a fault in a guarded memory becomes a trap: on 64-bit Linux and macOS.
+    /// False on Windows, on 32-bit hosts, and where the helper library was not built.</summary>
     public static bool Available => s_available;
 
     private static bool Install()
     {
         if (!Environment.Is64BitProcess || !(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())) return false;
-        // On macOS the JIT's runtime (CoreCLR) takes hardware faults as Mach exceptions, before
-        // any signal handler; NativeAOT takes them as signals, as on Linux.
-        if (OperatingSystem.IsMacOS() && System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return false;
         try
         {
-            return Native.wasm2cs_guard_install() == 0;
+            if (Native.wasm2cs_guard_install() != 0) return false;
+            return !s_perThread || Native.wasm2cs_guard_install_mach() == 0;
         }
         catch (DllNotFoundException) { return false; }
         catch (EntryPointNotFoundException) { return false; }
     }
 
+    /// <summary>
+    /// Readies the calling thread for traps, where the runtime needs it per thread (the JIT on
+    /// macOS); does nothing elsewhere. Generated exports call it before they run the guest.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void EnterThread()
+    {
+        if (s_perThread && !t_entered) EnterThreadSlow();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void EnterThreadSlow()
+    {
+        t_entered = true;
+        if (s_available) Native.wasm2cs_guard_attach_thread();
+    }
+
     /// <summary>Registers a reservation; returns its slot, or -1.</summary>
-    internal static int Register(byte* lo, ulong length) =>
-        s_available ? Native.wasm2cs_guard_register((nuint)lo, (nuint)(lo + length)) : -1;
+    internal static int Register(byte* lo, ulong length)
+    {
+        if (!s_available) return -1;
+        EnterThread();
+        return Native.wasm2cs_guard_register((nuint)lo, (nuint)(lo + length));
+    }
 
     internal static void Unregister(int slot)
     {
@@ -64,5 +89,11 @@ public static unsafe class GuardTraps
 
         [DllImport("wasm2cs_guard")]
         public static extern int wasm2cs_guard_take();
+
+        [DllImport("wasm2cs_guard")]
+        public static extern int wasm2cs_guard_install_mach();
+
+        [DllImport("wasm2cs_guard")]
+        public static extern int wasm2cs_guard_attach_thread();
     }
 }

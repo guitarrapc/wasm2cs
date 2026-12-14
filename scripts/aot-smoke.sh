@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Guard traps in a NativeAOT single binary (tests/Wasm2Cs.AotSmoke): translates smoke.wat and
-# smoke64.wat without bounds checks, publishes with PublishAot, and runs the binary with nothing beside it.
+# smoke64.wat without bounds checks, publishes with PublishAot, and runs the binary with nothing beside it;
+# then runs the same program under the JIT.
 #
 #   scripts/aot-smoke.sh        (needs wat2wasm on PATH, or .cache/wabt-* from prepare-spectest.sh)
 set -euo pipefail
@@ -24,3 +25,7 @@ dotnet publish "$dir" -c Release -o "$tmp/publish" -nologo -v quiet
 mkdir "$tmp/alone"
 cp "$tmp/publish/Wasm2Cs.AotSmoke" "$tmp/alone/"
 "$tmp/alone/Wasm2Cs.AotSmoke"
+# The same checks under the JIT, with the helper's shared library beside the assembly (on macOS
+# the JIT's runtime takes faults as Mach exceptions: the helper relays them).
+echo "under the JIT:"
+dotnet run --project "$dir" -c Release -p:PublishAot=false -nologo -v quiet

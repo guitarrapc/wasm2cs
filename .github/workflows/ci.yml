@@ -32,11 +32,11 @@ jobs:
         env:
           WASM2CS_SPECTEST_DIR: ${{ github.workspace }}/.cache/spectest
           WASM2CS_EXPECT_GUARD_TRAPS: "1"
-      - name: Guard traps in a NativeAOT binary
+      - name: Guard traps in a NativeAOT binary and under the JIT
         run: scripts/aot-smoke.sh
 
-  # macOS: the tests (the JIT's runtime takes faults as Mach exceptions, so guarded memories do not
-  # trap there), and guard traps in a NativeAOT binary, which takes them as signals.
+  # macOS: the tests and guard traps, in a NativeAOT binary (faults arrive as signals) and under the
+  # JIT (faults arrive as Mach exceptions, which the helper relays to the runtime).
   # arm64 only: Homebrew has no wabt bottle for the Intel image and builds it from source (over
   # 30 minutes).
   macos:
@@ -48,7 +48,9 @@ jobs:
           dotnet-version: "11.0.x"
       - name: Test
         run: dotnet test Wasm2Cs.slnx -c Release
+        env:
+          WASM2CS_EXPECT_GUARD_TRAPS: "1"
       - name: Install wabt
         run: brew install wabt
-      - name: Guard traps in a NativeAOT binary
+      - name: Guard traps in a NativeAOT binary and under the JIT
         run: scripts/aot-smoke.sh

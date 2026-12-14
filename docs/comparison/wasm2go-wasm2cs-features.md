@@ -50,7 +50,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
 | Bounds-checked memory access | no check off 64-bit Linux/macOS (Go heap) | ✅ with `--bounds-checks` (each access checked by `W.Ea` / `W.Ea64`) |
-| Guard pages instead of bounds checks | ✅ by default on 64-bit Linux/macOS; faults become traps | ✅ by default; faults become traps on 64-bit Linux (JIT and NativeAOT) and in NativeAOT binaries on macOS, and end the process on Windows and under the JIT on macOS (accesses stay confined to the reservation) |
+| Guard pages instead of bounds checks | ✅ by default on 64-bit Linux/macOS; faults become traps | ✅ by default; faults become traps on 64-bit Linux and macOS (JIT and NativeAOT), and end the process on Windows (accesses stay confined to the reservation) |
 | Trap type | a string panic and `memoryOutOfBounds` | the `WasmTrap` exception (with the spec's trap message) |
 
 ## Performance and optimization

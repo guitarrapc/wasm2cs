@@ -57,7 +57,9 @@ convert() {
   local name
   name="$prefix.$(basename "$wast" .wast)"
   mkdir -p "$out/$name"
-  "$wast2json" "$@" "$wast" -o "$out/$name/$name.json" >/dev/null
+  # Newer wabt (Homebrew on macOS) turns these proposals on by default and no longer knows the flags.
+  "$wast2json" "$@" "$wast" -o "$out/$name/$name.json" >/dev/null 2>&1 ||
+    "$wast2json" "$wast" -o "$out/$name/$name.json" >/dev/null
   n=$((n + 1))
 }
 
