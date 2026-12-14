@@ -8,6 +8,7 @@ They are updated together with the code.
 | [wasm2go-wasm2cs-features.md](wasm2go-wasm2cs-features.md) | wasm2go and wasm2cs, feature by feature (what each can do) |
 | [wasm2go-wasm2cs-implementation.md](wasm2go-wasm2cs-implementation.md) | wasm2go and wasm2cs, implementation by implementation (how each does it) |
 | [wasm2go-wasm2cs-wasi.md](wasm2go-wasm2cs-wasi.md) | the WASI implementations (function by function, configuration, implementation, what remains) |
+| [wasm2go-parity-plan.md](wasm2go-parity-plan.md) | the plan for the rows still behind wasm2go: optimization, guard pages that trap, CPU limits, copy-on-write snapshots and fork, with the measurements behind it |
 
 ## Versions compared
 

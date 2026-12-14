@@ -60,6 +60,19 @@ public sealed class TranslateOptions
     /// </summary>
     public bool Wasi { get; set; }
 
+    /// <summary>
+    /// The exported functions the generated class exposes, by export name, and the roots of
+    /// dead-code elimination together with the start function, the functions of element segments
+    /// and those a global refers to. Null (the default) keeps every export; an empty list keeps none.
+    /// </summary>
+    public IReadOnlyCollection<string>? EntryExports { get; set; }
+
+    /// <summary>
+    /// Translate every function of the module. By default a function that no root reaches through
+    /// direct calls and <c>ref.func</c> (see <see cref="EntryExports"/>) is left out.
+    /// </summary>
+    public bool KeepDeadFunctions { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

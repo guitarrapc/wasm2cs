@@ -19,6 +19,9 @@ public sealed class TranslationResult
 
     /// <summary>Imported memories, tables and globals, by their property on <c>Imports</c>.</summary>
     public List<ImportedValue> ImportedValues { get; } = [];
+
+    /// <summary>Defined functions left out because no root reaches them (dead-code elimination).</summary>
+    public int DeadFunctions { get; internal set; }
 }
 
 public sealed record ImportedValue(string Module, string Name, ExternalKind Kind, string Property, ValType? GlobalType);
@@ -247,17 +250,24 @@ public sealed class ModuleEmitter
             else foreach (var x in e.Exprs!) ScanConstRefs(x);
         }
         foreach (var g in m.Globals) ScanConstRefs(g.Init);
-        foreach (var x in m.Exports) if (x.Kind == ExternalKind.Func) NeedRef(x.Index);
+        foreach (var x in EntryExports) NeedRef(x.Index);
+
+        var result = new TranslationResult();
 
         // Function bodies, in parallel.
         int n = m.Functions.Count;
         var bodies = new string[n];
+        var uses = new HashSet<int>[n];
+        var refs = new HashSet<int>[n];
         var errors = new ConcurrentBag<Exception>();
         Parallel.For(0, n, i =>
         {
             try
             {
-                bodies[i] = new FunctionEmitter(this, m.ImportedFuncCount + i).Emit();
+                var fe = new FunctionEmitter(this, m.ImportedFuncCount + i);
+                bodies[i] = fe.Emit();
+                uses[i] = fe.Uses;
+                refs[i] = fe.Refs;
             }
             catch (Exception ex)
             {
@@ -265,6 +275,14 @@ public sealed class ModuleEmitter
             }
         });
         if (!errors.IsEmpty) throw errors.First();
+
+        var live = LiveFunctions(uses);
+        for (int i = 0; i < n; i++)
+        {
+            if (!live[i]) { bodies[i] = ""; continue; }
+            foreach (int f in refs[i]) NeedRef(f);
+        }
+        result.DeadFunctions = live.Count(x => !x);
 
         // Tail calls name the callee's body method, known only now.
         for (int i = 0; i < n; i++)
@@ -274,7 +292,6 @@ public sealed class ModuleEmitter
                 x => TailEntry(int.Parse(x.Groups[1].Value, CultureInfo.InvariantCulture)));
         }
 
-        var result = new TranslationResult();
         int file = 0;
         var cur = new StringBuilder();
         void Flush()
@@ -286,6 +303,7 @@ public sealed class ModuleEmitter
         }
         for (int i = 0; i < n; i++)
         {
+            if (bodies[i].Length == 0) continue;
             if (cur.Length > 0 && cur.Length + bodies[i].Length > Options.MaxFileChars) Flush();
             cur.Append(bodies[i]).Append('\n');
             bodies[i] = null!;
@@ -296,6 +314,53 @@ public sealed class ModuleEmitter
         if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m, FuncName, result.ImportedFunctions) is { } wasi)
             result.Sources[$"{ClassName}.Wasi.cs"] = wasi;
         return result;
+    }
+
+    /// <summary>
+    /// The defined functions to translate, by defined index: every one when
+    /// <see cref="TranslateOptions.KeepDeadFunctions"/>, else those the roots reach through direct
+    /// calls and <c>ref.func</c>. The roots are the start function, the exports the class exposes,
+    /// and every function a reference is taken to outside function bodies (element segments,
+    /// globals): a <c>call_indirect</c> or <c>call_ref</c> may reach any of them.
+    /// </summary>
+    private bool[] LiveFunctions(HashSet<int>[] uses)
+    {
+        var m = Module;
+        int n = m.Functions.Count, imported = m.ImportedFuncCount;
+        var live = new bool[n];
+        if (Options.KeepDeadFunctions)
+        {
+            Array.Fill(live, true);
+            return live;
+        }
+        var work = new Stack<int>();
+        void Add(int f)
+        {
+            int i = f - imported;
+            if (i < 0 || i >= n || live[i]) return;
+            live[i] = true;
+            work.Push(i);
+        }
+        if (m.Start is int start) Add(start);
+        foreach (var x in EntryExports) Add(x.Index);
+        foreach (int f in _refs.Keys) Add(f);
+        while (work.Count > 0)
+            foreach (int f in uses[work.Pop()]) Add(f);
+        return live;
+    }
+
+    /// <summary>The function exports the class exposes (<see cref="TranslateOptions.EntryExports"/>).</summary>
+    private IReadOnlyList<Export> EntryExports => _entryExports ??= SelectEntryExports();
+    private IReadOnlyList<Export>? _entryExports;
+
+    private List<Export> SelectEntryExports()
+    {
+        var funcs = Module.Exports.Where(x => x.Kind == ExternalKind.Func).ToList();
+        if (Options.EntryExports is not { } names) return funcs;
+        foreach (var name in names)
+            if (!funcs.Any(x => x.Name == name))
+                throw new WasmFormatException($"entry exports: no exported function named {name}");
+        return [.. funcs.Where(x => names.Contains(x.Name))];
     }
 
     private void ScanConstRefs(ConstExpr e)
@@ -657,6 +722,7 @@ public sealed class ModuleEmitter
         sb.Append("    // ---------------------------------------------------------------- exports\n\n");
         foreach (var x in m.Exports)
         {
+            if (x.Kind == ExternalKind.Func && !EntryExports.Contains(x)) continue;
             string member = UniqueMember(Sanitize(x.Name, allowKeyword: true));
             sb.Append($"    [WasmExport(\"{Escape(x.Name)}\")]\n");
             switch (x.Kind)
@@ -693,7 +759,7 @@ public sealed class ModuleEmitter
         }
         sb.Append("    /// <summary>The reference to an exported function, for tables of other modules.</summary>\n");
         sb.Append("    public FuncRef ExportedFunction(string name) => name switch\n    {\n");
-        foreach (var x in m.Exports.Where(x => x.Kind == ExternalKind.Func))
+        foreach (var x in EntryExports)
             sb.Append($"        \"{Escape(x.Name)}\" => Ref({x.Index}),\n");
         sb.Append("        _ => throw new ArgumentException(\"no exported function \" + name, nameof(name)),\n    };\n\n");
 

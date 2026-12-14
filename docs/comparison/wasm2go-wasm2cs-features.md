@@ -38,7 +38,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Passing imports | Go interfaces (function imports only) | C# interfaces and the `Imports` class (functions, memories, tables, globals) |
 | Exports | methods, or package functions | members marked `[WasmExport]`, `ExportedFunction(name)` / `ExportedGlobal(name)` |
 | Visibility | ― | `--internal` |
-| Dead-code elimination | ✅ (`-entry-exports`, `-keep-dead-funcs`) | ❌ |
+| Dead-code elimination | ✅ (`-entry-exports`, `-keep-dead-funcs`) | ✅ (`--entry-exports`, `--keep-dead-funcs`) |
 | Step limit and interruption | ✅ (`-step-budget`, `Interrupt()`) | ❌ |
 | Copy-on-write snapshots and forks of memory | ✅ | ❌ |
 | Bundled WASI implementation | ✅ (every preview1 function, the POSIX extension, host access denied by default) | ✅ (`Wasm2Cs.Wasi`: all 46 preview1 functions and wasi-threads, host access denied by default. `--wasi` generates the binding classes; without it the host implements the interfaces. memory64 guests are supported. The POSIX extension: 73 of 84 functions (all but fork, IPC and a few others). Details in [the WASI comparison](wasm2go-wasm2cs-wasi.md)) |
@@ -56,7 +56,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Optimization passes at generation time | ✅ ConstProp, CSE, DCE, MemOpt, leaf-function inlining and more, on SSA | ❌ (left to Roslyn and the JIT/AOT) |
+| Optimization passes at generation time | ✅ ConstProp, CSE, DCE, MemOpt, leaf-function inlining and more, on SSA | 🟡 only dead functions are dropped; the rest is left to Roslyn and the JIT/AOT. See [the plan](wasm2go-parity-plan.md) |
 | Outlining loops | ✅ (`-outline N`) | ✅ (`--outline N`, off by default; large blocks and loops become methods of their own) |
 | Native code | the Go compiler's output shipped as assembly (gcasm), a direct-asm backend | precompiled with ReadyToRun / NativeAOT |
 | Parallel generation | ❌ | ✅ (function bodies generated in parallel) |

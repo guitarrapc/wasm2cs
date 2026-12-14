@@ -24,7 +24,7 @@ flowchart LR
 | **[Bounds-checked memory](docs/security.md#memory-confinement)** | Every memory access is checked by default and an out-of-bounds access is a `WasmTrap`. A trusted module can drop the checks (`--no-bounds-checks`) for a guarded reservation with a 4 GiB guard, where a stray access ends the process instead of reaching host memory. |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 73 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
-| **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
+| **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
 | **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
 | **[Spec-tested](#development)** | 222 official spec scripts pass, translated as is and with every block and loop outlined. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
@@ -68,8 +68,8 @@ it with the other wasm-to-Go translator.
 | WASI | ✅ preview1, deny-by-default, POSIX extension (sockets, `fork`/`exec`, signals) | ✅ preview1 and wasi-threads, deny-by-default, POSIX extension (73 of 84; no `fork`) |
 | Copy-on-write snapshots and forks | ✅ | ❌ |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |
-| Dead-code elimination | ✅ | ❌ |
-| Optimization passes at generation time | ✅ on SSA | ❌ left to Roslyn and the .NET JIT/AOT |
+| Dead-code elimination | ✅ | ✅ |
+| Optimization passes at generation time | ✅ on SSA | 🟡 dead functions only; the rest is left to Roslyn and the .NET JIT/AOT |
 | SIMD | ✅ | ✅ |
 | Exception handling | legacy `try`/`catch` | ✅ legacy and `try_table`/`exnref` |
 | Threads and atomics | ✅ | ✅ |
