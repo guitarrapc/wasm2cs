@@ -222,7 +222,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Refs", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -679,6 +679,16 @@ public sealed class ModuleEmitter
         // ---- function references ----
         sb.Append("    /// <summary>The reference to function <paramref name=\"index\"/>.</summary>\n");
         sb.Append("    internal FuncRef Ref(int index) => _refs[index] ??= MakeRef(index);\n\n");
+        if (m.Elems.Any(e => e.FuncIndices is { Length: > 0 }))
+        {
+            // An element segment's function indices are constant data (a span over the assembly's
+            // image), not one call per entry in the constructor: a kernel's table has thousands.
+            sb.Append("    /// <summary>The references to functions <paramref name=\"indices\"/> (-1: null).</summary>\n");
+            sb.Append("    private object?[] Refs(ReadOnlySpan<int> indices)\n    {\n");
+            sb.Append("        var items = new object?[indices.Length];\n");
+            sb.Append("        for (int i = 0; i < items.Length; i++) if (indices[i] >= 0) items[i] = Ref(indices[i]);\n");
+            sb.Append("        return items;\n    }\n\n");
+        }
         sb.Append("    private FuncRef MakeRef(int index)\n    {\n        switch (index)\n        {\n");
         foreach (int f in _refs.Keys.Order())
         {
@@ -811,14 +821,13 @@ public sealed class ModuleEmitter
         if (e.FuncIndices != null)
         {
             if (e.FuncIndices.Length == 0) return "Array.Empty<object?>()";
-            var sb = new StringBuilder("new object?[] { ");
+            var sb = new StringBuilder("Refs([");
             for (int i = 0; i < e.FuncIndices.Length; i++)
             {
-                if (i > 0) sb.Append(", ");
-                int f = e.FuncIndices[i];
-                sb.Append(f < 0 ? "null" : "Ref(" + f.ToString(CultureInfo.InvariantCulture) + ")");
+                if (i > 0) sb.Append(i % 16 == 0 ? ",\n            " : ", ");
+                sb.Append(e.FuncIndices[i].ToString(CultureInfo.InvariantCulture));
             }
-            return sb.Append(" }").ToString();
+            return sb.Append("])").ToString();
         }
         return "new object?[] { " + string.Join(", ", e.Exprs!.Select(x => ConstExprCs(x, e.ElemType))) + " }";
     }

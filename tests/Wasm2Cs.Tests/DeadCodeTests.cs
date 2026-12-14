@@ -39,6 +39,8 @@ public sealed class DeadCodeTests
         Assert.Equal(5, Call(inst, "other"));
         var table = (Table)type.GetField("Tab0", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(inst)!;
         Assert.NotNull(table.Get(0));
+        // The element segment's indices are constant data, not a call per entry.
+        Assert.Contains("Refs([", string.Concat(t.Sources.Values));
     }
 
     [Fact]
