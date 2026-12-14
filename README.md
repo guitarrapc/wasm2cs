@@ -105,13 +105,13 @@ streams, and still no files but the preopens named.
 - memory64 guests: every function has a `*64` form taking its arguments as i64, with
   pointers and sizes of 8 bytes; `--wasi` binds such imports to it.
 - wasm2go's own POSIX extension ABI (`wasip1_posix_extension`, for guests built with a C
-  library that uses it): `--wasi` also generates `{Class}.WasiPosixImports`. 72 of its 84
-  functions are implemented: dup and close-on-exec, pipes, modes and owners, flock, sockets
+  library that uses it): `--wasi` also generates `{Class}.WasiPosixImports`. 73 of its 84
+  functions are implemented: dup and close-on-exec, pipes, FIFOs, modes and owners, flock, sockets
   the guest opens, commands of the host (spawn, exec, wait, kill), signal handlers and
   timers, ids, users, uname, syslog and time zones. Each reaches the host only when
   `WasiConfig` allows it (`AllowConnect`, `AllowListen`, `AllowResolve`, `AllowCommand`,
-  `Users`, `System`, `Syslog`). Not included: fork, mkfifo, setuid, System V IPC and
-  syscall (ENOSYS). See [the WASI comparison](docs/comparison/wasm2go-wasm2cs-wasi.md)
+  `Users`, `System`, `Syslog`). A signal the guest handles interrupts a waiting `poll_oneoff`, `waitpid` or
+  `flock` (EINTR). Not included: fork, setuid, System V IPC and syscall (ENOSYS). See [the WASI comparison](docs/comparison/wasm2go-wasm2cs-wasi.md)
   (in Japanese).
 
 ### Supported features
@@ -199,7 +199,7 @@ wasi-threads（`wasi.thread-spawn`）を import するモジュールには `{Cl
 
 既定（`new WasiConfig()`）ではゲストにホストのものを何も渡しません。引数と環境変数はなし、stdin は空、stdout と stderr は捨て、ディレクトリは preopen しません。`Args`、`Environment`、`Stdin`/`Stdout`/`Stderr`、`Preopens`（`MemoryFileSystem`、`HostFileSystem`、独自の `IWasiFileSystem`）で必要なものだけ明示的に渡します。パスの `..` とシンボリックリンクは `WasiPreview1` が解決し、preopen の外へ出るものは `ENOTCAPABLE` で拒否します。全関数が `virtual` なので、cs-linux のようなホストは派生クラスで必要な関数（コンソール、デバイスなど）だけ差し替えられます。
 
-wasm2go 独自の POSIX 拡張（`wasip1_posix_extension`）を import するモジュールには `{Class}.WasiPosixImports` も生成されます。84 関数のうち 72 関数（dup、パイプ、mode と所有者、flock、ゲストが作るソケット、ホストのコマンドの spawn/exec/wait/kill、シグナルハンドラとタイマー、ID、ユーザー DB、uname、syslog、時刻帯）を実装しています。ホストに届くものは `AllowConnect`、`AllowListen`、`AllowResolve`、`AllowCommand`、`Users`、`System`、`Syslog` で許可したときだけです。fork、mkfifo、setuid 系、System V IPC、syscall は ENOSYS です。
+wasm2go 独自の POSIX 拡張（`wasip1_posix_extension`）を import するモジュールには `{Class}.WasiPosixImports` も生成されます。84 関数のうち 73 関数（dup、パイプ、FIFO、mode と所有者、flock、ゲストが作るソケット、ホストのコマンドの spawn/exec/wait/kill、シグナルハンドラとタイマー、ID、ユーザー DB、uname、syslog、時刻帯）を実装しています。ホストに届くものは `AllowConnect`、`AllowListen`、`AllowResolve`、`AllowCommand`、`Users`、`System`、`Syslog` で許可したときだけです。ハンドラのあるシグナルは、待っている `poll_oneoff`、`waitpid`、`flock` を EINTR で終えます。fork、setuid 系、System V IPC、syscall は ENOSYS です。
 
 ### wasm2go との対比
 

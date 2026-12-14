@@ -67,6 +67,8 @@ public sealed class HostFileSystem : IWasiPosixFileSystem, IDisposable
     public WasiErrno SetOwner(string path, int uid, int gid) => _impl is IWasiPosixFileSystem p ? p.SetOwner(path, uid, gid) : WasiErrno.NoSys;
     public WasiErrno CreateDirectory(string path, uint mode) => _impl is IWasiPosixFileSystem p ? p.CreateDirectory(path, mode) : _impl.CreateDirectory(path);
 
+    public WasiErrno MakeFifo(string path, uint mode) => _impl is IWasiPosixFileSystem p ? p.MakeFifo(path, mode) : WasiErrno.NotSup;
+
     public WasiErrno OpenFile(string path, WasiOpenFlags flags, uint mode, out IWasiFile? file) =>
         _impl is IWasiPosixFileSystem p ? p.OpenFile(path, flags, mode, out file) : _impl.OpenFile(path, flags, out file);
 }

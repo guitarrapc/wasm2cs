@@ -8,7 +8,7 @@ WASI の実装（wasm2go が生成コードと一緒に出す `WasiStubs`、wasm
 | --- | --- | --- | --- |
 | `wasi_snapshot_preview1` | WASI preview1 の 46 関数。wasi-sdk などの標準の wasi-libc が使う | ✅ 全関数 | ✅ 全関数 |
 | `wasi.thread-spawn` | wasi-threads。`wasm32-wasip1-threads` の pthreads が使う | ✅ ゴルーチン | ✅ .NET のスレッド |
-| `wasip1_posix_extension` | wasm2go 独自の POSIX 拡張 ABI（84 関数。うち 9 関数は `wasi_snapshot_preview1` からも import できる）。この ABI で作った libc のゲストだけが使う | ✅ | 🟡 72 関数（下の「POSIX 拡張」）。`--wasi` が `WasiPosixImports` を出す |
+| `wasip1_posix_extension` | wasm2go 独自の POSIX 拡張 ABI（84 関数。うち 9 関数は `wasi_snapshot_preview1` からも import できる）。この ABI で作った libc のゲストだけが使う | ✅ | 🟡 73 関数（下の「POSIX 拡張」）。`--wasi` が `WasiPosixImports` を出す |
 | memory64 のゲスト | 引数をすべて i64 に広げた WASI（各関数の `*64` 版）。ポインタと `__wasi_size_t` は 8 バイト | ✅ | ✅ `fd_write64` などの `*64` 版。iovec は 16 バイト、prestat の名前の長さは 8 バイト目から |
 
 ## preview1 の関数
@@ -94,13 +94,13 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | ファイル記述子（`fd_dup`、`fd_dup2`、`fd_dupfd`、`fd_cloexec`、`fd_closefrom`、`fd_chmod`、`fd_chown`、`fd_path`、`fd_filestat_ext`、`fd_flock`、`pipe`） | ✅ | dup した記述子はオフセットを共有し、最後の 1 つを閉じたときにファイルを閉じる。mode と所有者は `IWasiPosixFileSystem` の FS（`MemoryFileSystem`、Linux の `HostFileSystem`）が持つ。持たない FS は 0644 / 0755 と uid 0 を報告し、chmod と chown は ENOSYS。`flock` はインスタンス内のロック表 |
 | `fd_lock`（fcntl のレコードロック）、`fd_ioctl`（端末） | 🟡 | `ENOTSUP`、`ENOTTY` を返す。wasm2go はホストのロックと端末を使う |
 | パス（`path_access`、`path_chmod`、`path_chown`、`path_open_mode`、`path_create_directory_mode`、`path_filestat_ext`） | ✅ | 作るファイルとディレクトリの mode からゲストの umask を引く。`path_access` は所有者のビットで判定する |
-| `path_mkfifo` | ❌ | ENOSYS |
+| `path_mkfifo` | ✅ | Linux の `HostFileSystem`（`mknodat`）。開くと相手側を待ち、読み書きはオフセットなしの `read`/`write`。他の FS は ENOTSUP |
 | 作業ディレクトリ、環境、umask（`proc_chdir`、`proc_setenv`、`proc_umask`） | ✅ | `WorkingDirectory`、`CurrentEnvironment`、`Umask` で読める。起動するコマンドに引き継ぐ |
 | ソケット（`sock_open`、`sock_socket`、`sock_bind_addr`、`sock_listen`、`sock_connect`、`sock_connect_addr`、`sock_name`、`sock_sendto_addr`、`sock_recvfrom_addr`、`sock_getopt`、`sock_setopt`、`sock_timeout`、`sock_socketpair`、`sock_getaddrinfo`、`sock_resolve`、`sock_host_by_name`、`sock_reverse_addr`） | ✅ | IPv4、IPv6、Unix ドメイン、ストリームとデータグラム。接続先、待ち受け、名前解決は `AllowConnect`、`AllowListen`、`AllowResolve` が既定で拒否する。Unix ドメインのソケットファイルは `HostFileSystem` の下だけ。`socketpair` は Linux と macOS |
 | `sock_service` | 🟡 | サービス DB を持たないので常に ENOENT（wasm2go も `Services` がなければ同じ） |
 | コマンド（`proc_spawn`、`proc_exec`、`proc_wait`、`proc_wait_any`、`proc_wait_group`、`proc_kill`） | ✅ | `AllowCommand` が既定で拒否する。pid は 4194304 からのトークン。標準入出力はゲストの記述子（パイプ、ファイル、ソケット）との間で中継する。`exec` は起動したコマンドを待ち、その終わり方でゲストを終える（wasm2go と同じく Cygwin 式） |
 | `proc_fork` | ❌ | ENOSYS。wasm2go はインスタンスのメモリとグローバルを複製する |
-| シグナル（`proc_signal_register`、`proc_signal_dispositions`、`proc_signal_take`、`proc_signal_ignored`、`proc_terminate`、`proc_itimer`） | ✅ | ハンドラのあるシグナルは保留にしてスレッドの通知ワードを立てる。ないものは既定の動作。`setitimer` は `TimeProvider` のタイマーで SIGALRM を送る。待っている呼び出しを `EINTR` で終える処理はまだない |
+| シグナル（`proc_signal_register`、`proc_signal_dispositions`、`proc_signal_take`、`proc_signal_ignored`、`proc_terminate`、`proc_itimer`） | ✅ | ハンドラのあるシグナルは保留にしてスレッドの通知ワードを立てる。ないものは既定の動作。`setitimer` は `TimeProvider` のタイマーで SIGALRM を送る。ハンドラのあるシグナルが届くと、待っている `poll_oneoff`、`waitpid`、`flock` は `EINTR` で終わる（ソケットのブロッキング受信と accept はまだ） |
 | ID、グループ、時間（`proc_ids`、`proc_groups`、`proc_getpgid`、`proc_setpgid`、`proc_setsid`、`proc_times`、`proc_priority`） | ✅ | ID は `Identity` から。プロセスグループとセッションはゲストの中の記録だけで、ホストのものは変えない。`proc_priority` は読むだけ |
 | `proc_setids`、`proc_setgroups` | ❌ | ENOSYS（wasm2go も `ProcessChanges` がなければ同じ） |
 | ユーザー DB、システム（`proc_user_*`、`proc_group_*`、`proc_uname`、`proc_syslog*`、`clock_zone`、`host_numbering`、`host_number_at`） | ✅ | `Users`、`System`、`Syslog` がなければ ENOENT / ENOSYS。`clock_zone` は .NET の `TimeZoneInfo` で、略称は `+09` のような数値形式（`UTC` を除く）。`host_numbering` は 0（ゲストの libc の番号をそのまま使う） |
@@ -117,8 +117,8 @@ wasm2go はすべて ✅ です。wasm2cs の列と、挙動の違いを書き�
 | `poll_oneoff` の実際の待ち（stdin、ソケット） | ✅ | |
 | wasi-threads | ✅ | |
 | memory64 のゲスト（`*64` 版） | ✅ | |
-| シグナルでの `EINTR`（待っている呼び出しを中断） | ❌ | シグナルの配送は POSIX 拡張で対応済み。待ちの中断はまだ |
+| シグナルでの `EINTR`（待っている呼び出しを中断） | 🟡 | `poll_oneoff`、`waitpid`、`flock`。ソケットのブロッキング受信と accept はまだ |
 | ホスト FS の openat 相当の閉じ込め | 🟡 | Linux は ✅（libc の `*at` を P/Invoke）。macOS と Windows は未対応 |
 | ホストのハードリンク | ✅ | Linux は `linkat`。他は .NET 11 の `File.CreateHardLink`（パスでの操作） |
 | `Errors`（ホストのエラーの通知） | ❌ | |
-| POSIX 拡張 | 🟡 | 84 関数中 72 関数。残りは `fork`、`mkfifo`、`setuid` 系、System V IPC、`syscall` |
+| POSIX 拡張 | 🟡 | 84 関数中 73 関数。残りは `fork`、`setuid` 系、System V IPC、`syscall` |

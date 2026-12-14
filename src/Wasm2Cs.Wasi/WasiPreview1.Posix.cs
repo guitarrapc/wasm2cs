@@ -380,6 +380,14 @@ public partial class WasiPreview1
         return Success;
     }
 
+    private int Px_path_mkfifo(LinearMemory memory, Abi abi, ulong pathPtr, int pathLen, int mode)
+    {
+        int r = GuestPathArg(memory, pathPtr, pathLen, false, out var dir, out var p);
+        if (r != Success) return r;
+        if (p.Length == 0 || dir.Fs.Stat(p, out _) == WasiErrno.Success) return Neg(WasiErrno.Exist);
+        return dir.Fs is IWasiPosixFileSystem fs ? Neg(fs.MakeFifo(p, (uint)mode & 0xFFF & ~Umask)) : Neg(WasiErrno.NotSup);
+    }
+
     // ------------------------------------------------------------------ pipes
 
     private int Px_pipe(LinearMemory memory, Abi abi, ulong fdsOutPtr)
