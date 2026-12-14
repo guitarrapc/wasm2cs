@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Rebuilds tests/Wasm2Cs.Tests/Fixtures/wasi/libc.wasm from libc.c with wasi-sdk.
-# The .wasm is committed, so the tests need no wasi-sdk.
+# Rebuilds the guests of tests/Wasm2Cs.Tests/Fixtures/wasi (libc.wasm, threads.wasm) with wasi-sdk.
+# The .wasm files are committed, so the tests need no wasi-sdk.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,4 +16,6 @@ if [ ! -x "$sdk/bin/clang" ]; then
 fi
 dir="$root/tests/Wasm2Cs.Tests/Fixtures/wasi"
 "$sdk/bin/clang" --target=wasm32-wasip1 -Oz -Wl,--strip-debug -o "$dir/libc.wasm" "$dir/libc.c"
-echo "wrote $dir/libc.wasm"
+# wasi-threads: the memory is imported (shared), and each thread is an instance of its own.
+"$sdk/bin/clang" --target=wasm32-wasip1-threads -pthread -Oz -Wl,--strip-debug -Wl,--max-memory=67108864 -o "$dir/threads.wasm" "$dir/threads.c"
+echo "wrote $dir/libc.wasm $dir/threads.wasm"

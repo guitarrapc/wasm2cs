@@ -57,6 +57,17 @@ public sealed class WasiExitException(int exitCode) : Exception($"the guest exit
     public int ExitCode { get; } = exitCode;
 }
 
+/// <summary>
+/// Thrown when the guest is ended by a signal (<c>proc_raise</c> of a signal whose default action
+/// ends a process); <see cref="WasiPreview1.Run"/> turns it into the exit code 128 + the signal.
+/// </summary>
+/// <param name="signal">The signal's number in Linux numbering (SIGABRT is 6, SIGTERM 15).</param>
+public sealed class WasiSignalException(int signal) : Exception($"the guest was terminated by signal {signal}")
+{
+    /// <summary>The signal, in Linux numbering.</summary>
+    public int Signal { get; } = signal;
+}
+
 /// <summary>A directory the guest finds preopened, under the name <see cref="GuestPath"/>.</summary>
 /// <param name="GuestPath">The name the guest's C library knows the directory by, such as <c>/</c> or <c>/data</c>.</param>
 /// <param name="FileSystem">The files under it.</param>

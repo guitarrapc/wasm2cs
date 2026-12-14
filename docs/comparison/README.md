@@ -7,6 +7,7 @@ wasm2cs を、手本にしている [goccy/wasm2go](https://github.com/goccy/was
 | --- | --- |
 | [wasm2go-wasm2cs-features.md](wasm2go-wasm2cs-features.md) | wasm2go と wasm2cs の機能対比（できること） |
 | [wasm2go-wasm2cs-implementation.md](wasm2go-wasm2cs-implementation.md) | wasm2go と wasm2cs の実装対比（どうやっているか） |
+| [wasm2go-wasm2cs-wasi.md](wasm2go-wasm2cs-wasi.md) | WASI の実装の対比（関数ごと、設定、実装、残り） |
 
 ## 比較の基準
 

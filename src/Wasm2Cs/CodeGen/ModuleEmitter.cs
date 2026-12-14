@@ -219,7 +219,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "WasiImports", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "Imports", "WasiImports", "WasiThreadsImports", "imports_", "Ref", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -293,7 +293,7 @@ public sealed class ModuleEmitter
         Flush();
 
         result.Sources[$"{ClassName}.cs"] = MainFile(result);
-        if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m.TotalMemoryCount > 0, result.ImportedFunctions) is { } wasi)
+        if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m, FuncName, result.ImportedFunctions) is { } wasi)
             result.Sources[$"{ClassName}.Wasi.cs"] = wasi;
         return result;
     }
@@ -469,11 +469,23 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal byte[]? D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
+        if (Options.Wasi) sb.Append("    /// <summary>The imports the instance was made with, for the instances of more threads (wasi-threads).</summary>\n    internal readonly Imports imports_;\n\n");
 
         // ---- constructor ----
         sb.Append("    /// <summary>Instantiates the module: initializes globals, tables and memories and runs the start function.</summary>\n");
-        sb.Append($"    public {C}(Imports imports)\n    {{\n");
+        if (Options.Wasi)
+        {
+            // wasi-threads: a thread's instance shares the shared memories the module defines.
+            sb.Append($"    public {C}(Imports imports) : this(imports, null)\n    {{\n    }}\n\n");
+            sb.Append("    /// <summary>An instance that uses the shared memories of <paramref name=\"shareMemoriesOf\"/> in place of the ones the module defines (wasi-threads).</summary>\n");
+            sb.Append($"    internal {C}(Imports imports, {C}? shareMemoriesOf)\n    {{\n");
+        }
+        else
+        {
+            sb.Append($"    public {C}(Imports imports)\n    {{\n");
+        }
         sb.Append("        ArgumentNullException.ThrowIfNull(imports);\n");
+        if (Options.Wasi) sb.Append("        imports_ = imports;\n");
         foreach (var g in groups)
             sb.Append($"        {g.Field} = imports.{g.Property} ?? throw new ArgumentException(\"missing import module \\\"{Escape(g.Module)}\\\"\", nameof(imports));\n");
         foreach (var (imp, prop, idx) in otherImports)
@@ -502,7 +514,9 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Memories.Count; i++)
         {
             var l = m.Memories[i];
-            sb.Append($"        Mem{m.ImportedMemoryCount + i} = new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks && !l.Is64).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
+            int memIdx = m.ImportedMemoryCount + i;
+            string share = Options.Wasi && l.Shared ? $"shareMemoriesOf?.Mem{memIdx} ?? " : "";
+            sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks && !l.Is64).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
         for (int i = m.ImportedTagCount; i < m.TotalTagCount; i++)
             sb.Append($"        Tag{i} = new Tag({TypeIdField(m.TagTypeOf(i))});\n");

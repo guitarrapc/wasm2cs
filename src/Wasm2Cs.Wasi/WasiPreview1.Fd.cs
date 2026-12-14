@@ -55,7 +55,7 @@ public partial class WasiPreview1
             _fds[fd] = null;
             while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
         }
-        (d as FileDescriptor)?.File.Dispose();
+        Close(d);
         return Success;
     }
 
@@ -120,7 +120,7 @@ public partial class WasiPreview1
         {
             case FileDescriptor f: e = f.File.Stat(out st); break;
             case DirectoryDescriptor dir: e = dir.Fs.Stat(dir.Path, out st); break;
-            default: st = new WasiFileStat(0, 0, WasiFileType.CharacterDevice, 1, 0, 0, 0, 0); e = WasiErrno.Success; break;
+            default: st = new WasiFileStat(0, 0, d.Type, 1, 0, 0, 0, 0); e = WasiErrno.Success; break;
         }
         if (e != WasiErrno.Success) return E(e);
         WriteFileStat(b, st);
@@ -202,14 +202,15 @@ public partial class WasiPreview1
         ulong total = 0;
         switch (d)
         {
-            case StreamDescriptor { Input: { } input }:
+            case StreamDescriptor { Input: not null } sd:
                 foreach (var (addr, len) in bufs)
                 {
                     if (len == 0) continue;
                     TryBytes(memory, addr, len, out var b);
-                    int got = input.Read(b);
+                    int got = sd.Read(b);
                     total += (uint)got;
-                    if (got < b.Length) break;
+                    // One read: what is there now, so that a reader of a terminal is not kept waiting.
+                    break;
                 }
                 break;
             case FileDescriptor f:
@@ -221,6 +222,12 @@ public partial class WasiPreview1
                         if (r != Success) return r;
                         f.Position += total;
                     }
+                    break;
+                }
+            case SocketDescriptor sock:
+                {
+                    int r = SocketRead(sock, memory, bufs, false, false, out total, out _);
+                    if (r != Success) return r;
                     break;
                 }
             case DirectoryDescriptor: return E(WasiErrno.IsDir);
@@ -283,6 +290,12 @@ public partial class WasiPreview1
                         if (r != Success) return r;
                         f.Position = at + total;
                     }
+                    break;
+                }
+            case SocketDescriptor sock:
+                {
+                    int r = SocketWrite(sock, memory, bufs, out total);
+                    if (r != Success) return r;
                     break;
                 }
             case DirectoryDescriptor: return E(WasiErrno.IsDir);
@@ -421,7 +434,7 @@ public partial class WasiPreview1
             _fds[fd] = null;
             while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
         }
-        (old as FileDescriptor)?.File.Dispose();
+        Close(old);
         return Success;
     }
 }

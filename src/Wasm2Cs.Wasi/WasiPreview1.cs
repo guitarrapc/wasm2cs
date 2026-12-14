@@ -19,9 +19,8 @@ namespace Wasm2Cs.Wasi;
 /// </para>
 /// <para>
 /// Sockets: preview1 has only <c>sock_accept</c>, <c>sock_recv</c>, <c>sock_send</c> and
-/// <c>sock_shutdown</c> of sockets the host preopens; this class preopens none, so they fail with
-/// <see cref="WasiErrno.NotSock"/> or <see cref="WasiErrno.Badf"/>. <c>proc_raise</c> fails with
-/// <see cref="WasiErrno.NoSys"/>.
+/// <c>sock_shutdown</c>, of the sockets the host preopens (<see cref="WasiConfig.Sockets"/>, none
+/// by default) and the connections accepted on them.
 /// </para>
 /// </remarks>
 public partial class WasiPreview1 : IDisposable
@@ -46,6 +45,10 @@ public partial class WasiPreview1 : IDisposable
         _fds.Add(new StreamDescriptor(null, Config.Stderr ?? Stream.Null));
         foreach (var p in Config.Preopens)
             _fds.Add(new DirectoryDescriptor(p.FileSystem, "", p.GuestPath) { RightsBase = DirRights, RightsInheriting = RightsAll });
+        // Sockets come after the directories: wasi-libc looks for preopened directories from fd 3
+        // up and stops at the first descriptor that is none.
+        foreach (var sock in Config.Sockets)
+            _fds.Add(new SocketDescriptor(sock) { RightsBase = SocketRights, RightsInheriting = SocketRights });
     }
 
     private static byte[] Utf8Z(string s)
@@ -57,28 +60,100 @@ public partial class WasiPreview1 : IDisposable
 
     /// <summary>
     /// Runs the guest's entry point (such as <c>_start</c>) and returns its exit code: the code it
-    /// passed to <c>proc_exit</c>, or 0 when it returned.
+    /// passed to <c>proc_exit</c>, 128 plus the signal when a signal ended it, or 0 when it returned.
+    /// With threads, the first of its threads to end the guest decides; a trap in another thread
+    /// is thrown as <see cref="WasiEndedException"/>.
     /// </summary>
     public int Run(Action start)
     {
         ArgumentNullException.ThrowIfNull(start);
+        if (_threadStackSize > 0)
+        {
+            // With threads, another thread may end the guest while this one waits.
+            Exception? error = null;
+            var done = new ManualResetEventSlim(false); // not disposed: the thread may still set it after an early return
+            var main = new Thread(() =>
+            {
+                try
+                {
+                    start();
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                }
+                finally
+                {
+                    done.Set();
+                }
+            }, _threadStackSize)
+            { IsBackground = true, Name = "wasi main" };
+            main.Start();
+            WaitHandle.WaitAny([done.WaitHandle, _endedEvent.WaitHandle]);
+            if (!done.IsSet) return EndedCode(Ended!);
+            if (error != null) start = () => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+            else start = () => { };
+        }
         try
         {
             start();
-            return 0;
+            return Ended is { } e ? EndedCode(e) : 0;
         }
-        catch (WasiExitException e)
+        catch (Exception e) when (e is WasiExitException or WasiSignalException)
         {
-            return e.ExitCode;
+            if (_threadStackSize == 0) return EndedCode(e);
+            // The other threads end too, and the first thread to end the guest decides.
+            End(e);
+            return EndedCode(Ended!);
+        }
+        catch (WasiEndedException e)
+        {
+            return EndedCode(e.InnerException!);
         }
     }
+
+    private Exception? _ended;
+
+    /// <summary>
+    /// Ends the guest from one of its threads (wasi-threads): records how it ended (a
+    /// <see cref="WasiExitException"/>, <see cref="WasiSignalException"/> or trap), which
+    /// <see cref="Run"/> and <see cref="ThrowIfEnded"/> then report. The first one counts.
+    /// </summary>
+    public void End(Exception how)
+    {
+        ArgumentNullException.ThrowIfNull(how);
+        Interlocked.CompareExchange(ref _ended, how, null);
+        _endedEvent.Set();
+    }
+
+    private readonly ManualResetEventSlim _endedEvent = new(false);
+    private int _threadStackSize;
+
+    /// <summary>Called by <see cref="WasiThreads"/>: <see cref="Run"/> then runs the entry point on a thread of this stack size.</summary>
+    internal void UseThreads(int stackSize) => _threadStackSize = stackSize;
+
+    /// <summary>How the guest was ended by one of its threads, or null.</summary>
+    public Exception? Ended => Volatile.Read(ref _ended);
+
+    /// <summary>Throws when a thread of the guest has ended it: the generated binding calls it before each WASI call of a guest with threads.</summary>
+    public void ThrowIfEnded()
+    {
+        if (Volatile.Read(ref _ended) is { } e) throw new WasiEndedException(e);
+    }
+
+    private int EndedCode(Exception e) => e switch
+    {
+        WasiExitException x => x.ExitCode,
+        WasiSignalException s => 128 + s.Signal,
+        _ => throw new WasiEndedException(e),
+    };
 
     /// <summary>Closes the files the guest left open.</summary>
     public void Dispose()
     {
         lock (_lock)
         {
-            foreach (var d in _fds) (d as FileDescriptor)?.File.Dispose();
+            foreach (var d in _fds) Close(d);
             _fds.Clear();
         }
         GC.SuppressFinalize(this);
@@ -113,6 +188,95 @@ public partial class WasiPreview1 : IDisposable
         public readonly Stream? Input = input;
         public readonly Stream? Output = output;
         public override WasiFileType Type => WasiFileType.CharacterDevice;
+
+        /// <summary>
+        /// Reads <see cref="Input"/> ahead on a thread of its own, once the guest has polled it:
+        /// a <see cref="Stream"/> cannot tell whether a read would wait. From then on every read
+        /// of the descriptor goes through it.
+        /// </summary>
+        public InputPump? Pump;
+
+        public InputPump StartPump()
+        {
+            lock (this) return Pump ??= new InputPump(Input!);
+        }
+
+        public int Read(Span<byte> buffer) => Pump is { } p ? p.Read(buffer) : Input!.Read(buffer);
+    }
+
+    private sealed class InputPump
+    {
+        private readonly object _lock = new();
+        private readonly Queue<byte[]> _chunks = new();
+        private int _offset; // into the first chunk
+        private bool _eof;
+
+        public readonly ManualResetEventSlim Changed = new(false);
+
+        public InputPump(Stream input)
+        {
+            var t = new Thread(() =>
+            {
+                var buf = new byte[4096];
+                while (true)
+                {
+                    int n;
+                    try
+                    {
+                        n = input.Read(buf);
+                    }
+                    catch (Exception)
+                    {
+                        n = 0;
+                    }
+                    lock (_lock)
+                    {
+                        if (n == 0) _eof = true;
+                        else _chunks.Enqueue(buf.AsSpan(0, n).ToArray());
+                        Monitor.PulseAll(_lock);
+                    }
+                    Changed.Set();
+                    if (n == 0) return;
+                }
+            })
+            { IsBackground = true, Name = "wasi stdin" };
+            t.Start();
+        }
+
+        /// <summary>Whether a read would not wait, and how many bytes it would find.</summary>
+        public bool Ready(out ulong available)
+        {
+            lock (_lock)
+            {
+                available = (ulong)(_chunks.Sum(c => (long)c.Length) - _offset);
+                return available > 0 || _eof;
+            }
+        }
+
+        public int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty) return 0;
+            lock (_lock)
+            {
+                while (_chunks.Count == 0 && !_eof) Monitor.Wait(_lock);
+                int got = 0;
+                while (got < buffer.Length && _chunks.Count > 0)
+                {
+                    var c = _chunks.Peek();
+                    int n = Math.Min(c.Length - _offset, buffer.Length - got);
+                    c.AsSpan(_offset, n).CopyTo(buffer[got..]);
+                    got += n;
+                    _offset += n;
+                    if (_offset == c.Length)
+                    {
+                        _chunks.Dequeue();
+                        _offset = 0;
+                    }
+                }
+                if (_chunks.Count == 0 && !_eof) Changed.Reset();
+                return got;
+            }
+        }
     }
 
     private sealed class FileDescriptor(IWasiFile file, bool canRead, bool canWrite) : Descriptor
@@ -129,6 +293,16 @@ public partial class WasiPreview1 : IDisposable
         public readonly string Path = path;
         public readonly string? Preopen = preopen;
         public override WasiFileType Type => WasiFileType.Directory;
+    }
+
+    /// <summary>Releases what a descriptor holds once no slot of the table has it.</summary>
+    private static void Close(Descriptor? d)
+    {
+        switch (d)
+        {
+            case FileDescriptor f: f.File.Dispose(); break;
+            case SocketDescriptor s: s.Socket.Dispose(); break;
+        }
     }
 
     private Descriptor? Get(int fd)
@@ -284,93 +458,28 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>Ends the guest: throws <see cref="WasiExitException"/>, which <see cref="Run"/> catches.</summary>
     public virtual void proc_exit(LinearMemory memory, int code) => throw new WasiExitException(code);
 
-    public virtual int proc_raise(LinearMemory memory, int signal) => (int)WasiErrno.NoSys;
+    /// <summary>
+    /// Raises a WASI signal (0 to 30) in the guest. preview1 has no handlers, so the signal takes
+    /// its default action: the ones ignored by default (SIGCHLD, SIGURG, SIGWINCH) and the ones that
+    /// stop or continue a process, which cannot stop a guest, do nothing; any other ends the guest
+    /// with <see cref="WasiSignalException"/>. Signal 0 does nothing.
+    /// </summary>
+    public virtual int proc_raise(LinearMemory memory, int signal)
+    {
+        if ((uint)signal > 30) return Inval;
+        if (signal == 0 || (DefaultIgnoredSignals & (1u << signal)) != 0) return Success;
+        throw new WasiSignalException(LinuxSignal(signal));
+    }
+
+    // WASI numbering: SIGCHLD 16, SIGCONT 17, SIGSTOP 18, SIGTSTP 19, SIGTTIN 20, SIGTTOU 21, SIGURG 22, SIGWINCH 27.
+    private const uint DefaultIgnoredSignals = 1u << 16 | 1u << 17 | 1u << 18 | 1u << 19 | 1u << 20 | 1u << 21 | 1u << 22 | 1u << 27;
+
+    /// <summary>The Linux number of a WASI signal: WASI has no SIGSTKFLT (Linux 16), so the ones past it are one apart.</summary>
+    private static int LinuxSignal(int wasi) => wasi < 16 ? wasi : wasi + 1;
 
     public virtual int sched_yield(LinearMemory memory)
     {
         Thread.Yield();
-        return Success;
-    }
-
-    // ------------------------------------------------------------------ poll
-
-    private const byte EventClock = 0, EventFdRead = 1, EventFdWrite = 2;
-
-    public virtual int poll_oneoff(LinearMemory memory, int input, int output, int nsubscriptions, int nevents)
-    {
-        if (nsubscriptions <= 0) return Inval;
-        uint n = (uint)nsubscriptions;
-        if (n > int.MaxValue / 48) return Inval;
-        if (!TryBytes(memory, (uint)input, n * 48, out var subs)) return Fault;
-        if (!TryBytes(memory, (uint)output, n * 32, out _)) return Fault;
-        if (!TryBytes(memory, nevents, 4, out _)) return Fault;
-
-        // Each subscription's event, as far as known now: (userdata, errno, type, nbytes), and the
-        // clocks still to wait for.
-        var events = new List<(ulong UserData, ushort Errno, byte Type, ulong NBytes)>();
-        var clocks = new List<(ulong UserData, ulong Wait)>();
-        for (int i = 0; i < (int)n; i++)
-        {
-            var s = subs.Slice(48 * i, 48);
-            ulong userdata = BinaryPrimitives.ReadUInt64LittleEndian(s);
-            byte tag = s[8];
-            switch (tag)
-            {
-                case EventClock:
-                    {
-                        int id = (int)BinaryPrimitives.ReadUInt32LittleEndian(s[16..]);
-                        ulong timeout = BinaryPrimitives.ReadUInt64LittleEndian(s[24..]);
-                        ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(s[40..]);
-                        if (ClockNow(id) is not { } now)
-                        {
-                            events.Add((userdata, (ushort)WasiErrno.Inval, tag, 0));
-                            break;
-                        }
-                        ulong wait = (flags & 1) != 0 ? (timeout > now ? timeout - now : 0) : timeout;
-                        clocks.Add((userdata, wait));
-                        break;
-                    }
-                case EventFdRead or EventFdWrite:
-                    {
-                        int fd = (int)BinaryPrimitives.ReadUInt32LittleEndian(s[16..]);
-                        var d = Get(fd);
-                        if (d == null)
-                        {
-                            events.Add((userdata, (ushort)WasiErrno.Badf, tag, 0));
-                            break;
-                        }
-                        ulong nbytes = 0;
-                        if (tag == EventFdRead && d is FileDescriptor f && f.File.GetSize(out var size) == WasiErrno.Success)
-                            nbytes = size > f.Position ? size - f.Position : 0;
-                        // Files and streams are always ready; a read of a stream may block.
-                        events.Add((userdata, 0, tag, nbytes));
-                        break;
-                    }
-                default:
-                    return Inval;
-            }
-        }
-
-        if (clocks.Count > 0)
-        {
-            ulong min = clocks.Min(c => c.Wait);
-            if (events.Count == 0 && min > 0) Sleep(min);
-            if (events.Count == 0 || min == 0)
-                foreach (var c in clocks)
-                    if (c.Wait <= min) events.Add((c.UserData, 0, EventClock, 0));
-        }
-
-        TryBytes(memory, (uint)output, (uint)events.Count * 32, out var o);
-        o.Clear();
-        for (int i = 0; i < events.Count; i++)
-        {
-            var e = o.Slice(32 * i, 32);
-            U64(e, 0, events[i].UserData);
-            BinaryPrimitives.WriteUInt16LittleEndian(e[8..], events[i].Errno);
-            e[10] = events[i].Type;
-            U64(e, 16, events[i].NBytes);
-        }
-        WriteU32(memory, nevents, (uint)events.Count);
         return Success;
     }
 

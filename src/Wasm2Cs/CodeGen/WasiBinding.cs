@@ -68,43 +68,92 @@ internal static class WasiBinding
 
     private static FuncType T(params ValType[] ps) => new(ps, [I]);
 
-    /// <summary>The source of <c>{Class}.Wasi.cs</c>, or null when the module imports nothing from preview1.</summary>
-    public static string? Emit(string header, string className, bool hasMemory, IEnumerable<ImportedFunction> imports)
+    public const string ThreadsModule = "wasi";
+    public const string ThreadsClassName = "WasiThreadsImports";
+
+    /// <summary>
+    /// The source of <c>{Class}.Wasi.cs</c>: <c>WasiImports</c> for the module's
+    /// <c>wasi_snapshot_preview1</c> imports, and <c>WasiThreadsImports</c> for wasi-threads'
+    /// <c>wasi.thread-spawn</c>. Null when the module imports neither.
+    /// </summary>
+    public static string? Emit(string header, string className, Module module, Func<int, string> funcName, IEnumerable<ImportedFunction> imports)
     {
-        var funcs = imports.Where(f => f.Module == ModuleName).ToList();
-        if (funcs.Count == 0) return null;
-        string iface = funcs[0].Interface;
-        string mem = hasMemory ? "m.Mem0" : "null!";
+        var all = imports.ToList();
+        var funcs = all.Where(f => f.Module == ModuleName).ToList();
+        var spawn = all.Where(f => f.Module == ThreadsModule).ToList();
+        if (funcs.Count == 0 && spawn.Count == 0) return null;
+        bool threads = spawn.Count > 0;
+        string mem = module.TotalMemoryCount > 0 ? "m.Mem0" : "null!";
         var sb = new StringBuilder(header);
-        sb.Append("    /// <summary>\n");
-        sb.Append("    /// The module's <c>wasi_snapshot_preview1</c> imports, implemented by a <see cref=\"global::Wasm2Cs.Wasi.WasiPreview1\"/>\n");
-        sb.Append("    /// on the module's memory. Pass it as <see cref=\"Imports.").Append(funcs[0].Property).Append("\"/>.\n");
-        sb.Append("    /// </summary>\n");
-        sb.Append("    public sealed class ").Append(ClassName).Append(" : ").Append(iface).Append("\n    {\n");
-        sb.Append("        private readonly global::Wasm2Cs.Wasi.WasiPreview1 _wasi;\n\n");
-        sb.Append("        public ").Append(ClassName).Append("(global::Wasm2Cs.Wasi.WasiPreview1 wasi)\n        {\n");
-        sb.Append("            ArgumentNullException.ThrowIfNull(wasi);\n            _wasi = wasi;\n        }\n\n");
-        sb.Append("        /// <summary>The implementation the imports call.</summary>\n");
-        sb.Append("        public global::Wasm2Cs.Wasi.WasiPreview1 Wasi => _wasi;\n\n");
-        foreach (var f in funcs)
+        if (funcs.Count > 0)
         {
-            var t = f.Type;
-            sb.Append("        public ").Append(ModuleEmitter.ReturnType(t.Results)).Append(' ').Append(f.Method).Append('(').Append(className).Append(" m");
-            for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(ModuleEmitter.CsType(t.Params[i])).Append(" p").Append(i);
-            sb.Append(") => ");
-            if (Functions.TryGetValue(f.Name, out var want) && want.Equals(t))
+            sb.Append("    /// <summary>\n");
+            sb.Append("    /// The module's <c>wasi_snapshot_preview1</c> imports, implemented by a <see cref=\"global::Wasm2Cs.Wasi.WasiPreview1\"/>\n");
+            sb.Append("    /// on the module's memory. Pass it as <see cref=\"Imports.").Append(funcs[0].Property).Append("\"/>.\n");
+            sb.Append("    /// </summary>\n");
+            sb.Append("    public sealed class ").Append(ClassName).Append(" : ").Append(funcs[0].Interface).Append("\n    {\n");
+            sb.Append("        private readonly global::Wasm2Cs.Wasi.WasiPreview1 _wasi;\n\n");
+            sb.Append("        public ").Append(ClassName).Append("(global::Wasm2Cs.Wasi.WasiPreview1 wasi)\n        {\n");
+            sb.Append("            ArgumentNullException.ThrowIfNull(wasi);\n            _wasi = wasi;\n        }\n\n");
+            sb.Append("        /// <summary>The implementation the imports call.</summary>\n");
+            sb.Append("        public global::Wasm2Cs.Wasi.WasiPreview1 Wasi => _wasi;\n\n");
+            foreach (var f in funcs)
             {
-                sb.Append("_wasi.").Append(f.Name).Append('(').Append(mem);
-                for (int i = 0; i < t.Params.Length; i++) sb.Append(", p").Append(i);
-                sb.Append(");\n");
+                var t = f.Type;
+                sb.Append("        public ").Append(ModuleEmitter.ReturnType(t.Results)).Append(' ').Append(f.Method).Append('(').Append(className).Append(" m");
+                for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(ModuleEmitter.CsType(t.Params[i])).Append(" p").Append(i);
+                sb.Append(')');
+                if (Functions.TryGetValue(f.Name, out var want) && want.Equals(t))
+                {
+                    var call = new StringBuilder("_wasi.").Append(f.Name).Append('(').Append(mem);
+                    for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
+                    call.Append(')');
+                    // With threads, a call ends a thread once another has ended the guest.
+                    if (threads) sb.Append("\n        {\n            _wasi.ThrowIfEnded();\n            ").Append(t.Results.Length == 0 ? "" : "return ").Append(call).Append(";\n        }\n");
+                    else sb.Append(" => ").Append(call).Append(";\n");
+                }
+                else
+                {
+                    string why = want == null ? "is not a function of preview1" : "has another type than preview1 gives it";
+                    sb.Append(" => throw new WasmTrap(\"wasi_snapshot_preview1.").Append(Escape(f.Name)).Append(' ').Append(why).Append("\");\n");
+                }
             }
-            else
-            {
-                string why = want == null ? "is not a function of preview1" : "has another type than preview1 gives it";
-                sb.Append("throw new WasmTrap(\"wasi_snapshot_preview1.").Append(Escape(f.Name)).Append(' ').Append(why).Append("\");\n");
-            }
+            sb.Append("    }\n\n");
         }
-        sb.Append("    }\n}\n");
+        if (threads)
+        {
+            var start = module.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == "wasi_thread_start");
+            bool startOk = start != null && module.FuncTypeOf(start.Index).Equals(new FuncType([I, I], []));
+            sb.Append("    /// <summary>\n");
+            sb.Append("    /// The module's wasi-threads import <c>thread-spawn</c>: each thread is a new instance of the module, made\n");
+            sb.Append("    /// with the imports and the shared memory of the one that spawns it, that runs\n");
+            sb.Append("    /// <c>wasi_thread_start</c> on a thread of its own. Pass it as <see cref=\"Imports.").Append(spawn[0].Property).Append("\"/>.\n");
+            sb.Append("    /// </summary>\n");
+            sb.Append("    public sealed class ").Append(ThreadsClassName).Append(" : ").Append(spawn[0].Interface).Append("\n    {\n");
+            sb.Append("        private readonly global::Wasm2Cs.Wasi.WasiThreads _threads;\n\n");
+            sb.Append("        public ").Append(ThreadsClassName).Append("(global::Wasm2Cs.Wasi.WasiThreads threads)\n        {\n");
+            sb.Append("            ArgumentNullException.ThrowIfNull(threads);\n            _threads = threads;\n        }\n\n");
+            foreach (var f in spawn)
+            {
+                var t = f.Type;
+                sb.Append("        public ").Append(ModuleEmitter.ReturnType(t.Results)).Append(' ').Append(f.Method).Append('(').Append(className).Append(" m");
+                for (int i = 0; i < t.Params.Length; i++) sb.Append(", ").Append(ModuleEmitter.CsType(t.Params[i])).Append(" p").Append(i);
+                sb.Append(") => ");
+                if (f.Name == "thread-spawn" && t.Equals(new FuncType([I], [I])) && startOk)
+                {
+                    sb.Append("_threads.Spawn(() => new ").Append(className).Append("(m.imports_, m), (inst, tid) => ")
+                      .Append(funcName(start!.Index)).Append("(inst, tid, p0));\n");
+                }
+                else
+                {
+                    string why = f.Name != "thread-spawn" ? "is not a function of wasi-threads"
+                        : !startOk ? "needs the export wasi_thread_start (i32, i32)" : "has another type than wasi-threads gives it";
+                    sb.Append("throw new WasmTrap(\"wasi.").Append(Escape(f.Name)).Append(' ').Append(why).Append("\");\n");
+                }
+            }
+            sb.Append("    }\n");
+        }
+        sb.Append("}\n");
         return sb.ToString();
     }
 

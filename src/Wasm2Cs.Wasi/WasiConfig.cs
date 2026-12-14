@@ -27,6 +27,14 @@ public sealed class WasiConfig
     public IReadOnlyList<WasiPreopen> Preopens { get; init; } = [];
 
     /// <summary>
+    /// Sockets the guest finds open after the preopened directories, such as a listening socket
+    /// for it to accept connections on (<c>sock_accept</c>), or a connection. preview1 has no
+    /// call that opens a socket, so these are all the network the guest gets. None by default.
+    /// The <see cref="WasiPreview1"/> closes them when the guest closes them or when it is disposed.
+    /// </summary>
+    public IReadOnlyList<System.Net.Sockets.Socket> Sockets { get; init; } = [];
+
+    /// <summary>
     /// The guest's clocks: <c>CLOCK_REALTIME</c> is its <see cref="TimeProvider.GetUtcNow"/>, the
     /// monotonic and CPU time clocks count its timestamps from the creation of the
     /// <see cref="WasiPreview1"/>, and <c>poll_oneoff</c> waits by its timers.

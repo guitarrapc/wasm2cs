@@ -36,7 +36,7 @@ dotnet run --project src/Wasm2Cs.Cli -- -i module.wasm -o Generated -n MyApp.Was
 | `--no-names` | do not use the name section for method names |
 | `--max-file-size <MiB>` | split output files at about this size (default 4) |
 | `--table-calls <f,...>` | put the named functions in table 0, past its entries, and route direct calls to them through those entries, so that a host can replace them (cs-linux puts its basic-block JIT in front of the kernel's `kw_run`) |
-| `--wasi` | also write `{Class}.Wasi.cs`: the class `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi` (see [WASI](#wasi)) |
+| `--wasi` | also write `{Class}.Wasi.cs`: `{Class}.WasiImports`, which implements the module's `wasi_snapshot_preview1` imports with `Wasm2Cs.Wasi`, and `{Class}.WasiThreadsImports` for wasi-threads (see [WASI](#wasi)) |
 
 The generated code references `Wasm2Cs.Runtime` (`src/Wasm2Cs.Runtime`), which provides
 the following:
@@ -79,7 +79,7 @@ The guest gets nothing of the host unless the configuration gives it:
 | files | none: no directory is preopened | `Preopens`: `MemoryFileSystem`, `HostFileSystem` (`WasiPreopen.HostDirectory`), or an `IWasiFileSystem` of your own |
 | clocks | the system's (monotonic counts from the `WasiPreview1`'s creation) | `TimeProvider` |
 | `random_get` | the cryptographic generator | `Random` (for repeatable runs) |
-| sockets | none (preview1 has only preopened sockets) | override `sock_*` |
+| sockets | none (preview1 cannot open one) | `Sockets`: sockets the host opened, such as a listener for `sock_accept` |
 
 `WasiConfig.FromHost(args, preopens...)` gives the process's environment and standard
 streams, and still no files but the preopens named.
@@ -92,8 +92,16 @@ streams, and still no files but the preopens named.
 - Every function is `virtual`, taking the guest's `LinearMemory` and its wasm arguments
   and returning the errno, so a host can derive from `WasiPreview1` and replace what it
   needs (a console, devices) and keep the rest.
-- `proc_raise` fails with `ENOSYS`. wasm2go's POSIX extensions (fork, exec, signals,
-  sockets of the host) are not part of it.
+- `poll_oneoff` waits for stdin and sockets to be ready, and a clock's wait never ends early.
+- `proc_raise` takes the signal's default action: ignored ones do nothing, the others end
+  the guest (`WasiSignalException`; `Run` returns 128 + the signal).
+- wasi-threads: a module that imports `wasi.thread-spawn` also gets
+  `{Class}.WasiThreadsImports`. Pass it `new WasiThreads(wasi)`: each thread is a new
+  instance sharing the guest's memory, run on a .NET thread. An `exit` or trap in any thread
+  ends the guest.
+- Not included: memory64 guests, and wasm2go's own POSIX extension ABI
+  (`wasip1_posix_extension`: fork, exec, signal handlers, sockets the guest opens). See
+  [the WASI comparison](docs/comparison/wasm2go-wasm2cs-wasi.md) (in Japanese).
 
 ### Supported features
 
@@ -155,7 +163,7 @@ Feature and implementation tables (in Japanese) are in [docs/comparison](docs/co
 | `src/Wasm2Cs.Cli` | `wasm2cs` command-line tool |
 | `src/Wasm2Cs.Runtime` | runtime used by generated code |
 | `src/Wasm2Cs.Wasi` | WASI preview1 implementation (optional, for `--wasi`) |
-| `tests/Wasm2Cs.Tests` | spec test runner and WASI tests (`Fixtures/wasi/libc.c`, rebuilt with `scripts/build-wasi-fixture.sh`) |
+| `tests/Wasm2Cs.Tests` | spec test runner and WASI tests (guests `Fixtures/wasi/*.c`, rebuilt with `scripts/build-wasi-fixture.sh`) |
 
 ---
 
@@ -175,6 +183,8 @@ wasm2go の関係と同じです）。
 ### WASI
 
 `src/Wasm2Cs.Wasi` は WASI preview1（`wasi_snapshot_preview1`）の全 46 関数の実装です。別ライブラリなので、生成コードがこれに依存するのは `--wasi` を付けて変換したときだけです。`--wasi` を付けると `{Class}.WasiImports` が生成され、`new Module.Imports { WasiSnapshotPreview1 = new Module.WasiImports(wasi) }` で接続できます。付けなければ従来どおりホストが interface を実装します。
+
+wasi-threads（`wasi.thread-spawn`）を import するモジュールには `{Class}.WasiThreadsImports` も生成され、`new WasiThreads(wasi)` を渡すと各スレッドが共有メモリの新しいインスタンスとして .NET のスレッドで動きます。wasm2go との関数ごとの対比は [docs/comparison/wasm2go-wasm2cs-wasi.md](docs/comparison/wasm2go-wasm2cs-wasi.md) にあります。
 
 既定（`new WasiConfig()`）ではゲストにホストのものを何も渡しません。引数と環境変数はなし、stdin は空、stdout と stderr は捨て、ディレクトリは preopen しません。`Args`、`Environment`、`Stdin`/`Stdout`/`Stderr`、`Preopens`（`MemoryFileSystem`、`HostFileSystem`、独自の `IWasiFileSystem`）で必要なものだけ明示的に渡します。パスの `..` とシンボリックリンクは `WasiPreview1` が解決し、preopen の外へ出るものは `ENOTCAPABLE` で拒否します。全関数が `virtual` なので、cs-linux のようなホストは派生クラスで必要な関数（コンソール、デバイスなど）だけ差し替えられます。
 

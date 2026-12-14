@@ -124,7 +124,13 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         new Random(1).NextBytes(expected);
         Assert.Equal(expected, Mem(0, 16).ToArray());
         Assert.Equal(Ok, w.sched_yield(_mem));
-        Assert.Equal(E(WasiErrno.NoSys), w.proc_raise(_mem, 6));
+        // Signals take their default action: SIGCHLD (WASI 16) is ignored, SIGABRT ends the guest.
+        Assert.Equal(Ok, w.proc_raise(_mem, 0));
+        Assert.Equal(Ok, w.proc_raise(_mem, 16));
+        Assert.Equal(E(WasiErrno.Inval), w.proc_raise(_mem, 31));
+        Assert.Equal(128 + 6, w.Run(() => w.proc_raise(_mem, 6)));
+        Assert.Equal(128 + 15, w.Run(() => w.proc_raise(_mem, 15)));
+        Assert.Equal(128 + 31, w.Run(() => w.proc_raise(_mem, 30))); // WASI SIGSYS is Linux 31
         Assert.Equal(42, w.Run(() => w.proc_exit(_mem, 42)));
         Assert.Equal(0, w.Run(() => { }));
     }
@@ -139,9 +145,10 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         Mem(8, 1)[0] = 0;
         PutU32(16, 1);
         BinaryPrimitives.WriteUInt64LittleEndian(Mem(24, 8), 1_000_000);
-        var t0 = DateTime.UtcNow;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 100, 1, 200));
-        Assert.True(DateTime.UtcNow - t0 >= TimeSpan.FromMilliseconds(1) - TimeSpan.FromMilliseconds(0.5));
+        // Never shorter than asked (the timers of .NET may end early; the wait goes on).
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(1), $"slept {sw.Elapsed.TotalMilliseconds} ms");
         Assert.Equal(1u, U32(200));
         Assert.Equal(77UL, U64(100));
         Assert.Equal(0, Mem(110, 1)[0]); // clock event
@@ -152,9 +159,9 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         BinaryPrimitives.WriteUInt64LittleEndian(Mem(48, 8), 5);
         Mem(56, 1)[0] = 2;
         PutU32(64, 1);
-        t0 = DateTime.UtcNow;
+        sw.Restart();
         Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 100, 2, 200));
-        Assert.True(DateTime.UtcNow - t0 < TimeSpan.FromSeconds(10));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10));
         Assert.Equal(1u, U32(200));
         Assert.Equal(5UL, U64(100));
         Assert.Equal(E(WasiErrno.Inval), w.poll_oneoff(_mem, 0, 100, 0, 200));
@@ -381,6 +388,114 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         {
             File.Delete(outside);
         }
+    }
+
+    /// <summary>Writes subscriptions at 0: (userdata, tag, fd or clock id, timeout ns).</summary>
+    private void Subs(params (ulong UserData, byte Tag, uint Fd, ulong Timeout)[] subs)
+    {
+        for (int i = 0; i < subs.Length; i++)
+        {
+            var b = Mem(48 * i, 48);
+            b.Clear();
+            BinaryPrimitives.WriteUInt64LittleEndian(b, subs[i].UserData);
+            b[8] = subs[i].Tag;
+            BinaryPrimitives.WriteUInt32LittleEndian(b[16..], subs[i].Fd);
+            BinaryPrimitives.WriteUInt64LittleEndian(b[24..], subs[i].Timeout);
+        }
+    }
+
+    /// <summary>The events poll_oneoff wrote at 1000: userdata, errno, type, nbytes.</summary>
+    private List<(ulong UserData, ushort Errno, byte Type, ulong NBytes)> Events()
+    {
+        var list = new List<(ulong, ushort, byte, ulong)>();
+        for (int i = 0; i < (int)U32(2000); i++)
+            list.Add((U64(1000 + 32 * i), BinaryPrimitives.ReadUInt16LittleEndian(Mem(1008 + 32 * i, 2)), Mem(1010 + 32 * i, 1)[0], U64(1016 + 32 * i)));
+        return list;
+    }
+
+    [Fact]
+    public void PollWaitsForStdin()
+    {
+        using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.Out);
+        using var reader = new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.In, pipe.ClientSafePipeHandle);
+        using var w = new WasiPreview1(new WasiConfig { Stdin = reader });
+        // Nothing to read yet: the 50 ms clock fires.
+        Subs((1, 1, 0, 0), (2, 0, 1, 50_000_000));
+        Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 1000, 2, 2000));
+        Assert.Equal([(2UL, (ushort)0, (byte)0, 0UL)], Events());
+        // Once there is input, stdin is ready, with its size.
+        pipe.Write("abc"u8);
+        pipe.Flush();
+        Subs((1, 1, 0, 0), (2, 0, 1, 10_000_000_000));
+        Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 1000, 2, 2000));
+        Assert.Equal([(1UL, (ushort)0, (byte)1, 3UL)], Events());
+        Assert.Equal("abc", Read(w, 0));
+        // End of input is ready too, and reads nothing.
+        pipe.Dispose();
+        Subs((1, 1, 0, 0));
+        Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 1000, 1, 2000));
+        Assert.Single(Events());
+        Assert.Equal("", Read(w, 0));
+    }
+
+    [Fact]
+    public void PreopenedSockets()
+    {
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        listener.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        listener.Listen();
+        using var w = new WasiPreview1(new WasiConfig { Sockets = [listener] });
+        Assert.Equal(Ok, w.fd_fdstat_get(_mem, 3, 0));
+        Assert.Equal((byte)WasiFileType.SocketStream, Mem(0, 1)[0]);
+        Assert.Equal(E(WasiErrno.Badf), w.fd_prestat_get(_mem, 3, 0)); // not a directory
+        Assert.Equal(E(WasiErrno.NotSock), w.sock_accept(_mem, 1, 0, 0));
+
+        // Accept on a non-blocking listener with nobody connecting.
+        Assert.Equal(Ok, w.fd_fdstat_set_flags(_mem, 3, 4));
+        Assert.Equal(E(WasiErrno.Again), w.sock_accept(_mem, 3, 0, 0));
+        Assert.Equal(Ok, w.fd_fdstat_set_flags(_mem, 3, 0));
+
+        using var client = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        client.Connect(listener.LocalEndPoint!);
+        Subs((7, 1, 3, 0));
+        Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 1000, 1, 2000));
+        Assert.Equal(7UL, Events().Single().UserData);
+        Assert.Equal(Ok, w.sock_accept(_mem, 3, 0, 100));
+        int conn = (int)U32(100);
+        Assert.Equal(4, conn);
+
+        client.Send("ping"u8);
+        PutU32(3000, 8192);
+        PutU32(3004, 64);
+        Assert.Equal(Ok, w.sock_recv(_mem, conn, 3000, 1, 0, 3008, 3012));
+        Assert.Equal("ping", ReadStr(8192, (int)U32(3008)));
+
+        Str(4096, "pong");
+        PutU32(3000, 4096);
+        PutU32(3004, 4);
+        Assert.Equal(Ok, w.sock_send(_mem, conn, 3000, 1, 0, 3008));
+        Assert.Equal(4u, U32(3008));
+        var buf = new byte[4];
+        int got = 0;
+        while (got < 4) got += client.Receive(buf.AsSpan(got));
+        Assert.Equal("pong", Encoding.UTF8.GetString(buf));
+
+        // fd_write and fd_read work on a socket as well.
+        Assert.Equal(3, Write(w, conn, "abc"));
+        got = 0;
+        while (got < 3) got += client.Receive(buf.AsSpan(got, 3 - got));
+        client.Send("xyz"u8);
+        Assert.Equal("xyz", Read(w, conn));
+
+        // The peer closes: the socket is ready to read, and reads the end.
+        client.Shutdown(System.Net.Sockets.SocketShutdown.Send);
+        Subs((9, 1, (uint)conn, 0));
+        Assert.Equal(Ok, w.poll_oneoff(_mem, 0, 1000, 1, 2000));
+        Assert.Equal(9UL, Events().Single().UserData);
+        Assert.Equal("", Read(w, conn));
+        Assert.Equal(Ok, w.sock_shutdown(_mem, conn, 3));
+        Assert.Equal(E(WasiErrno.Inval), w.sock_shutdown(_mem, conn, 0));
+        Assert.Equal(Ok, w.fd_close(_mem, conn));
     }
 
     private List<(string Name, byte Type)> ReadDir(int addr, int used)
