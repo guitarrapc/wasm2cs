@@ -13,7 +13,9 @@ wat2wasm="$(command -v wat2wasm || ls "$root"/.cache/wabt-*/bin/wat2wasm 2>/dev/
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 "$wat2wasm" "$dir/smoke.wat" -o "$tmp/smoke.wasm"
-"$wat2wasm" --enable-memory64 "$dir/smoke64.wat" -o "$tmp/smoke64.wasm"
+# Newer wabt enables memory64 by default and no longer knows the flag.
+"$wat2wasm" --enable-memory64 "$dir/smoke64.wat" -o "$tmp/smoke64.wasm" 2>/dev/null ||
+	"$wat2wasm" "$dir/smoke64.wat" -o "$tmp/smoke64.wasm"
 rm -rf "$dir/Generated"
 dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release -- -i "$tmp/smoke.wasm" -o "$dir/Generated/Smoke" -n Smoke -c Module
 dotnet run --project "$root/src/Wasm2Cs.Cli" -c Release --no-build -- -i "$tmp/smoke64.wasm" -o "$dir/Generated/Smoke64" -n Smoke64 -c Module
