@@ -86,7 +86,7 @@ A prototype that works without it:
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
-| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | planned |
+| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | 🟡 save and resume (this PR); copy-on-write planned |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then named slot constants in LinuxWasm2Cs (`kwslots.go`) | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (this PR); slot constants planned |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | planned |
 
@@ -165,6 +165,15 @@ for it, chosen by measurement on the cs-linux benchmarks (shell loop,
   copying a frame in and out.
 
 ### 6. Copy-on-write snapshots and fork
+
+First, saving and resuming (done): every generated class has
+`SaveGlobals()` / `RestoreGlobals(words)` for its mutable number globals
+(64-bit words, two for a v128), a constructor
+`new Module(imports, InstanceInit.Resume)` that writes no data segment
+and runs no start function, and a static `InstallDataSegments(memory)`
+for a memory the host made (pre-sized, or an image to snapshot). This
+is what linuxwasm2go's `NewFromSnapshot` and `InstallDataSegments` give
+the kernel. Then:
 
 - Back a linear memory with a memfd on Linux; a snapshot writes the
   written pages to an image, and new instances map it `MAP_PRIVATE`.
