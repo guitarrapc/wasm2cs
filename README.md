@@ -21,12 +21,12 @@ flowchart LR
 
 | Feature | What you get |
 |---|---|
-| **[Bounds-checked memory](docs/cli.md)** | Every memory access is checked by default and an out-of-bounds access is a `WasmTrap`. A trusted module can drop the checks (`--no-bounds-checks`) for a guarded reservation with a 4 GiB guard, where a stray access ends the process instead of reaching host memory. |
+| **[Bounds-checked memory](docs/security.md#memory-confinement)** | Every memory access is checked by default and an out-of-bounds access is a `WasmTrap`. A trusted module can drop the checks (`--no-bounds-checks`) for a guarded reservation with a 4 GiB guard, where a stray access ends the process instead of reaching host memory. |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 73 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
-| **[Builds at any size](docs/cli.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
-| **[Modern WebAssembly](docs/translation.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
-| **[Spec-tested](docs/translation.md#spec-tests)** | 222 official spec scripts pass, translated as is and with every block and loop outlined. |
+| **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
+| **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
+| **[Spec-tested](#development)** | 222 official spec scripts pass, translated as is and with every block and loop outlined. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
 | **Few dependencies** | Generated code references only `Wasm2Cs.Runtime`, plus `Wasm2Cs.Wasi` when translated with `--wasi`. |
 
@@ -164,9 +164,11 @@ the sources in memory instead.
 
 | Page | Covers |
 |---|---|
-| [Command-line reference](docs/cli.md) | every flag, and what `Wasm2Cs.Runtime` provides |
-| [WASI runtime](docs/wasi.md) | `WasiConfig` reference, file systems, wasi-threads, POSIX extension |
-| [Supported WebAssembly](docs/translation.md) | proposals supported, how the code is translated, the spec tests |
+| [Security model](docs/security.md) | memory confinement, host access, CPU limits |
+| [Large modules](docs/large-modules.md) | split files, dead-code elimination, outlined blocks |
+| [WASI runtime](docs/wasi.md) | `WasiConfig` reference |
+| [Performance](docs/performance.md) | benchmarks and their conditions |
+| [Command-line reference](docs/cli.md) | every flag |
 | [Comparison with wasm2go](docs/comparison/README.md) | features, implementation and WASI, row by row (in Japanese) |
 | [GitHub Actions](docs/github-actions.md) | the workflows, `actions.lock`, and how to update an action |
 
