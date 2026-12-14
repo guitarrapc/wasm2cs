@@ -17,6 +17,8 @@ public partial class WasiPreview1
         public readonly Socket Socket = socket;
         public override WasiFileType Type => Socket.SocketType == SocketType.Dgram ? WasiFileType.SocketDgram : WasiFileType.SocketStream;
         public bool NonBlocking => (Flags & FdflagNonblock) != 0;
+        /// <summary>The names of a Unix-domain socket and its peer as the guest gave them.</summary>
+        public string? UnixLocal, UnixPeer;
     }
 
     internal static WasiErrno SocketErrno(SocketError e) => e switch

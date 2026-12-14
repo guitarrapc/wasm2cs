@@ -83,41 +83,11 @@ public partial class WasiPreview1
 
     private int Px_proc_wait_group(LinearMemory memory, Abi abi, int pgid, int options, ulong pidOutPtr, ulong statusOutPtr) => -(int)WasiErrno.NoSys;
 
-    private int Px_sock_bind_addr(LinearMemory memory, Abi abi, int fd, ulong addrPtr, ulong pathPtr, int pathLen) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_connect(LinearMemory memory, Abi abi, int fd, int ipBE, int port) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_connect_addr(LinearMemory memory, Abi abi, int fd, ulong addrPtr, ulong pathPtr, int pathLen) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_getaddrinfo(LinearMemory memory, Abi abi, ulong nodePtr, int nodeLen, ulong outPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_listen(LinearMemory memory, Abi abi, int fd, int backlog) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_name(LinearMemory memory, Abi abi, int fd, int peer, ulong addrPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_open(LinearMemory memory, Abi abi, int family, int typ) => -(int)WasiErrno.NoSys;
-
     private int Px_sock_host_by_name(LinearMemory memory, Abi abi, ulong nodePtr, int nodeLen, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_recvfrom_addr(LinearMemory memory, Abi abi, int fd, ulong bufPtr, int bufLen, int flags, ulong addrPtr, ulong receivedPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_resolve(LinearMemory memory, Abi abi, ulong nodePtr, int nodeLen, int family, ulong outPtr, int limit, ulong countPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_sock_reverse_addr(LinearMemory memory, Abi abi, ulong addrPtr, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
-    private int Px_sock_sendto_addr(LinearMemory memory, Abi abi, int fd, ulong bufPtr, int bufLen, int flags, ulong addrPtr, ulong pathPtr, int pathLen, ulong sentPtr) => -(int)WasiErrno.NoSys;
-
     private int Px_sock_service(LinearMemory memory, Abi abi, ulong namePtr, int nameLen, int port, int byPort, ulong protoPtr, int protoLen, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_getopt(LinearMemory memory, Abi abi, int fd, int option, ulong valuePtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_setopt(LinearMemory memory, Abi abi, int fd, int option, int value) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_socket(LinearMemory memory, Abi abi, int domain, int typ) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_socketpair(LinearMemory memory, Abi abi, int family, int typ, ulong fdsOutPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_sock_timeout(LinearMemory memory, Abi abi, int fd, int which, int set, long nanos, ulong oldPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_ipc_ctl(LinearMemory memory, Abi abi, int kind, int id, int num, int cmd, long arg, ulong bufPtr, ulong resultPtr) => -(int)WasiErrno.NoSys;
 

@@ -35,6 +35,27 @@ public sealed class WasiConfig
     public IReadOnlyList<System.Net.Sockets.Socket> Sockets { get; init; } = [];
 
     /// <summary>
+    /// Whether the guest may connect, or send a datagram, to an address with the POSIX extension's
+    /// sockets (<c>connect</c>, <c>sendto</c>): an <see cref="System.Net.IPEndPoint"/>, or a
+    /// <see cref="System.Net.Sockets.UnixDomainSocketEndPoint"/> of the host's path. Null, the
+    /// default, refuses every address (<c>EACCES</c>).
+    /// </summary>
+    public Func<System.Net.EndPoint, bool>? AllowConnect { get; init; }
+
+    /// <summary>
+    /// Whether a socket of the guest may take an address of the host's, where others can reach it
+    /// (<c>bind</c>, and <c>listen</c> of a socket that was not bound). Null, the default, refuses
+    /// every address.
+    /// </summary>
+    public Func<System.Net.EndPoint, bool>? AllowListen { get; init; }
+
+    /// <summary>
+    /// Whether the guest may look a host name up in the host's resolver (<c>getaddrinfo</c>).
+    /// Addresses written in numbers need no lookup. Null, the default, refuses every name.
+    /// </summary>
+    public Func<string, bool>? AllowResolve { get; init; }
+
+    /// <summary>
     /// The guest's clocks: <c>CLOCK_REALTIME</c> is its <see cref="TimeProvider.GetUtcNow"/>, the
     /// monotonic and CPU time clocks count its timestamps from the creation of the
     /// <see cref="WasiPreview1"/>, and <c>poll_oneoff</c> waits by its timers.
