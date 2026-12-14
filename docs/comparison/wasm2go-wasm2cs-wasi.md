@@ -8,7 +8,7 @@ Tables comparing the WASI implementations (the `WasiStubs` wasm2go writes with t
 | --- | --- | --- | --- |
 | `wasi_snapshot_preview1` | the 46 functions of WASI preview1, used by the standard wasi-libc of wasi-sdk and others | ✅ every function | ✅ every function |
 | `wasi.thread-spawn` | wasi-threads, used by the pthreads of `wasm32-wasip1-threads` | ✅ goroutines | ✅ .NET threads |
-| `wasip1_posix_extension` | wasm2go's own POSIX extension ABI (84 functions, 9 of which can also be imported from `wasi_snapshot_preview1`); used only by guests whose libc is built for it | ✅ | 🟡 73 functions (see "POSIX extension" below); `--wasi` writes `WasiPosixImports` |
+| `wasip1_posix_extension` | wasm2go's own POSIX extension ABI (84 functions, 9 of which can also be imported from `wasi_snapshot_preview1`); used only by guests whose libc is built for it | ✅ | 🟡 74 functions (see "POSIX extension" below); `--wasi` writes `WasiPosixImports` |
 | memory64 guests | WASI with every argument widened to i64 (the `*64` form of each function); pointers and `__wasi_size_t` are 8 bytes | ✅ | ✅ the `*64` forms such as `fd_write64`; an iovec is 16 bytes, and a prestat's name length starts at byte 8 |
 
 ## preview1 functions
@@ -64,7 +64,7 @@ Neither gives the guest anything of the host by default.
 | Child processes | `Exec` | `AllowCommand` (null refuses) |
 | Clocks | `MonotonicClock` | `TimeProvider` (REALTIME, MONOTONIC, waits) |
 | Randomness | ― | `Random` |
-| Process attributes, signals, fork, user database and so on | `Process`, `ProcessChanges`, `Signals`, `Fork`, `Users`, `System`, `Services`, `Syslog`, `Numbering` | `Identity` (pid, uid and so on; pid 1 and uid 0 by default), `Users`, `System` (`WasiSystem.Host()`), `Syslog`, `TimeZone` (UTC by default); none gives the host's by default. No `ProcessChanges`, `Fork`, `Services` or `Numbering` |
+| Process attributes, signals, fork, user database and so on | `Process`, `ProcessChanges`, `Signals`, `Fork`, `Users`, `System`, `Services`, `Syslog`, `Numbering` | `Identity` (pid, uid and so on; pid 1 and uid 0 by default), `Users`, `System` (`WasiSystem.Host()`), `Syslog`, `TimeZone` (UTC by default); none gives the host's by default. `AllowFork` (a bool, where wasm2go takes a `Forker`). No `ProcessChanges`, `Services` or `Numbering` |
 | Reporting host errors | `Errors` | ― |
 | Replacing a part | pass your own implementation to `NewWithWASI` | derive from `WasiPreview1` and override its `virtual` functions |
 
@@ -99,7 +99,7 @@ Neither gives the guest anything of the host by default.
 | Sockets (`sock_open`, `sock_socket`, `sock_bind_addr`, `sock_listen`, `sock_connect`, `sock_connect_addr`, `sock_name`, `sock_sendto_addr`, `sock_recvfrom_addr`, `sock_getopt`, `sock_setopt`, `sock_timeout`, `sock_socketpair`, `sock_getaddrinfo`, `sock_resolve`, `sock_host_by_name`, `sock_reverse_addr`) | ✅ | IPv4, IPv6, Unix domain, stream and datagram. Destinations, listening and name resolution are refused by default by `AllowConnect`, `AllowListen`, `AllowResolve`. Unix-domain socket files only under a `HostFileSystem`. `socketpair` on Linux and macOS |
 | `sock_service` | 🟡 | always ENOENT, as there is no services database (as in wasm2go without `Services`) |
 | Commands (`proc_spawn`, `proc_exec`, `proc_wait`, `proc_wait_any`, `proc_wait_group`, `proc_kill`) | ✅ | refused by default by `AllowCommand`. pids are tokens from 4194304. Standard streams are relayed to and from the guest's descriptors (pipes, files, sockets). `exec` waits for the command it started and ends the guest the way it ended (Cygwin-style, as in wasm2go) |
-| `proc_fork` | ❌ | ENOSYS. wasm2go copies the instance's memory and globals |
+| `proc_fork` | ✅ | with `AllowFork`: the child is a copy of the instance (copy-on-write memory on Linux, where wasm2go copies the whole memory into the Go heap; globals; undropped data segments) that runs `__wasip1_posix_extension_fork_child` on a thread of its own. Descriptors share their open file descriptions; the parent waits for it, signals it and gets `SIGCHLD`. No process groups or sessions across the family beyond the parent's group |
 | Signals (`proc_signal_register`, `proc_signal_dispositions`, `proc_signal_take`, `proc_signal_ignored`, `proc_terminate`, `proc_itimer`) | ✅ | a signal with a handler is made pending and the thread's notification word is set; one without takes its default action. `setitimer` sends SIGALRM with a `TimeProvider` timer. When a signal with a handler arrives, a waiting `poll_oneoff`, `waitpid` or `flock` ends with `EINTR` (blocking socket receives and accepts not yet) |
 | Ids, groups, times (`proc_ids`, `proc_groups`, `proc_getpgid`, `proc_setpgid`, `proc_setsid`, `proc_times`, `proc_priority`) | ✅ | ids come from `Identity`. Process groups and sessions are only recorded in the guest and do not change the host's. `proc_priority` only reads |
 | `proc_setids`, `proc_setgroups` | ❌ | ENOSYS (as in wasm2go without `ProcessChanges`) |
@@ -121,4 +121,4 @@ Neither gives the guest anything of the host by default.
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
 | `Errors` (reporting host errors) | ❌ | |
-| POSIX extension | 🟡 | 73 of 84 functions; what remains is `fork`, the `setuid` family, System V IPC and `syscall` |
+| POSIX extension | 🟡 | 74 of 84 functions; what remains is the `setuid` family, System V IPC and `syscall` |

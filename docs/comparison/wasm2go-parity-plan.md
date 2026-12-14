@@ -86,7 +86,7 @@ A prototype that works without it:
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
-| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (this PR); WASI `fork` planned |
+| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (this PR) |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (this PR); the JIT on macOS and Windows planned |
 
@@ -191,8 +191,11 @@ memory. `InstanceInit.DataInstalled` keeps a data-segment image's pages
 shared. 100 memories from a 256 MiB image (64 MiB written): 1.1 ms,
 against 4.2 s copying. Remaining:
 
-- `proc_fork` and the POSIX extension's `fork` in `Wasm2Cs.Wasi`: a
-  forked instance needs the tables too, and a way to return twice.
+- ~~`proc_fork` and the POSIX extension's `fork` in `Wasm2Cs.Wasi`~~
+  Done: `WasiConfig.AllowFork`; the child instance runs
+  `__wasip1_posix_extension_fork_child`, as in wasm2go. Its tables are
+  made afresh from the element segments (wasm2go does not copy them
+  either).
 - macOS: a copy-on-write image through a file (`mkstemp`, unlinked)
   instead of a memfd.
 - Use it in cs-linux's snapshots.

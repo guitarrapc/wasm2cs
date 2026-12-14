@@ -228,15 +228,16 @@ public partial class WasiPreview1
     // ------------------------------------------------------------------ ids, groups, times
 
     private int _pgid = -1, _sid = -1;
-    private int OwnPid => Config.Identity.Pid;
+    private readonly int _pid, _ppid;
+    private int OwnPid => _pid;
     private int Pgid => _pgid < 0 ? OwnPid : _pgid;
 
     private int Px_proc_ids(LinearMemory memory, Abi abi, ulong outPtr)
     {
         if (!TryBytes(memory, outPtr, 24, out var o)) return Neg(WasiErrno.Fault);
         var id = Config.Identity;
-        U32(o, 0, (uint)id.Pid);
-        U32(o, 4, (uint)id.ParentPid);
+        U32(o, 0, (uint)_pid);
+        U32(o, 4, (uint)_ppid);
         U32(o, 8, id.Uid);
         U32(o, 12, id.Uid);
         U32(o, 16, id.Gid);
@@ -322,11 +323,16 @@ public partial class WasiPreview1
 
     private const int FirstPidToken = 4194304, WNoHang = 1;
 
-    private sealed class Child(int pid, int pgid, Process process)
+    private sealed class Child(int pid, int pgid, Process? process, WasiPreview1? fork = null)
     {
         public readonly int Pid = pid;
         public int Pgid = pgid;
-        public readonly Process Process = process;
+        /// <summary>The host process of a command; null for a fork.</summary>
+        public readonly Process? Process = process;
+        /// <summary>The process of a fork (<c>proc_fork</c>); null for a command.</summary>
+        public readonly WasiPreview1? Fork = fork;
+        /// <summary>A fork's wait status, once it has ended.</summary>
+        public int ForkStatus;
         /// <summary>Completes once the command has ended and its output has been copied.</summary>
         public Task Done = Task.CompletedTask;
         /// <summary>The last signal the guest sent it that ends a process.</summary>
@@ -570,6 +576,7 @@ public partial class WasiPreview1
     /// <summary>The POSIX wait status of a command that has ended.</summary>
     private int Status(Child c)
     {
+        if (c.Process == null) return c.ForkStatus;
         int code = c.Process.ExitCode;
         try
         {
@@ -642,9 +649,14 @@ public partial class WasiPreview1
     private static int SignalCommand(Child c, int sig)
     {
         if (c.Done.IsCompleted || sig == 0) return Success;
+        if (c.Fork != null)
+        {
+            c.Fork.PostSignal(sig, synchronous: false);
+            return Success;
+        }
         try
         {
-            if (c.Process.HasExited) return Success;
+            if (c.Process!.HasExited) return Success;
             if (OperatingSystem.IsLinux())
             {
                 if (HostKill(c.Process.Id, sig) < 0) return Neg(WasiErrno.Srch);
@@ -707,7 +719,8 @@ public partial class WasiPreview1
         {
             try
             {
-                if (!c.Process.HasExited) c.Process.Kill(entireProcessTree: true);
+                if (c.Fork != null) c.Fork.End(new WasiSignalException(SigKill));
+                else if (!c.Process!.HasExited) c.Process.Kill(entireProcessTree: true);
             }
             catch (Exception) { }
         }

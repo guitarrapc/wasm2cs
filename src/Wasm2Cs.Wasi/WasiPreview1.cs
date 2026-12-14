@@ -28,7 +28,13 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>The configuration the instance was made with.</summary>
     public WasiConfig Config { get; }
 
-    private readonly object _lock = new();
+    /// <summary>
+    /// Guards the descriptor tables of the fork family (the guest and the instances it forked):
+    /// one lock, since the forks share open file descriptions.
+    /// </summary>
+    private readonly object _lock;
+    /// <summary>The fork family's processes, whose tables may share descriptors.</summary>
+    private readonly List<WasiPreview1> _family;
     private readonly List<Descriptor?> _fds = [];
     private readonly byte[][] _args;
     private readonly byte[][] _env;
@@ -37,6 +43,10 @@ public partial class WasiPreview1 : IDisposable
     public WasiPreview1(WasiConfig? config = null)
     {
         Config = config ?? new WasiConfig();
+        _lock = new object();
+        _family = [this];
+        _pid = Config.Identity.Pid;
+        _ppid = Config.Identity.ParentPid;
         _args = [.. Config.Args.Select(Utf8Z)];
         _env = [.. Config.Environment.Select(Utf8Z)];
         _start = Config.TimeProvider.GetTimestamp();
@@ -148,16 +158,35 @@ public partial class WasiPreview1 : IDisposable
         _ => throw new WasiEndedException(e),
     };
 
-    /// <summary>Closes the files the guest left open.</summary>
+    /// <summary>Closes the files the guest left open (those no fork of it still has).</summary>
     public void Dispose()
     {
         KillCommands();
+        CloseTable();
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Leaves the fork family and closes the descriptors no other process of it has.</summary>
+    private void CloseTable()
+    {
+        List<Descriptor> closing = [];
         lock (_lock)
         {
-            foreach (var d in _fds.Where(d => d != null).Distinct(ReferenceEqualityComparer.Instance)) Close((Descriptor?)d);
+            _family.Remove(this);
+            foreach (var d in _fds.Where(d => d != null).Distinct(ReferenceEqualityComparer.Instance))
+                if (((Descriptor)d!).Holds == 0 && !InFamilyLocked((Descriptor)d)) closing.Add((Descriptor)d);
             _fds.Clear();
         }
-        GC.SuppressFinalize(this);
+        foreach (var d in closing) Close(d);
+    }
+
+    /// <summary>Whether a table of the fork family has <paramref name="d"/>.</summary>
+    private bool InFamilyLocked(Descriptor d)
+    {
+        foreach (var w in _family)
+            foreach (var x in w._fds)
+                if (ReferenceEquals(x, d)) return true;
+        return false;
     }
 
     // ------------------------------------------------------------------ constants
@@ -326,9 +355,7 @@ public partial class WasiPreview1 : IDisposable
         if (d == null) return;
         lock (_lock)
         {
-            if (d.Holds > 0) return;
-            foreach (var x in _fds)
-                if (ReferenceEquals(x, d)) return;
+            if (d.Holds > 0 || InFamilyLocked(d)) return;
         }
         ReleaseFlocks(d);
         Close(d);

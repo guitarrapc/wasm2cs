@@ -61,6 +61,14 @@ public sealed class WasiConfig
     /// </summary>
     public Func<WasiCommand, bool>? AllowCommand { get; init; }
 
+    /// <summary>
+    /// Whether the guest may fork (<c>proc_fork</c>): the child is a copy of the instance
+    /// (copy-on-write memory on Linux, globals) that runs the module's export
+    /// <c>__wasip1_posix_extension_fork_child</c> on a thread of its own. False, the default,
+    /// fails <c>fork</c> with <c>ENOSYS</c>.
+    /// </summary>
+    public bool AllowFork { get; init; }
+
     /// <summary>The ids the guest runs as (<c>getpid</c>, <c>getuid</c>, ...): pid 1 of user and group 0 by default.</summary>
     public WasiIdentity Identity { get; init; } = new();
 

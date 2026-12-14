@@ -72,6 +72,23 @@ public sealed class ModuleEmitter
     /// <summary>The table 0 entry that direct calls to a function go through, by function index.</summary>
     internal IReadOnlyDictionary<int, int> TableCallSlots { get; private init; } = new Dictionary<int, int>();
 
+    /// <summary>The export a fork runs (wasm2go's POSIX extension): <c>() -> i32</c>, its exit status.</summary>
+    public const string ForkChildExport = "__wasip1_posix_extension_fork_child";
+
+    private bool? _canFork;
+
+    /// <summary>
+    /// Whether the module can fork with <c>--wasi</c>: it imports the POSIX extension's
+    /// <c>proc_fork</c> and exports <see cref="ForkChildExport"/>.
+    /// </summary>
+    public bool CanFork => _canFork ??= Options.Wasi && ForkChild is not null
+        && Module.FuncImports.Any(i => i.Module == WasiBinding.PosixModule && i.Name == "proc_fork");
+
+    /// <summary>The function a fork runs, or null.</summary>
+    public int? ForkChild =>
+        Module.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == ForkChildExport) is { } e
+        && Module.FuncTypeOf(e.Index).Equals(new FuncType([], [ValType.I32])) ? e.Index : null;
+
     // ------------------------------------------------------------------ naming
 
     public string FuncName(int idx) => _funcNames[idx];
@@ -222,7 +239,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "__Fork", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -518,6 +535,27 @@ public sealed class ModuleEmitter
                     }
             }
         }
+        if (CanFork)
+        {
+            // The imports of a fork (proc_fork): the WASI bindings of the child's process, its
+            // own copy of each imported memory, and the rest as they are.
+            sb.Append("\n        /// <summary>The imports of a fork whose process is <paramref name=\"wasi\"/>.</summary>\n");
+            sb.Append("        internal Imports __Fork(global::Wasm2Cs.Wasi.WasiPreview1 wasi) => new()\n        {\n");
+            foreach (var g in groups)
+            {
+                string v = g.Module switch
+                {
+                    WasiBinding.ModuleName => $"{g.Property} is null ? null : new {WasiBinding.ClassName}(wasi)",
+                    WasiBinding.PosixModule => $"{g.Property} is null ? null : new {WasiBinding.PosixClassName}(wasi)",
+                    WasiBinding.ThreadsModule => $"{g.Property} is null ? null : new {WasiBinding.ThreadsClassName}(new global::Wasm2Cs.Wasi.WasiThreads(wasi))",
+                    _ => g.Property,
+                };
+                sb.Append($"            {g.Property} = {v},\n");
+            }
+            foreach (var (imp, p, _) in otherImports)
+                sb.Append(imp.Kind == ExternalKind.Memory ? $"            {p} = {p}?.Fork(),\n" : $"            {p} = {p},\n");
+            sb.Append("        };\n");
+        }
         sb.Append("    }\n\n");
 
         // ---- fields ----
@@ -558,7 +596,7 @@ public sealed class ModuleEmitter
             sb.Append(ResumeCtorDoc);
             sb.Append($"    public {C}(Imports imports, InstanceInit init) : this(imports, null, init)\n    {{\n    }}\n\n");
             sb.Append("    /// <summary>An instance that uses the shared memories of <paramref name=\"shareMemoriesOf\"/> in place of the ones the module defines (wasi-threads).</summary>\n");
-            sb.Append($"    internal {C}(Imports imports, {C}? shareMemoriesOf, InstanceInit init = InstanceInit.Full)\n    {{\n");
+            sb.Append($"    internal {C}(Imports imports, {C}? shareMemoriesOf, InstanceInit init = InstanceInit.Full, {C}? forkOf = null)\n    {{\n");
         }
         else
         {
@@ -598,6 +636,7 @@ public sealed class ModuleEmitter
             var l = m.Memories[i];
             int memIdx = m.ImportedMemoryCount + i;
             string share = Options.Wasi && l.Shared ? $"shareMemoriesOf?.Mem{memIdx} ?? " : "";
+            if (CanFork) share = $"forkOf?.Mem{memIdx}.Fork() ?? " + share;
             sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
         for (int i = m.ImportedTagCount; i < m.TotalTagCount; i++)
@@ -650,9 +689,24 @@ public sealed class ModuleEmitter
             else
                 sb.Append($"        D{i} = {span}.ToArray();\n");
         }
+        if (CanFork && m.Datas.Count > 0)
+        {
+            // A fork has the data segments its parent has not dropped.
+            sb.Append("        if (forkOf != null)\n        {\n");
+            for (int i = 0; i < m.Datas.Count; i++) sb.Append($"            D{i} = forkOf.D{i};\n");
+            sb.Append("        }\n");
+        }
         if (m.Start is int start)
             sb.Append($"        if (init != InstanceInit.Resume) {FuncName(start)}(this);\n");
         sb.Append("    }\n\n");
+        if (CanFork)
+        {
+            sb.Append("    /// <summary>A fork of this instance (proc_fork): its memories copied (copy-on-write on Linux), its globals, imports bound to <paramref name=\"wasi\"/>.</summary>\n");
+            sb.Append($"    internal {C} __Fork(global::Wasm2Cs.Wasi.WasiPreview1 wasi)\n    {{\n");
+            sb.Append($"        var child = new {C}(imports_.__Fork(wasi), null, InstanceInit.Resume, this);\n");
+            sb.Append("        child.RestoreGlobals(SaveGlobals());\n");
+            sb.Append("        return child;\n    }\n\n");
+        }
         EmitSavedState(sb, segOffsets);
         EmitTableCallSlots(sb);
 

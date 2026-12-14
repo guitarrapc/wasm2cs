@@ -95,6 +95,7 @@ gives it:
 | `AllowListen` | `bind`, and `listen` of a socket that was not bound | a delegate of the embedder |
 | `AllowResolve` | `getaddrinfo` of a host name | a delegate of the embedder |
 | `AllowCommand` | `posix_spawn` and `exec` of a host command | a delegate of the embedder |
+| `AllowFork` | `fork` (`proc_fork`): a copy of the instance | `true` |
 | `Identity` | `getpid`, `getuid`, `getgroups`, ... | supplied by the embedder |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
@@ -180,7 +181,20 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
 
 - `posix_spawn` and `exec` start a host command when `AllowCommand`
   allows it; `waitpid` and `kill` work on it.
-- `fork` is not implemented (`ENOSYS`).
+- `fork` (`proc_fork`) works when `AllowFork` is set (`ENOSYS`
+  otherwise) and the module exports
+  `__wasip1_posix_extension_fork_child` (`() -> i32`). The child is a
+  copy of the forking instance: its memories (`LinearMemory.Fork()`,
+  copy-on-write on Linux), its globals and the data segments it has not
+  dropped, with the parent's other imports. It runs the export on a
+  thread of its own, whose result is its exit status. Its process
+  shares the open file descriptions with the parent's (a descriptor
+  closes when no process of the fork family has it), and starts with
+  the parent's working directory, environment, umask, process group and
+  signal dispositions. It has only the forking thread. The parent knows
+  it by a pid token from 4194304 up, waits for it (`waitpid`), signals
+  it (`kill`) and gets `SIGCHLD` when it ends. A trap ends it as
+  `SIGABRT` does.
 - wasi-threads is supported: see [Threads and memory64](#threads-and-memory64).
 
 ## Host databases and numbering
