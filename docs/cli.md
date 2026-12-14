@@ -39,7 +39,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `--outline` | Outline blocks and loops of functions above this wasm size, in bytes, into methods of their own (0 disables, the default; 16000 suits JIT-only builds). See [Large modules](large-modules.md#outlined-blocks). |
 | `--entry-exports` | Comma-separated exported functions the class exposes, and the roots of dead-code elimination (`NONE` for none; every export by default). See [Large modules](large-modules.md#dead-code-elimination). |
 | `--keep-dead-funcs` | Translate every function, also those no root reaches. |
-| `--table-calls` | Comma-separated functions to put in table 0 past its entries, in order, with direct calls to them made through those entries, so that a host can replace them. |
+| `--table-calls` | Comma-separated functions to put in table 0 past its entries, in order, with direct calls to them made through those entries, so that a host can replace them. The class gets a constant per slot (`TableCallSlotsStart`, and `KwRunSlot` for `kw_run`). |
 
 ## Diagnostics
 
