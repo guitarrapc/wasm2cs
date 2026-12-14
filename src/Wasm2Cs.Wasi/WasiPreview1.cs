@@ -151,6 +151,7 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>Closes the files the guest left open.</summary>
     public void Dispose()
     {
+        KillCommands();
         lock (_lock)
         {
             foreach (var d in _fds.Where(d => d != null).Distinct(ReferenceEqualityComparer.Instance)) Close((Descriptor?)d);
@@ -180,6 +181,8 @@ public partial class WasiPreview1 : IDisposable
     {
         public ulong RightsBase = RightsAll, RightsInheriting = RightsAll;
         public ushort Flags;
+        /// <summary>How many users outside the table hold it open, such as the pumps of a command's streams.</summary>
+        public int Holds;
         public abstract WasiFileType Type { get; }
     }
 
@@ -323,10 +326,23 @@ public partial class WasiPreview1 : IDisposable
         if (d == null) return;
         lock (_lock)
         {
+            if (d.Holds > 0) return;
             foreach (var x in _fds)
                 if (ReferenceEquals(x, d)) return;
         }
         Close(d);
+    }
+
+    /// <summary>Keeps a descriptor open outside the table until <see cref="Unhold"/>.</summary>
+    private void Hold(Descriptor d)
+    {
+        lock (_lock) d.Holds++;
+    }
+
+    private void Unhold(Descriptor d)
+    {
+        lock (_lock) d.Holds--;
+        Drop(d);
     }
 
     private Descriptor? Get(int fd)
@@ -511,16 +527,17 @@ public partial class WasiPreview1 : IDisposable
     private void Do_proc_exit(LinearMemory memory, Abi abi, int code) => throw new WasiExitException(code);
 
     /// <summary>
-    /// Raises a WASI signal (0 to 30) in the guest. preview1 has no handlers, so the signal takes
-    /// its default action: the ones ignored by default (SIGCHLD, SIGURG, SIGWINCH) and the ones that
-    /// stop or continue a process, which cannot stop a guest, do nothing; any other ends the guest
-    /// with <see cref="WasiSignalException"/>. Signal 0 does nothing.
+    /// Raises a WASI signal (0 to 30) in the guest. A signal the guest handles through the POSIX
+    /// extension is left pending for it; otherwise it takes its default action: the ones ignored by
+    /// default (SIGCHLD, SIGURG, SIGWINCH) and the ones that stop or continue a process, which
+    /// cannot stop a guest, do nothing; any other ends the guest with <see cref="WasiSignalException"/>.
+    /// Signal 0 does nothing.
     /// </summary>
     private int Do_proc_raise(LinearMemory memory, Abi abi, int signal)
     {
         if ((uint)signal > 30) return Inval;
-        if (signal == 0 || (DefaultIgnoredSignals & (1u << signal)) != 0) return Success;
-        throw new WasiSignalException(LinuxSignal(signal));
+        if (signal == 0) return Success;
+        return PostSignal(LinuxSignal(signal), synchronous: true);
     }
 
     // WASI numbering: SIGCHLD 16, SIGCONT 17, SIGSTOP 18, SIGTSTP 19, SIGTTIN 20, SIGTTOU 21, SIGURG 22, SIGWINCH 27.

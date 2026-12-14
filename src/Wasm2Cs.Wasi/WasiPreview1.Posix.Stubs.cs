@@ -21,53 +21,21 @@ public partial class WasiPreview1
 
     private int Px_path_mkfifo(LinearMemory memory, Abi abi, ulong pathPtr, int pathLen, int mode) => -(int)WasiErrno.NoSys;
 
-    private int Px_proc_exec(LinearMemory memory, Abi abi, ulong pathPtr, ulong argvPtr, ulong envpPtr, ulong cwdPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_getpgid(LinearMemory memory, Abi abi, int pid, ulong outPtr) => -(int)WasiErrno.NoSys;
-
     private int Px_proc_group_at(LinearMemory memory, Abi abi, int index, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_group_by_id(LinearMemory memory, Abi abi, int gid, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_group_by_name(LinearMemory memory, Abi abi, ulong namePtr, int nameLen, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
-    private int Px_proc_groups(LinearMemory memory, Abi abi, ulong bufPtr, int capacity, ulong countPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_ids(LinearMemory memory, Abi abi, ulong outPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_itimer(LinearMemory memory, Abi abi, int set, long value, long interval, ulong oldPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_kill(LinearMemory memory, Abi abi, int pid, int sig) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_priority(LinearMemory memory, Abi abi, int which, int who, int set, int value, ulong outPtr) => -(int)WasiErrno.NoSys;
-
     private int Px_proc_setgroups(LinearMemory memory, Abi abi, ulong listPtr, int count) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_setids(LinearMemory memory, Abi abi, int request, int a, int b, int c) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_setpgid(LinearMemory memory, Abi abi, int pid, int pgid) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_setsid(LinearMemory memory, Abi abi, ulong outPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_signal_dispositions(LinearMemory memory, Abi abi, long handled, long ignored, long blocked) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_signal_ignored(LinearMemory memory, Abi abi, int sig) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_signal_register(LinearMemory memory, Abi abi, ulong flagPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_signal_take(LinearMemory memory, Abi abi, ulong maskPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_spawn(LinearMemory memory, Abi abi, ulong pathPtr, ulong argvPtr, ulong envpPtr, int stdinFd, int stdoutFd, int stderrFd, ulong cwdPtr, ulong pidOutPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_syslog(LinearMemory memory, Abi abi, int severity, int facility, int options, ulong identPtr, int identLen, ulong msgPtr, int msgLen) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_syslog_close(LinearMemory memory, Abi abi) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_syslog_open(LinearMemory memory, Abi abi, ulong identPtr, int identLen, int options, int facility) => -(int)WasiErrno.NoSys;
-
-    private void Px_proc_terminate(LinearMemory memory, Abi abi, int sig) => throw new WasiSignalException(sig);
-
-    private int Px_proc_times(LinearMemory memory, Abi abi, ulong outPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_uname(LinearMemory memory, Abi abi, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
@@ -76,12 +44,6 @@ public partial class WasiPreview1
     private int Px_proc_user_by_id(LinearMemory memory, Abi abi, int uid, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_proc_user_by_name(LinearMemory memory, Abi abi, ulong namePtr, int nameLen, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_wait(LinearMemory memory, Abi abi, int pid, int options, ulong statusOutPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_wait_any(LinearMemory memory, Abi abi, int options, ulong pidOutPtr, ulong statusOutPtr) => -(int)WasiErrno.NoSys;
-
-    private int Px_proc_wait_group(LinearMemory memory, Abi abi, int pgid, int options, ulong pidOutPtr, ulong statusOutPtr) => -(int)WasiErrno.NoSys;
 
     private int Px_sock_host_by_name(LinearMemory memory, Abi abi, ulong nodePtr, int nodeLen, ulong bufPtr, int bufLen, ulong neededPtr) => -(int)WasiErrno.NoSys;
 

@@ -56,6 +56,15 @@ public sealed class WasiConfig
     public Func<string, bool>? AllowResolve { get; init; }
 
     /// <summary>
+    /// Whether the guest may start a command of the host (the POSIX extension's <c>posix_spawn</c>
+    /// and <c>exec</c>). Null, the default, refuses every command (<c>EACCES</c>).
+    /// </summary>
+    public Func<WasiCommand, bool>? AllowCommand { get; init; }
+
+    /// <summary>The ids the guest runs as (<c>getpid</c>, <c>getuid</c>, ...): pid 1 of user and group 0 by default.</summary>
+    public WasiIdentity Identity { get; init; } = new();
+
+    /// <summary>
     /// The guest's clocks: <c>CLOCK_REALTIME</c> is its <see cref="TimeProvider.GetUtcNow"/>, the
     /// monotonic and CPU time clocks count its timestamps from the creation of the
     /// <see cref="WasiPreview1"/>, and <c>poll_oneoff</c> waits by its timers.

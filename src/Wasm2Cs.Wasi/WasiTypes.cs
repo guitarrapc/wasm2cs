@@ -76,3 +76,17 @@ public sealed record WasiPreopen(string GuestPath, IWasiFileSystem FileSystem)
     /// <summary>A directory of the host as <paramref name="guestPath"/>. The guest can change what is in it.</summary>
     public static WasiPreopen HostDirectory(string guestPath, string hostPath) => new(guestPath, new HostFileSystem(hostPath));
 }
+
+/// <summary>A command of the host the guest asks to start, as <see cref="WasiConfig.AllowCommand"/> is asked about it.</summary>
+/// <param name="Path">The program, as the guest named it: a path of the host, or a name looked up in the host's <c>PATH</c>.</param>
+/// <param name="Args">The arguments, the program name first.</param>
+/// <param name="Environment">The environment, as <c>NAME=value</c> strings.</param>
+/// <param name="WorkingDirectory">The host directory it starts in: the host path of the guest's working directory, where that is a host directory; null for the host process's own.</param>
+public sealed record WasiCommand(string Path, IReadOnlyList<string> Args, IReadOnlyList<string> Environment, string? WorkingDirectory);
+
+/// <summary>The ids of the process the guest runs as.</summary>
+public sealed record WasiIdentity(int Pid = 1, int ParentPid = 0, uint Uid = 0, uint Gid = 0)
+{
+    /// <summary>The supplementary groups (<c>getgroups</c>).</summary>
+    public IReadOnlyList<uint> Groups { get; init; } = [];
+}
