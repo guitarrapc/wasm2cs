@@ -264,8 +264,11 @@ a wait is interrupted by a signal the guest handles (`EINTR`).
 `fcntl`'s record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`) are the
 instance's, as a process's are: the processes of a fork family exclude
 each other, closing any descriptor of the file lets go of the
-instance's locks of it, and a wait ends with `EINTR` too. Neither
-kind excludes other processes of the host. Pipes and FIFOs (`mkfifo`)
+instance's locks of it, and a wait ends with `EINTR` too. On Linux,
+the record locks of a file in a host directory are also taken at the
+host (open file description locks of one description the fork family
+opens for the file), so other processes of the host are excluded and
+see them; `flock` locks exclude only the instance's own descriptors. Pipes and FIFOs (`mkfifo`)
 work.
 
 ## Terminals
