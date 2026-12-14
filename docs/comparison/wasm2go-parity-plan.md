@@ -87,7 +87,7 @@ A prototype that works without it:
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
 | 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (this PR); WASI `fork` planned |
-| 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then named slot constants in LinuxWasm2Cs (`kwslots.go`) | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (this PR); slot constants planned |
+| 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | planned |
 
 ### 2. Guard pages that trap

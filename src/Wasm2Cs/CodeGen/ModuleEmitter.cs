@@ -654,6 +654,7 @@ public sealed class ModuleEmitter
             sb.Append($"        if (init != InstanceInit.Resume) {FuncName(start)}(this);\n");
         sb.Append("    }\n\n");
         EmitSavedState(sb, segOffsets);
+        EmitTableCallSlots(sb);
 
         // ---- data ----
         if (hasData)
@@ -819,6 +820,22 @@ public sealed class ModuleEmitter
 
         sb.Append("}\n");
         return sb.ToString();
+    }
+
+    /// <summary>A constant for each table-call slot, so that a host finds a slot without the function's name.</summary>
+    private void EmitTableCallSlots(StringBuilder sb)
+    {
+        if (TableCallSlots.Count == 0) return;
+        var names = Options.TableCalls;
+        int first = TableCallSlots.Values.Min();
+        sb.Append("    // ---------------------------------------------------------------- table calls\n\n");
+        sb.Append("    /// <summary>The first slot of table 0 that <c>--table-calls</c> added.</summary>\n");
+        sb.Append($"    public const uint {UniqueMember("TableCallSlotsStart")} = {first}U;\n\n");
+        for (int i = 0; i < names.Count; i++)
+        {
+            sb.Append($"    /// <summary>The slot of table 0 that direct calls to <c>{Escape(names[i])}</c> go through.</summary>\n");
+            sb.Append($"    public const uint {UniqueMember(Pascal(names[i]) + "Slot")} = {first + i}U;\n\n");
+        }
     }
 
     private const string ResumeCtorDoc =

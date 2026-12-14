@@ -38,6 +38,8 @@ public sealed class TableCallsTests
         var inst = Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!;
         var table = (Table)Export(inst, "tab").GetValue(inst)!;
         Assert.Equal(2u, table.Size);
+        Assert.Equal(1u, (uint)type.GetField("TableCallSlotsStart")!.GetValue(null)!);
+        Assert.Equal(1u, (uint)type.GetField("CalleeSlot")!.GetValue(null)!);
         Assert.Equal(7, Call(inst, "caller"));
 
         // The slot (the table's old size) holds callee; putting another function there redirects the call.
