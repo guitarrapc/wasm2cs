@@ -162,6 +162,7 @@ internal sealed class FunctionEmitter
         }
         string mems = MemoryDeclarations();
         outSb.Append(mems);
+        if (_mod.Options.StepBudget) outSb.Append("            ").Append(StepLine).Append('\n');
         if (_regionCount > 0) outSb.Append("            ").Append(FrameName).Append(" f = default;\n");
         if (_delegateToCaller)
         {
@@ -186,6 +187,9 @@ internal sealed class FunctionEmitter
         }
         return outSb.ToString();
     }
+
+    /// <summary>Takes a step (<see cref="TranslateOptions.StepBudget"/>).</summary>
+    private const string StepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
 
     private string MemoryDeclarations()
     {
@@ -773,6 +777,7 @@ internal sealed class FunctionEmitter
         if (kind == CtrlKind.Loop)
         {
             Line(c.Label + ":;");
+            if (_mod.Options.StepBudget) Line(StepLine);
         }
         else if (kind is CtrlKind.Try or CtrlKind.TryTable)
         {
