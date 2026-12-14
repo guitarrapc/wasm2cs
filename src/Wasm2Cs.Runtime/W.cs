@@ -100,6 +100,15 @@ public static unsafe class W
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double Nearest(double x) => Math.Round(x, MidpointRounding.ToEven);
 
+    // Math.Truncate returns a signaling NaN as is on arm64 (x64's roundss quiets it), and wasm wants
+    // an arithmetic (quiet) NaN: the NaN goes through an addition, which quiets it.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Trunc(float x) => float.IsNaN(x) ? x + x : MathF.Truncate(x);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Trunc(double x) => double.IsNaN(x) ? x + x : Math.Truncate(x);
+
     // NaN results must be quiet (arithmetic) NaNs: Math.Min/Max return a NaN operand as is, and
     // the JIT may fold float→double→float away, so these quiet them explicitly.
 

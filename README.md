@@ -27,7 +27,7 @@ flowchart LR
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
 | **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
 | **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
-| **[Spec-tested](#development)** | 222 official spec scripts pass on guarded memories, with bounds checks, and with every block and loop outlined. |
+| **[Spec-tested](#development)** | 222 official spec scripts pass on guarded memories, with bounds checks, and with every block and loop outlined, on x64 Linux and arm64 macOS. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
 | **Few dependencies** | Generated code references only `Wasm2Cs.Runtime`, plus `Wasm2Cs.Wasi` when translated with `--wasi`. |
 

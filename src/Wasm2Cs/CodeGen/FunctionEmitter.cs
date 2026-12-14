@@ -1116,7 +1116,7 @@ internal sealed class FunctionEmitter
             case 0x8C: Unary(ValType.F32, a => $"(-{a})"); break;
             case 0x8D: Unary(ValType.F32, a => $"MathF.Ceiling({a})"); break;
             case 0x8E: Unary(ValType.F32, a => $"MathF.Floor({a})"); break;
-            case 0x8F: Unary(ValType.F32, a => $"MathF.Truncate({a})"); break;
+            case 0x8F: Unary(ValType.F32, a => $"W.Trunc({a})"); break;
             case 0x90: Unary(ValType.F32, a => $"W.Nearest({a})"); break;
             case 0x91: Unary(ValType.F32, a => $"MathF.Sqrt({a})"); break;
             case 0x92: Bin(ValType.F32, "+"); break;
@@ -1132,7 +1132,7 @@ internal sealed class FunctionEmitter
             case 0x9A: Unary(ValType.F64, a => $"(-{a})"); break;
             case 0x9B: Unary(ValType.F64, a => $"Math.Ceiling({a})"); break;
             case 0x9C: Unary(ValType.F64, a => $"Math.Floor({a})"); break;
-            case 0x9D: Unary(ValType.F64, a => $"Math.Truncate({a})"); break;
+            case 0x9D: Unary(ValType.F64, a => $"W.Trunc({a})"); break;
             case 0x9E: Unary(ValType.F64, a => $"W.Nearest({a})"); break;
             case 0x9F: Unary(ValType.F64, a => $"Math.Sqrt({a})"); break;
             case 0xA0: Bin(ValType.F64, "+"); break;
