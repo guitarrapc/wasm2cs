@@ -153,7 +153,7 @@ public partial class WasiPreview1 : IDisposable
     {
         lock (_lock)
         {
-            foreach (var d in _fds) Close(d);
+            foreach (var d in _fds.Where(d => d != null).Distinct(ReferenceEqualityComparer.Instance)) Close((Descriptor?)d);
             _fds.Clear();
         }
         GC.SuppressFinalize(this);
@@ -187,7 +187,11 @@ public partial class WasiPreview1 : IDisposable
     {
         public readonly Stream? Input = input;
         public readonly Stream? Output = output;
-        public override WasiFileType Type => WasiFileType.CharacterDevice;
+        /// <summary>The type the guest sees: a character device for the standard streams, unknown for a pipe.</summary>
+        public WasiFileType Kind = WasiFileType.CharacterDevice;
+        /// <summary>Whether the descriptor's close disposes the streams (a pipe's ends).</summary>
+        public bool Owned;
+        public override WasiFileType Type => Kind;
 
         /// <summary>
         /// Reads <see cref="Input"/> ahead on a thread of its own, once the guest has polled it:
@@ -295,14 +299,34 @@ public partial class WasiPreview1 : IDisposable
         public override WasiFileType Type => WasiFileType.Directory;
     }
 
-    /// <summary>Releases what a descriptor holds once no slot of the table has it.</summary>
+    /// <summary>Releases what a descriptor holds. See <see cref="Drop"/>.</summary>
     private static void Close(Descriptor? d)
     {
         switch (d)
         {
             case FileDescriptor f: f.File.Dispose(); break;
             case SocketDescriptor s: s.Socket.Dispose(); break;
+            case StreamDescriptor { Owned: true } p:
+                p.Input?.Dispose();
+                p.Output?.Dispose();
+                break;
         }
+    }
+
+    /// <summary>
+    /// Releases a descriptor taken out of a slot once no other slot has it: a duplicate
+    /// (<c>fd_dup</c>) shares the open file, its offset included, and the file closes with the
+    /// last slot that has it.
+    /// </summary>
+    private void Drop(Descriptor? d)
+    {
+        if (d == null) return;
+        lock (_lock)
+        {
+            foreach (var x in _fds)
+                if (ReferenceEquals(x, d)) return;
+        }
+        Close(d);
     }
 
     private Descriptor? Get(int fd)

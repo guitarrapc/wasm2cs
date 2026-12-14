@@ -124,6 +124,19 @@ public partial class WasiPreview1
         int r = PathArg(memory, fd, path, pathLen, (dirflags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
         if (!TryBytes(memory, opened, 4, out _)) return Fault;
+        r = OpenAt(dir, p, oflags, rightsBase, rightsInheriting, fdflags, null, out int nfd);
+        if (r == Success) WriteU32(memory, opened, (uint)nfd);
+        return r;
+    }
+
+    /// <summary>
+    /// path_open on a resolved path: opens it and enters the descriptor. A file it creates gets
+    /// the permission bits of <paramref name="mode"/> where the file system keeps them, or the
+    /// file system's default for null.
+    /// </summary>
+    private int OpenAt(DirectoryDescriptor dir, string p, int oflags, long rightsBase, long rightsInheriting, int fdflags, uint? mode, out int opened)
+    {
+        opened = -1;
         if ((oflags & ~0xF) != 0 || (uint)fdflags > 0x1F) return Inval;
         ulong rb = (ulong)rightsBase & RightsAll, ri = (ulong)rightsInheriting & RightsAll;
         bool create = (oflags & OflagCreat) != 0, excl = (oflags & OflagExcl) != 0;
@@ -140,7 +153,7 @@ public partial class WasiPreview1
             {
                 if (write || trunc) return E(WasiErrno.IsDir);
                 var dd = new DirectoryDescriptor(dir.Fs, p, null) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
-                WriteU32(memory, opened, (uint)Add(dd));
+                opened = Add(dd);
                 return Success;
             }
             if (wantDir) return E(WasiErrno.NotDir);
@@ -160,10 +173,11 @@ public partial class WasiPreview1
         if (create) flags |= WasiOpenFlags.Create;
         if (excl) flags |= WasiOpenFlags.Exclusive;
         if (trunc) flags |= WasiOpenFlags.Truncate;
-        e = dir.Fs.OpenFile(p, flags, out var file);
+        IWasiFile? file;
+        e = mode is { } m && dir.Fs is IWasiPosixFileSystem px ? px.OpenFile(p, flags, m, out file) : dir.Fs.OpenFile(p, flags, out file);
         if (e != WasiErrno.Success) return E(e);
         var fdesc = new FileDescriptor(file!, (flags & WasiOpenFlags.Read) != 0, write) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
-        WriteU32(memory, opened, (uint)Add(fdesc));
+        opened = Add(fdesc);
         return Success;
     }
 

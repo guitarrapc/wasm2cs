@@ -19,7 +19,7 @@ namespace Wasm2Cs.Wasi;
 /// links of the host are not supported there.
 /// </para>
 /// </remarks>
-public sealed class HostFileSystem : IWasiFileSystem, IDisposable
+public sealed class HostFileSystem : IWasiPosixFileSystem, IDisposable
 {
     private readonly IWasiFileSystem _impl;
 
@@ -51,4 +51,22 @@ public sealed class HostFileSystem : IWasiFileSystem, IDisposable
     public WasiErrno Symlink(string target, string path) => _impl.Symlink(target, path);
     public WasiErrno Link(string existing, string path) => _impl.Link(existing, path);
     public WasiErrno SetTimes(string path, ulong? accessTime, ulong? modifyTime) => _impl.SetTimes(path, accessTime, modifyTime);
+
+    // The POSIX attributes are the host's where calls are descriptor-relative; elsewhere the files
+    // report WasiPosixStat.Default's, and chmod and chown are not supported.
+
+    public WasiErrno PosixStat(string path, out WasiPosixStat stat)
+    {
+        if (_impl is IWasiPosixFileSystem p) return p.PosixStat(path, out stat);
+        var e = _impl.Stat(path, out var st);
+        stat = e == WasiErrno.Success ? WasiPosixStat.Default(st) : default;
+        return e;
+    }
+
+    public WasiErrno SetMode(string path, uint mode) => _impl is IWasiPosixFileSystem p ? p.SetMode(path, mode) : WasiErrno.NoSys;
+    public WasiErrno SetOwner(string path, int uid, int gid) => _impl is IWasiPosixFileSystem p ? p.SetOwner(path, uid, gid) : WasiErrno.NoSys;
+    public WasiErrno CreateDirectory(string path, uint mode) => _impl is IWasiPosixFileSystem p ? p.CreateDirectory(path, mode) : _impl.CreateDirectory(path);
+
+    public WasiErrno OpenFile(string path, WasiOpenFlags flags, uint mode, out IWasiFile? file) =>
+        _impl is IWasiPosixFileSystem p ? p.OpenFile(path, flags, mode, out file) : _impl.OpenFile(path, flags, out file);
 }

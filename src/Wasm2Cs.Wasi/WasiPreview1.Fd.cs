@@ -53,9 +53,10 @@ public partial class WasiPreview1
             if ((uint)fd >= (uint)_fds.Count || _fds[fd] == null) return Badf;
             d = _fds[fd];
             _fds[fd] = null;
+            _cloexec.Remove(fd);
             while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
         }
-        Close(d);
+        Drop(d);
         return Success;
     }
 
@@ -433,9 +434,11 @@ public partial class WasiPreview1
             old = _fds[to];
             _fds[to] = _fds[fd];
             _fds[fd] = null;
+            _cloexec.Remove(to);
+            if (_cloexec.Remove(fd)) _cloexec.Add(to);
             while (_fds.Count > 0 && _fds[^1] == null) _fds.RemoveAt(_fds.Count - 1);
         }
-        Close(old);
+        Drop(old);
         return Success;
     }
 }

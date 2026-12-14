@@ -11,7 +11,7 @@ namespace Wasm2Cs.Wasi;
 /// with the <c>*at</c> call on the last component. Nothing outside the root can be reached, even
 /// when what is under it changes while the guest runs.
 /// </summary>
-internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
+internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposable
 {
     private readonly int _root;
     private int _disposed;
@@ -72,6 +72,10 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
     [DllImport("libc", SetLastError = true)] private static extern int futimens(int fd, long* times);
     [DllImport("libc", SetLastError = true)] private static extern int statx(int dirfd, byte* path, int flags, uint mask, byte* buf);
     [DllImport("libc", SetLastError = true)] private static extern nint getdents64(int fd, byte* buf, nuint count);
+    [DllImport("libc", SetLastError = true)] private static extern int fchmod(int fd, uint mode);
+    [DllImport("libc", SetLastError = true)] private static extern int fchown(int fd, int uid, int gid);
+    [DllImport("libc", SetLastError = true)] private static extern int fchownat(int dirfd, byte* path, int uid, int gid, int flags);
+    [DllImport("libc", SetLastError = true)] private static extern int chmod(byte* path, uint mode);
 
     private static byte[] Z(string s)
     {
@@ -254,7 +258,9 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
         return e;
     }
 
-    public WasiErrno OpenFile(string path, WasiOpenFlags flags, out IWasiFile? file)
+    public WasiErrno OpenFile(string path, WasiOpenFlags flags, out IWasiFile? file) => OpenFile(path, flags, 0x1B6, out file);
+
+    public WasiErrno OpenFile(string path, WasiOpenFlags flags, uint mode, out IWasiFile? file)
     {
         file = null;
         var e = Parent(path, out int dirfd, out var name);
@@ -267,7 +273,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
             if ((flags & WasiOpenFlags.Create) != 0) f |= O_CREAT;
             if ((flags & WasiOpenFlags.Exclusive) != 0) f |= O_EXCL;
             if ((flags & WasiOpenFlags.Truncate) != 0) f |= O_TRUNC;
-            int fd = Open(dirfd, name, f | O_NOFOLLOW | O_CLOEXEC, 0x1B6); // 0666, less the umask
+            int fd = Open(dirfd, name, f | O_NOFOLLOW | O_CLOEXEC, mode & 0xFFF); // less the process's umask
             if (fd < 0) return LastErrno();
             // A directory opens for reading: it is no regular file.
             if (StatAt(fd, "", AT_EMPTY_PATH, out var st) != WasiErrno.Success || st.Type != WasiFileType.RegularFile)
@@ -347,8 +353,102 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
         }
     }
 
-    public WasiErrno CreateDirectory(string path) =>
-        At(path, (dirfd, name) => { fixed (byte* p = name) return mkdirat(dirfd, p, 0x1FF); }, WasiErrno.Exist);
+    public WasiErrno CreateDirectory(string path) => CreateDirectory(path, 0x1FF);
+
+    public WasiErrno CreateDirectory(string path, uint mode) =>
+        At(path, (dirfd, name) => { fixed (byte* p = name) return mkdirat(dirfd, p, mode & 0xFFF); }, WasiErrno.Exist);
+
+    // ------------------------------------------------------------------ POSIX attributes
+
+    private static WasiErrno PosixStatAt(int dirfd, string name, int flags, out WasiPosixStat stat)
+    {
+        stat = default;
+        var buf = stackalloc byte[256];
+        int r;
+        fixed (byte* p = Z(name)) r = statx(dirfd, p, flags | AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS, buf);
+        if (r < 0) return LastErrno();
+        var b = new ReadOnlySpan<byte>(buf, 256);
+        uint major = BinaryPrimitives.ReadUInt32LittleEndian(b[128..]), minor = BinaryPrimitives.ReadUInt32LittleEndian(b[132..]);
+        ulong rdev = (((ulong)major & 0xFFFFF000UL) << 32) | (((ulong)major & 0xFFFUL) << 8) | (((ulong)minor & 0xFFFFFF00UL) << 12) | ((ulong)minor & 0xFFUL);
+        stat = new WasiPosixStat(
+            BinaryPrimitives.ReadUInt16LittleEndian(b[28..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(b[20..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(b[24..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(b[4..]),
+            rdev,
+            BinaryPrimitives.ReadUInt64LittleEndian(b[48..]));
+        return WasiErrno.Success;
+    }
+
+    public WasiErrno PosixStat(string path, out WasiPosixStat stat)
+    {
+        stat = default;
+        var e = Parent(path, out int dirfd, out var name);
+        if (e == WasiErrno.Busy) return PosixStatAt(_root, "", AT_EMPTY_PATH, out stat);
+        if (e != WasiErrno.Success) return e;
+        try
+        {
+            return PosixStatAt(dirfd, name, 0, out stat);
+        }
+        finally
+        {
+            Release(dirfd);
+        }
+    }
+
+    public WasiErrno SetMode(string path, uint mode)
+    {
+        // chmod follows a symbolic link: the file is opened without following one (O_PATH), and
+        // its descriptor's link in /proc names the file itself.
+        var e = Parent(path, out int dirfd, out var name);
+        if (e == WasiErrno.Busy)
+        {
+            dirfd = _root;
+            name = ".";
+        }
+        else if (e != WasiErrno.Success)
+        {
+            return e;
+        }
+        try
+        {
+            int fd = Open(dirfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC, 0);
+            if (fd < 0) return LastErrno();
+            try
+            {
+                if (PosixStatAt(fd, "", AT_EMPTY_PATH, out var st) == WasiErrno.Success && (st.Mode & WasiPosixStat.TypeMask) == WasiPosixStat.TypeLink)
+                    return WasiErrno.NotSup;
+                int r;
+                fixed (byte* p = Z($"/proc/self/fd/{fd}")) r = chmod(p, mode & 0xFFF);
+                return r < 0 ? LastErrno() : WasiErrno.Success;
+            }
+            finally
+            {
+                close(fd);
+            }
+        }
+        finally
+        {
+            Release(dirfd);
+        }
+    }
+
+    public WasiErrno SetOwner(string path, int uid, int gid)
+    {
+        var e = Parent(path, out int dirfd, out var name);
+        if (e == WasiErrno.Busy) return fchown(_root, uid, gid) < 0 ? LastErrno() : WasiErrno.Success;
+        if (e != WasiErrno.Success) return e;
+        try
+        {
+            int r;
+            fixed (byte* p = Z(name)) r = fchownat(dirfd, p, uid, gid, AT_SYMLINK_NOFOLLOW);
+            return r < 0 ? LastErrno() : WasiErrno.Success;
+        }
+        finally
+        {
+            Release(dirfd);
+        }
+    }
 
     public WasiErrno RemoveDirectory(string path) =>
         At(path, (dirfd, name) => { fixed (byte* p = name) return unlinkat(dirfd, p, AT_REMOVEDIR); }, WasiErrno.Busy);
@@ -434,7 +534,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
         }
     }
 
-    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle) : IWasiFile
+    private sealed class AtFile(LinuxAtFileSystem fs, SafeFileHandle handle) : IWasiPosixFile
     {
         private int Fd => (int)handle.DangerousGetHandle();
 
@@ -499,6 +599,12 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiFileSystem, IDisposable
             }
             catch (Exception ex) { return PathHostFileSystem.Errno(ex); }
         }
+
+        public WasiErrno PosixStat(out WasiPosixStat stat) => PosixStatAt(Fd, "", AT_EMPTY_PATH, out stat);
+
+        public WasiErrno SetMode(uint mode) => fchmod(Fd, mode & 0xFFF) < 0 ? LastErrno() : WasiErrno.Success;
+
+        public WasiErrno SetOwner(int uid, int gid) => fchown(Fd, uid, gid) < 0 ? LastErrno() : WasiErrno.Success;
 
         public void Dispose() => handle.Dispose();
     }
