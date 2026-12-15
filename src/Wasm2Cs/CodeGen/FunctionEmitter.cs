@@ -190,11 +190,34 @@ internal sealed class FunctionEmitter
                 outSb.Append("        public ").Append(ModuleEmitter.CsType(_type.Results[i])).Append(" ret").Append(i).Append(";\n");
             outSb.Append("    }\n");
         }
+        string reloads = SizeReloads();
+        outSb.Replace(ReloadMarker + "\n", reloads.Length > 0 ? "           " + reloads + "\n" : "");
         return outSb.ToString();
     }
 
     /// <summary>Takes a step (<see cref="TranslateOptions.StepBudget"/>).</summary>
     private const string StepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
+
+    /// <summary>
+    /// Whether a bounds-checked memory keeps its size in a local (<c>S</c>): one that is not shared,
+    /// so only a call of this thread grows it.
+    /// </summary>
+    private bool SizeInLocal(int mem) => _mod.Options.Optimize && !_m.MemoryOf(mem).Shared;
+
+    /// <summary>Rereads the sizes kept in locals: replaced at the end with the memories used.</summary>
+    private const string ReloadMarker = "\u0001RELOAD\u0001";
+
+    private string SizeReloads()
+    {
+        var sb = new StringBuilder();
+        foreach (int mem in _memsUsed.Order())
+        {
+            if (!_mod.Options.BoundsChecks || !SizeInLocal(mem)) continue;
+            string n = mem == 0 ? "" : mem.ToString(CultureInfo.InvariantCulture);
+            sb.Append(" S").Append(n).Append(" = m.Mem").Append(mem).Append(".Size;");
+        }
+        return sb.ToString();
+    }
 
     private string MemoryDeclarations()
     {
@@ -209,7 +232,13 @@ internal sealed class FunctionEmitter
                 sb.Append("            ulong L").Append(n).Append(" = m.Mem").Append(mem).Append(".Limit;\n");
                 continue;
             }
-            if (_mod.Options.BoundsChecks)
+            if (_mod.Options.BoundsChecks && SizeInLocal(mem))
+            {
+                // A memory no other thread grows: its base, and its size, reread after every call.
+                sb.Append("            byte* M").Append(n).Append(" = m.Mem").Append(mem).Append(".Base;\n");
+                sb.Append("            ulong S").Append(n).Append(" = m.Mem").Append(mem).Append(".Size;\n");
+            }
+            else if (_mod.Options.BoundsChecks)
                 sb.Append("            var M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(";\n");
             else
                 sb.Append("            byte* M").Append(mem == 0 ? "" : mem).Append(" = m.Mem").Append(mem).Append(".Base;\n");
@@ -498,8 +527,23 @@ internal sealed class FunctionEmitter
     private void Line(string s)
     {
         if (_mod.Options.Optimize) TrackFacts(s);
-        _lastLine = s;
         _sb.Append("            ").Append(s).Append('\n');
+        // After a call (which may grow a memory) and at the start of a catch, the sizes kept in
+        // locals are reread.
+        if (_mod.Options.BoundsChecks && _mod.Options.Optimize &&
+            (MayCall(s) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
+            _sb.Append(ReloadMarker).Append('\n');
+        _lastLine = s;
+    }
+
+    /// <summary>Whether a statement may call a function of the module (or grow a memory).</summary>
+    private static bool MayCall(string s)
+    {
+        if (s.Length > 0 && s[0] == '\u0001') return false;
+        if (!s.Contains('(')) return false;
+        string t = s.Replace("W.EaS(", "(").Replace("W.Ea64S(", "(").Replace("W.Ea(", "(").Replace("W.Ea64(", "(")
+            .Replace("W.Ea64G(", "(").Replace("unchecked(", "(");
+        return HasCall(t);
     }
 
     private string NewLabel() => "L" + (_labels++).ToString(CultureInfo.InvariantCulture);
@@ -1418,7 +1462,7 @@ internal sealed class FunctionEmitter
             if (Covered(mem, addr, offset, size))
             {
                 // An earlier check of the same address covers this access.
-                string p = (_mod.Options.BoundsChecks ? M + ".Base" : M) + " + (" + (is64 ? "ulong" : "uint") + ")" + addr;
+                string p = (_mod.Options.BoundsChecks && !SizeInLocal(mem) ? M + ".Base" : M) + " + (" + (is64 ? "ulong" : "uint") + ")" + addr;
                 if (offset != 0) p += " + " + offset.ToString(CultureInfo.InvariantCulture) + "UL";
                 return "(" + p + ")";
             }
@@ -1430,8 +1474,12 @@ internal sealed class FunctionEmitter
             // guard after it covering the offset and width.
             if (!_mod.Options.BoundsChecks)
                 return $"W.Ea64G({M}, L{M[1..]}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
+            if (SizeInLocal(mem))
+                return $"W.Ea64S({M}, S{M[1..]}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
             return $"W.Ea64({M}, (ulong){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         }
+        if (_mod.Options.BoundsChecks && SizeInLocal(mem))
+            return $"W.EaS({M}, S{M[1..]}, (uint){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         if (_mod.Options.BoundsChecks)
             return $"W.Ea({M}, (uint){addr}, {offset.ToString(CultureInfo.InvariantCulture)}UL, {size})";
         string a = $"{M} + (uint){addr}";
