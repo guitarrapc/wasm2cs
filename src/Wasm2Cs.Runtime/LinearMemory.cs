@@ -160,6 +160,28 @@ public sealed unsafe class LinearMemory : IDisposable
         return addr <= size && length <= size - addr;
     }
 
+    /// <summary>
+    /// Gives the host pages that lie wholly in [<paramref name="addr"/>, <paramref name="addr"/> +
+    /// <paramref name="length"/>) back to the operating system: they read as zeros afterwards and
+    /// take physical memory again only once written. For memory whose contents nothing reads (a
+    /// guest's free pages); a host page that the range covers only in part is left as it is.
+    /// Returns the bytes given back. On Linux this is madvise(MADV_DONTNEED), and pages of a memory
+    /// made from a <see cref="MemoryImage"/> read the image's contents again instead of zeros.
+    /// </summary>
+    public ulong Discard(ulong addr, ulong length)
+    {
+        if (_base == null) throw new ObjectDisposedException(nameof(LinearMemory));
+        ulong size = Size;
+        if (addr >= size) return 0;
+        ulong end = Math.Min(size, addr + Math.Min(length, size - addr));
+        ulong page = (ulong)Environment.SystemPageSize;
+        ulong start = (addr + page - 1) / page * page;
+        end = end / page * page;
+        if (end <= start) return 0;
+        Native.Discard(_base + start, end - start);
+        return end - start;
+    }
+
     public void Dispose()
     {
         if (_base != null)
@@ -205,6 +227,32 @@ public sealed unsafe class LinearMemory : IDisposable
             if (OperatingSystem.IsWindows()) VirtualFree(p, 0, MEM_RELEASE);
             else munmap(p, (nuint)size);
         }
+
+        public static void Discard(byte* p, ulong size)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // Decommitted and committed again: zero pages, backed only once touched.
+                const uint MEM_DECOMMIT = 0x4000;
+                if (VirtualFree(p, (nuint)size, MEM_DECOMMIT) == 0 || VirtualAlloc(p, (nuint)size, MEM_COMMIT, PAGE_READWRITE) == null)
+                    throw new OutOfMemoryException("cannot recommit discarded linear memory");
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                const int MADV_DONTNEED = 4;
+                madvise(p, (nuint)size, MADV_DONTNEED);
+            }
+            else
+            {
+                // macOS's MADV_DONTNEED and MADV_FREE keep the contents: map fresh zero pages over the range instead.
+                const int MAP_FIXED = 0x10;
+                if (mmap(p, (nuint)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (void*)-1)
+                    throw new OutOfMemoryException("cannot map over discarded linear memory");
+            }
+        }
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int madvise(void* addr, nuint length, int advice);
 
         [DllImport("libc", SetLastError = true)]
         private static extern void* mmap(void* addr, nuint length, int prot, int flags, int fd, nint offset);
