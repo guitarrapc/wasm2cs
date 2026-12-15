@@ -72,12 +72,18 @@ public sealed class ModuleEmitter
     /// <summary>Translates <paramref name="module"/>.</summary>
     public static TranslationResult Translate(Module module, TranslateOptions options)
     {
+        var overrides = CsOverrides.Resolve(module, options.CsOverrides);
         var slots = TableCalls.Apply(module, options.TableCalls);
-        return new ModuleEmitter(module, options) { TableCallSlots = slots }.Run();
+        foreach (int f in overrides.Keys)
+            if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Export}\" is also in the table calls");
+        return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides }.Run();
     }
 
     /// <summary>The table 0 entry that direct calls to a function go through, by function index.</summary>
     internal IReadOnlyDictionary<int, int> TableCallSlots { get; private init; } = new Dictionary<int, int>();
+
+    /// <summary>The functions a C# override replaces (<see cref="TranslateOptions.CsOverrides"/>), by index.</summary>
+    internal IReadOnlyDictionary<int, CsOverrideFunction> Overrides { get; private init; } = new Dictionary<int, CsOverrideFunction>();
 
     /// <summary>The export a fork runs (wasm2go's POSIX extension): <c>() -> i32</c>, its exit status.</summary>
     public const string ForkChildExport = "__wasip1_posix_extension_fork_child";
@@ -280,7 +286,7 @@ public sealed class ModuleEmitter
         var result = new TranslationResult();
 
         // Function bodies, in parallel.
-        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget, TableCallSlots.Keys);
+        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget, TableCallSlots.Keys.Concat(Overrides.Keys));
         int n = m.Functions.Count;
         var bodies = new string[n];
         var uses = new HashSet<int>[n];
@@ -292,6 +298,8 @@ public sealed class ModuleEmitter
             {
                 var fe = new FunctionEmitter(this, m.ImportedFuncCount + i);
                 bodies[i] = fe.Emit();
+                if (Overrides.TryGetValue(m.ImportedFuncCount + i, out var ovr))
+                    bodies[i] = CsOverrides.Emit(this, m.ImportedFuncCount + i, ovr) + bodies[i];
                 uses[i] = fe.Uses;
                 refs[i] = fe.Refs;
             }
