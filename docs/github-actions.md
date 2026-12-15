@@ -9,7 +9,7 @@ cannot change what runs here.
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`). A macOS job (arm64) runs the unit tests and the NativeAOT smoke; it is skipped while the repository is private |
+| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`). A `go-smoke` job translates a Go program (`GOOS=wasip1`, the runner's Go) and compares its output in a NativeAOT binary with the native program's (`scripts/go-smoke.sh`), with default options and with bounds checks, step budget and outlining. A macOS job (arm64) runs the unit tests and the NativeAOT smoke; it is skipped while the repository is private |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
 
 ## macOS while the repository is private

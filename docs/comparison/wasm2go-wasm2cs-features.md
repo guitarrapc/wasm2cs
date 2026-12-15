@@ -68,4 +68,5 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
 | Official spec tests | ❌ (about 119 hand-written WAT fixtures) | ✅ all of WebAssembly 2.0 (`wg-2.0`, 90 scripts) and SIMD (58), and the proposals (multi-memory 48, memory64 8, tail-call 2, threads 4, exception handling 12) pass. The same tests run on the outlined translation and on guarded memories without bounds checks too |
+| Go programs (`GOOS=wasip1`) | ❌ a Go 1.24 program stops translation (`ssa: function 82: br_if 3: out of range`, wasm2go 540e546) | ✅ `scripts/go-smoke.sh` runs a Go program (sort, JSON, flate, maps, goroutines, stack growth, panics, math/big, regexp) in CI and compares its output with native Go's, with default options and with bounds checks, step budget and outlining |
 | CI | Linux (amd64 v2), arm64, coverage of 83% or more | Linux x64 (spec tests; the kernel's boot tests are in cs-linux) |

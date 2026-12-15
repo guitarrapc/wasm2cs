@@ -181,6 +181,7 @@ scripts/prepare-spectest.sh                                  # fetch and convert
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx   # run every test
 scripts/build-wasi-fixture.sh                                # rebuild the WASI test guests (tests/Wasm2Cs.Tests/Fixtures/wasi)
 scripts/aot-smoke.sh                                         # guard traps in a NativeAOT single binary and under the JIT
+scripts/go-smoke.sh                                          # a Go program (GOOS=wasip1) against native Go; needs go
 ```
 
 Without `WASM2CS_SPECTEST_DIR` the spec tests are skipped.

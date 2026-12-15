@@ -38,6 +38,25 @@ jobs:
       - name: Guard traps in a NativeAOT binary and under the JIT
         run: scripts/aot-smoke.sh
 
+  # A Go program (GOOS=wasip1) translated and run in a NativeAOT binary, its output compared with
+  # the native program's: default options, then bounds checks, step budget and outlining.
+  go-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Go version (the runner's)
+        run: go version
+      - name: Default options
+        run: scripts/go-smoke.sh
+      - name: Bounds checks, step budget, outlining
+        run: scripts/go-smoke.sh --bounds-checks --step-budget --outline 16000
+
   # macOS: the tests (spec tests included) and guard traps, in a NativeAOT binary (faults arrive as signals) and under the
   # JIT (faults arrive as Mach exceptions, which the helper relays to the runtime).
   # arm64 only: Homebrew has no wabt bottle for the Intel image and builds it from source (over
