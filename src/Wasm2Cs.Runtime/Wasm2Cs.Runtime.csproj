@@ -7,8 +7,9 @@
   <!--
     native/wasm2cs_guard.c turns faults in guarded linear memories into traps (see GuardTraps).
     It is built for the host with the C compiler on Linux and macOS and copied next to the
-    assembly; without a compiler, or on Windows, guarded memories still work but an out of bounds
-    access ends the process. WASM2CS_GUARD_CC names the compiler (default cc).
+    assembly; without a compiler guarded memories still work but an out of bounds access ends the
+    process. WASM2CS_GUARD_CC names the compiler (default cc). Windows needs no helper: GuardTraps
+    installs a vectored exception handler of its own.
   -->
   <PropertyGroup>
     <GuardLibName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libwasm2cs_guard.so</GuardLibName>

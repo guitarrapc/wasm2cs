@@ -21,7 +21,7 @@ flowchart LR
 
 | Feature | What you get |
 |---|---|
-| **[Sandboxed memory](docs/security.md#memory-confinement)** | Linear memory lives in a guarded address-space reservation. An out-of-bounds access traps and never reaches host memory, with **zero per-access checks** for wasm32, also in a NativeAOT single binary. (64-bit Linux and macOS, JIT and NativeAOT; `--bounds-checks` checks every access instead) |
+| **[Sandboxed memory](docs/security.md#memory-confinement)** | Linear memory lives in a guarded address-space reservation. An out-of-bounds access traps and never reaches host memory, with **zero per-access checks** for wasm32, also in a NativeAOT single binary. (64-bit Linux, macOS and Windows, JIT and NativeAOT; `--bounds-checks` checks every access instead) |
 | **[Deterministic CPU limits](docs/security.md#cpu-limits)** | A step budget stops a runaway guest after an exact amount of work; `Interrupt()` stops it from any thread (`--step-budget`). |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 74 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs, `fork`). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |

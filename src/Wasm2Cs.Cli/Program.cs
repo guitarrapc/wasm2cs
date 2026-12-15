@@ -9,10 +9,10 @@ const string Usage = """
     options:
       -n, --namespace <ns>        namespace of the generated code (default: Wasm)
       -c, --class <name>          name of the generated class (default: Module)
-          --bounds-checks         check every memory access (for 32-bit hosts, or to trap
-                                  on Windows); by default wasm32 memories are guarded
-                                  reservations, whose faults are traps on 64-bit Linux
-                                  and macOS
+          --bounds-checks         check every memory access (for 32-bit hosts); by
+                                  default wasm32 memories are guarded reservations,
+                                  whose faults are traps on 64-bit Linux, macOS and
+                                  Windows
           --data <inline|resource>
                                   where data segments go (default: inline); resource writes
                                   <class>.data.bin, to embed with that LogicalName

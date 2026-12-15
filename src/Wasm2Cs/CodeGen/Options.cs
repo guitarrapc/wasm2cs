@@ -25,8 +25,8 @@ public sealed class TranslateOptions
     /// Off by default, as in wasm2go: a wasm32 memory is then a guarded <c>LinearMemory</c> (the
     /// generated constructor makes one when it defines the memory) and its accesses carry no check;
     /// an access outside it faults inside the reservation, and the fault is a trap where
-    /// <c>GuardTraps.Available</c> (64-bit Linux and macOS) and ends the process elsewhere. Turn
-    /// the checks on for a 32-bit host, or to trap on Windows. memory64 is always checked.
+    /// <c>GuardTraps.Available</c> (64-bit Linux, macOS and Windows) and ends the process elsewhere.
+    /// Turn the checks on for a 32-bit host. memory64 is always checked.
     /// </summary>
     public bool BoundsChecks { get; set; }
 
