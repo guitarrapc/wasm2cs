@@ -306,7 +306,7 @@ internal sealed class FunctionEmitter
         var outer = _sb;
         var sb = new StringBuilder();
         _sb = sb;
-        _facts.Clear();
+        ForgetAll();
         _lastLine = null;
         _regions.Add(reg);
         _noOutlineAt = r.Position;
@@ -325,7 +325,7 @@ internal sealed class FunctionEmitter
         Line(SyncMarker + "return rc;");
         _regions.RemoveAt(_regions.Count - 1);
         _sb = outer;
-        _facts.Clear();
+        ForgetAll();
         _lastLine = null;
 
         string body = sb.ToString();
@@ -1412,7 +1412,19 @@ internal sealed class FunctionEmitter
     private string Address(int mem, string addr, ulong offset, int size)
     {
         string M = mem == 0 ? "M" : "M" + mem.ToString(CultureInfo.InvariantCulture);
-        if (_m.MemoryOf(mem).Is64)
+        bool is64 = _m.MemoryOf(mem).Is64;
+        if ((is64 || _mod.Options.BoundsChecks) && _mod.Options.Optimize)
+        {
+            if (Covered(mem, addr, offset, size))
+            {
+                // An earlier check of the same address covers this access.
+                string p = (_mod.Options.BoundsChecks ? M + ".Base" : M) + " + (" + (is64 ? "ulong" : "uint") + ")" + addr;
+                if (offset != 0) p += " + " + offset.ToString(CultureInfo.InvariantCulture) + "UL";
+                return "(" + p + ")";
+            }
+            AddCheck(mem, addr, offset, size);
+        }
+        if (is64)
         {
             // A guard cannot cover a 64-bit address: one compare with the reservation's limit, the
             // guard after it covering the offset and width.
@@ -1442,7 +1454,9 @@ internal sealed class FunctionEmitter
         }
         string expr = "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size);
         if (cast != null) expr = cast + expr;
+        _accessExpr = _mod.Options.Optimize && IsPureCode(baseExpr) ? " = " + expr + ";" : null;
         PushEffect(expr, result);
+        _accessExpr = null;
         // Not when the load overwrote a variable its address reads.
         if (_mod.Options.Optimize && !Names(baseExpr, Peek().Expr)) AddFact(new MemFact(mem, baseExpr, offset, size, kind, Peek().Expr));
     }
@@ -1476,7 +1490,54 @@ internal sealed class FunctionEmitter
     private sealed record MemFact(int Mem, string Base, ulong Offset, int Size, string Kind, string Value);
 
     private readonly List<MemFact> _facts = [];
+
+    /// <summary>
+    /// The bounds checks straight-line code has made: an access at <see cref="Base"/> +
+    /// <see cref="Offset"/> of <see cref="Size"/> bytes in memory <see cref="Mem"/> was checked.
+    /// Stores keep them (memory never shrinks); everything that forgets memory facts but stores
+    /// forgets them too. wasm2go's memGuardCoverage, within straight-line code.
+    /// </summary>
+    private readonly List<(int Mem, string Base, ulong Offset, int Size)> _checks = [];
+
+    /// <summary>Whether an earlier check of the same address implies the check of this access.</summary>
+    private bool Covered(int mem, string baseExpr, ulong offset, int size)
+    {
+        bool guarded64 = !_mod.Options.BoundsChecks;
+        foreach (var c in _checks)
+        {
+            if (c.Mem != mem || c.Base != baseExpr) continue;
+            // A guarded memory64 checks the address against its limit, and the guard covers any
+            // offset and width within it.
+            if (guarded64)
+            {
+                if (c.Offset + (ulong)c.Size <= Guard64 && offset + (ulong)size <= Guard64) return true;
+            }
+            // Otherwise the bytes up to the end of the earlier access are in bounds, and so is any
+            // access of the same address ending no later.
+            else if (offset + (ulong)size <= c.Offset + (ulong)c.Size && offset + (ulong)size >= offset) return true;
+        }
+        return false;
+    }
+
+    private void AddCheck(int mem, string baseExpr, ulong offset, int size)
+    {
+        if (baseExpr.Length > 200 || !IsStableExpr(baseExpr)) return;
+        _checks.Add((mem, baseExpr, offset, size));
+        if (_checks.Count > 64) _checks.RemoveAt(0);
+    }
+
+    // A load or store about to be emitted, whose check (W.Ea and the like) has no other effect.
+    private string? _accessExpr;
+
+    // LinearMemory.Guard64: the guard after a memory64's limit.
+    private const ulong Guard64 = (4UL << 30) + 65536;
     private (int Mem, string Base, ulong Offset, int Size)? _store;
+
+    private void ForgetAll()
+    {
+        _facts.Clear();
+        _checks.Clear();
+    }
 
     private string? FindFact(int mem, string baseExpr, ulong offset, int size, string kind)
     {
@@ -1526,22 +1587,24 @@ internal sealed class FunctionEmitter
             _facts.RemoveAll(f => f.Mem == st.Mem && (f.Base != st.Base || (f.Offset < st.Offset + (ulong)st.Size && st.Offset < f.Offset + (ulong)f.Size)));
             return;
         }
-        if (_facts.Count == 0) return;
+        if (_facts.Count == 0 && _checks.Count == 0) return;
         if (s == StepLine) return; // the step budget touches no memory of the module
         // `if (cond) goto L;` and `goto L;`: the code that follows is reached only from here.
         if (s.StartsWith("goto ", StringComparison.Ordinal) ||
             (s.StartsWith("if (", StringComparison.Ordinal) && s.EndsWith(';') && s.Contains(") goto L", StringComparison.Ordinal) && IsPureCode(s)))
             return;
         int eq = s.IndexOf(" = ", StringComparison.Ordinal);
-        if (eq > 0 && s.EndsWith(';') && IsIdentifier(s[..eq]) && IsPureCode(s.AsSpan(eq + 3)))
+        bool access = _accessExpr != null && s.EndsWith(_accessExpr, StringComparison.Ordinal);
+        if (eq > 0 && s.EndsWith(';') && IsIdentifier(s[..eq]) && (access || IsPureCode(s.AsSpan(eq + 3))))
         {
             string name = s[..eq];
-            if (name.StartsWith('M') && name.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0) { _facts.Clear(); return; }
+            if (name.StartsWith('M') && name.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0) { ForgetAll(); return; }
             _facts.RemoveAll(f => Names(f.Base, name) || Names(f.Value, name));
+            _checks.RemoveAll(c => Names(c.Base, name));
             return;
         }
         // A label, a call, a memory operation of another kind, a block of code: forget everything.
-        _facts.Clear();
+        ForgetAll();
     }
 
     /// <summary>Whether code (an expression or condition) has no effect on memory: no call, no store.</summary>

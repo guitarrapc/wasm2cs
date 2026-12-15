@@ -70,4 +70,8 @@
     (i32.store offset=8 (local.get $a) (i32.const 6))
     (i32.add (i32.add (i32.load offset=8 (local.get $a)) (i32.load offset=8 (local.get $a)))
       (i32.load offset=8 (local.get $a))))
+;; Bounds checks: the second load is covered by the first, the third is not.
+  (func (export "covered") (param $a i32) (result i32)
+    (i32.add (i32.add (i32.load offset=4 (local.get $a)) (i32.load (local.get $a)))
+      (i32.load offset=8 (local.get $a))))
 )
