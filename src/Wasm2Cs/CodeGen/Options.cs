@@ -102,6 +102,13 @@ public sealed class TranslateOptions
     /// </summary>
     public bool Inline { get; set; } = true;
 
+    /// <summary>
+    /// C# bodies that replace exported functions, each run when the CPU has the feature it names, the
+    /// translated body staying the fallback (wasm2go's assembly overrides, in C#). See
+    /// docs/cs-overrides.md. Null by default.
+    /// </summary>
+    public CsOverrideManifest? CsOverrides { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

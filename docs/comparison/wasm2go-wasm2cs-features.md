@@ -60,6 +60,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Optimization passes at generation time | ✅ ConstProp, CSE, DCE, MemOpt, leaf-function inlining and more, on SSA | ✅ on a tree form of the wasm: leaf-function inlining (wasm2go's limits), constant and copy propagation, folding, branch folding, dead code (unreachable code, dead stores, unused blocks, dead functions), local sharing; then MemOpt within straight-line code and jumps threaded through dispatch loops while the C# is written. CSE of pure expressions is left to the .NET JIT, which does it. `--no-opt` / `--no-inline` turn them off. See [Performance](../performance.md#generation-time-optimization) and [the plan](wasm2go-parity-plan.md) |
 | Outlining loops | ✅ (`-outline N`) | ✅ (`--outline N`, off by default; large blocks and loops become methods of their own) |
 | Native code | the Go compiler's output shipped as assembly (gcasm), a direct-asm backend | precompiled with ReadyToRun / NativeAOT |
+| Hand-written bodies for hot functions | ✅ assembly overrides (`-asm-overrides`: amd64/arm64 assembly per CPU feature, the lowered body as the fallback) | ✅ C# overrides (`--cs-overrides`: C# with hardware intrinsics per CPU feature, the translated body as the fallback). See [C# overrides](../cs-overrides.md) |
 | Parallel generation | ❌ | ✅ (function bodies generated in parallel) |
 | Profiling | pprof (guest functions are Go symbols) | dotnet-trace and the like (guest functions are .NET methods) |
 

@@ -25,6 +25,8 @@ const string Usage = """
                                   (default: 0, off; 16000 suits JIT-only builds)
           --table-calls <f,...>   put these functions in table 0 past its entries, in order,
                                   and make direct calls to them through those entries
+          --cs-overrides <file>   replace exported functions with the C# bodies a manifest
+                                  lists, chosen by CPU feature (see docs/cs-overrides.md)
           --entry-exports <e,...> expose only these exported functions, and keep only the
                                   functions they, the start function and the tables reach
                                   (NONE for no export; default: every export)
@@ -72,6 +74,7 @@ try
             case "--no-names": options.UseNames = false; break;
             case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--table-calls": options.TableCalls = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
+            case "--cs-overrides": options.CsOverrides = CsOverrideManifest.Load(Next()); break;
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
             case "--no-opt": options.Optimize = false; break;
