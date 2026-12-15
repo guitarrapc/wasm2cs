@@ -16,7 +16,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | reference types | ❌ | ✅ | funcref/externref, several tables, table.get/set/grow/size/fill |
 | several tables | ❌ | ✅ | wasm2go has table 0 only |
 | multi-memory | ❌ | ✅ | wasm2cs passes the 48 multi-memory spec tests |
-| memory64 | ✅ | ✅ | Both: one compare with a limit, the guard covering offset and width. The 8 spec tests pass, guarded and with `--bounds-checks` |
+| memory64 | ✅ | ✅ | Both: one compare with a limit, the guard covering offset and width, left out where an earlier compare of the same address covers it. The 8 spec tests pass, guarded and with `--bounds-checks` |
 | fixed-width SIMD (v128) | ✅ | ✅ | wasm2cs uses `Vector128<byte>`. The 58 SIMD spec tests pass. Neither supports relaxed SIMD |
 | threads / atomics / shared memory | ✅ | ✅ | wasm2go runs wasi-threads on goroutines. wasm2cs provides the atomic instructions and wait/notify, and runs wasi-threads on .NET threads with `--wasi` and `Wasm2Cs.Wasi.WasiThreads`. The 4 threads spec tests pass |
 | exception handling (legacy proposal: try/catch) | ✅ | ✅ | `try`/`catch`/`catch_all`/`rethrow`/`delegate`. wasm2cs passes the spec tests (4 legacy) |
@@ -49,7 +49,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Bounds-checked memory access | no check off 64-bit Linux/macOS (Go heap) | ✅ with `--bounds-checks` (each access checked by `W.Ea` / `W.Ea64`) |
+| Bounds-checked memory access | no check off 64-bit Linux/macOS (Go heap) | ✅ with `--bounds-checks` (each access checked by `W.Ea` / `W.Ea64`, unless an earlier check of the same address in straight-line code covers it) |
 | Guard pages instead of bounds checks | ✅ by default on 64-bit Linux/macOS; faults become traps | ✅ by default; faults become traps on 64-bit Linux and macOS (JIT and NativeAOT), and end the process on Windows (accesses stay confined to the reservation) |
 | Trap type | a string panic and `memoryOutOfBounds` | the `WasmTrap` exception (with the spec's trap message) |
 
