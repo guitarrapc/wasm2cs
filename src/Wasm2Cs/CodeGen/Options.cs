@@ -83,6 +83,15 @@ public sealed class TranslateOptions
     /// </summary>
     public bool StepBudget { get; set; }
 
+    /// <summary>
+    /// Run the generation-time optimizations. Within straight-line code, a load of an address that
+    /// was just loaded or stored (same base, offset and width, no store that may alias, call or
+    /// label between) takes the value it already has, which the .NET JIT cannot do across the
+    /// unsafe memory accesses. A jump to a loop that starts with a br_table on a local, right after
+    /// the local is set to a constant, goes straight to the case's target. On by default.
+    /// </summary>
+    public bool Optimize { get; set; } = true;
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

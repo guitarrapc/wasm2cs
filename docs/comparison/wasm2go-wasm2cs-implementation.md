@@ -8,7 +8,7 @@ How each does it. What each can do is in [wasm2go-wasm2cs-features.md](wasm2go-w
 | --- | --- | --- |
 | Reading the binary | hand-written parser; function bodies kept as bytes and read later with `InstrReader` (`internal/wasm`) | hand-written parser; function bodies kept only as ranges (`BodyStart`/`BodyEnd`) (`src/Wasm2Cs/Wasm`) |
 | Intermediate representation | SSA, with a dominator tree and a verifier (`internal/ssa`) | none: C# is written straight from the instructions (`FunctionEmitter`) |
-| Optimization | SSA passes (ConstProp, BranchFold, CSE, MemOpt, DCE and more) and leaf-function inlining | unreachable functions are dropped (direct calls, tail calls and `ref.func` from the start function, element segments, globals and exports); nothing else: left to Roslyn and RyuJIT/ILC |
+| Optimization | SSA passes (ConstProp, BranchFold, CSE, MemOpt, DCE and more) and leaf-function inlining | unreachable functions are dropped (direct calls, tail calls and `ref.func` from the start function, element segments, globals and exports); memory facts within straight-line code (redundant loads, stores forwarded to loads) and jumps threaded through dispatch loops, both while the C# is written; the rest is left to Roslyn and RyuJIT/ILC |
 | Writing the code | SSA → `go/ast` → formatted output | strings built and written |
 | Parallelism | none | function bodies generated in parallel with `Parallel.For` |
 | Native code | runs `go build -gcflags=-S` at generation time and ships its output as `.s` (gcasm); also direct-asm, with its own register allocation | the output is plain C#; when speed matters it is precompiled with ReadyToRun / NativeAOT |
