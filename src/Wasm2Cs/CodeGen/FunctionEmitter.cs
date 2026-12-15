@@ -1496,7 +1496,10 @@ internal sealed class FunctionEmitter
         if (_mod.Options.Optimize && FindFact(mem, baseExpr, offset, size, kind) is { } known)
         {
             // The value is at hand: the address was just loaded or stored.
-            if (IsIdentifier(known)) PushPure(known, result, [known]);
+            // A temp is copied to this depth's own: an entry may name the temp of its depth or of
+            // those above it, never of one below (Materialize and BeforeWrite rely on it).
+            if (IsTemp(known) && known != Slot(_stack.Count, result)) PushEffect(known, result);
+            else if (IsIdentifier(known)) PushPure(known, result, [known]);
             else PushPure(known, result, [], isConst: true);
             return;
         }
@@ -1613,8 +1616,20 @@ internal sealed class FunctionEmitter
     private static readonly System.Buffers.SearchValues<char> IdentChars =
         System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
 
-    private static bool IsLiteral(string s) =>
-        s.Length > 0 && s.Length < 40 && (char.IsDigit(s[0]) || (s[0] == '(' && s.Length > 2 && s[1] == '-' && char.IsDigit(s[2]))) && !s.Contains('*') && !s.Contains('+');
+    /// <summary>
+    /// A number literal, as the emitter writes constants: <c>5</c>, <c>(-2L)</c>, <c>0x10UL</c>.
+    /// Not an expression that starts with one, such as <c>(4096 - l2)</c>: that reads variables.
+    /// </summary>
+    private static bool IsLiteral(string s)
+    {
+        var t = s.AsSpan();
+        if (t.Length > 2 && t[0] == '(' && t[^1] == ')') t = t[1..^1];
+        if (t.Length > 0 && t[0] == '-') t = t[1..];
+        return t.Length > 0 && t.Length < 40 && char.IsAsciiDigit(t[0]) && t.IndexOfAnyExcept(LiteralChars) < 0;
+    }
+
+    private static readonly System.Buffers.SearchValues<char> LiteralChars =
+        System.Buffers.SearchValues.Create("0123456789abcdefABCDEFxXuUlLmM.");
 
     /// <summary>An expression that reads only locals, temps and constants (no memory, no call, no global).</summary>
     private static bool IsStableExpr(string s)
