@@ -40,7 +40,12 @@ code instead, in three layers.
   as a thread enters an export, the helper puts a port of its own in
   front of the runtime's, and relays each exception to it, with the
   address cleared for a fault in a guarded memory.
-- **Faults end the process** on Windows, or without the helper
+  On Windows (x64 and arm64) no helper library is needed: `GuardTraps`
+  copies a vectored exception handler of a few machine instructions
+  into executable memory and installs it in front of the runtime's. It
+  clears the address of an access violation inside a guarded memory and
+  marks the thread in a TLS slot, as the helper does elsewhere.
+- **Faults end the process** without the helper on Linux and macOS
   (`GuardTraps.Available` is false): the access is still confined to the
   instance's reservation. Translate with `--bounds-checks` to get the
   trap there instead, from a check on every access (`W.Ea`); a 32-bit
