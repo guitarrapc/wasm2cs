@@ -33,6 +33,9 @@ public sealed class ModuleEmitter
 {
     private readonly ConcurrentDictionary<FuncType, string> _typeIds = new();
     private readonly ConcurrentDictionary<int, bool> _refs = new();
+
+    /// <summary>Function indices per MakeRef method (see the function references).</summary>
+    private const int RefChunk = 512;
     private readonly string[] _funcNames;
     private readonly HashSet<string> _memberNames = new(StringComparer.Ordinal);
 
@@ -749,17 +752,30 @@ public sealed class ModuleEmitter
             sb.Append("        for (int i = 0; i < items.Length; i++) if (indices[i] >= 0) items[i] = Ref(indices[i]);\n");
             sb.Append("        return items;\n    }\n\n");
         }
-        sb.Append("    private FuncRef MakeRef(int index)\n    {\n        switch (index)\n        {\n");
-        foreach (int f in _refs.Keys.Order())
-        {
-            var t = m.FuncTypeOf(f);
-            string fp = FunctionPointerType(t, C);
-            string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
-            string tail = TailFuncs.ContainsKey(f) ? $", (nint)({fp})&{TailEntry(f)}" : "";
-            sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
-        }
+        // One switch over every referenced function makes one method of a megabyte and more of
+        // native code for a kernel (thousands of cases), and NativeAOT on arm64 miscompiles a
+        // method that large: its jump table's address comes out wrong. The cases are split into
+        // methods of RefChunk indices each, behind a switch on the chunk.
+        var refChunks = _refs.Keys.Order().GroupBy(f => f / RefChunk).ToList();
+        sb.Append("    private FuncRef MakeRef(int index)\n    {\n        switch (index / " + RefChunk + ")\n        {\n");
+        foreach (var g in refChunks)
+            sb.Append($"            case {g.Key}: return MakeRef{g.Key}(index);\n");
         sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
         sb.Append("        }\n    }\n\n");
+        foreach (var g in refChunks)
+        {
+            sb.Append($"    private FuncRef MakeRef{g.Key}(int index)\n    {{\n        switch (index)\n        {{\n");
+            foreach (int f in g)
+            {
+                var t = m.FuncTypeOf(f);
+                string fp = FunctionPointerType(t, C);
+                string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
+                string tail = TailFuncs.ContainsKey(f) ? $", (nint)({fp})&{TailEntry(f)}" : "";
+                sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
+            }
+            sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
+            sb.Append("        }\n    }\n\n");
+        }
 
         // ---- tail call thunks ----
         foreach (var (sig, t) in _tailThunks.OrderBy(x => x.Key, StringComparer.Ordinal))
