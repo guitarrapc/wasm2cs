@@ -39,6 +39,73 @@ public sealed unsafe class AtomicsTests
     }
 
     [Fact]
+    public void NotifyWakesOnlyAsManyAsAsked()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* p = mem.Base + 128;
+        int[] results = [-1, -1, -1];
+        var threads = Enumerable.Range(0, 3).Select(i => new Thread(() => results[i] = Atomics.Wait32(mem, p, 0, 5_000_000_000))).ToArray();
+        foreach (var t in threads) t.Start();
+        int woken = 0;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (woken < 2 && DateTime.UtcNow < deadline)
+        {
+            woken += Atomics.Notify(mem, p, (uint)(2 - woken));
+            if (woken < 2) Thread.Sleep(1);
+        }
+        Assert.Equal(2, woken);
+        // The third stays until it is notified too.
+        Thread.Sleep(50);
+        Assert.Equal(1, results.Count(r => r == -1));
+        while (Atomics.Notify(mem, p, 1) == 0 && DateTime.UtcNow < deadline) Thread.Sleep(1);
+        foreach (var t in threads) Assert.True(t.Join(TimeSpan.FromSeconds(10)));
+        Assert.All(results, r => Assert.Equal(0, r));
+    }
+
+    [Fact]
+    public void WaitWhileSeesAChangeBeforeTheNotify()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* p = mem.Base + 256;
+        // The condition no longer holds: no wait at all.
+        Assert.Equal(1, Atomics.WaitWhile(mem, p, () => false, -1));
+        int events = 0;
+        int result = -1;
+        var waiter = new Thread(() => result = Atomics.WaitWhile(mem, p, () => Volatile.Read(ref events) == 0, -1));
+        waiter.Start();
+        Thread.Sleep(20);
+        Interlocked.Increment(ref events);
+        Atomics.Notify(mem, p, uint.MaxValue);
+        Assert.True(waiter.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(result is 0 or 1);
+    }
+
+    [Fact]
+    public void NotifyAllWakesEveryWaiterOfTheMemory()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        using var other = new LinearMemory(1, 1, shared: true);
+        int a = -1, b = -1, c = -1;
+        var ta = new Thread(() => a = Atomics.Wait32(mem, mem.Base + 4, 0, -1));
+        var tb = new Thread(() => b = Atomics.Wait64(mem, mem.Base + 4096, 0, -1));
+        var tc = new Thread(() => c = Atomics.Wait32(other, other.Base, 0, 2_000_000_000));
+        ta.Start(); tb.Start(); tc.Start();
+        int woken = 0;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (woken < 2 && DateTime.UtcNow < deadline)
+        {
+            woken += Atomics.NotifyAll(mem);
+            if (woken < 2) Thread.Sleep(1);
+        }
+        Assert.Equal(2, woken);
+        Assert.True(ta.Join(TimeSpan.FromSeconds(10)) && tb.Join(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, a);
+        Assert.Equal(0, b);
+        Assert.True(tc.Join(TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, c);
+    }
+
+    [Fact]
     public void WaitOnUnsharedMemoryTraps()
     {
         using var mem = new LinearMemory(1, 1);

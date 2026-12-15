@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace Wasm2Cs.Runtime;
@@ -97,73 +98,151 @@ public static unsafe class Atomics
 
     // ---- wait and notify ----
 
-    private sealed class Waiter
+    /// <summary>A thread blocked in a wait. It sleeps on its own monitor, so a notify wakes only the threads it names.</summary>
+    private sealed class Waiter(nint address)
     {
+        public readonly nint Address = address;
         public bool Woken;
     }
 
-    // Waiters by address. A memory never moves, so its bytes' addresses identify them.
+    // Waiters by address, in the order they came. A memory never moves, so its bytes' addresses identify them.
+    private static readonly object s_lock = new();
     private static readonly Dictionary<nint, List<Waiter>> s_waiters = [];
+    // Threads registered in s_waiters. A notify with none skips the lock: a waiter counts itself in before it reads
+    // the value it waits on, and a notifier reads the count after the store it notifies of, both behind a full
+    // fence, so either the waiter sees the new value or the notifier sees the waiter.
+    private static int s_count;
 
     /// <summary>memory.atomic.wait32: 0 when woken, 1 when the value differs, 2 on timeout.</summary>
-    public static int Wait32(LinearMemory mem, byte* p, int expected, long timeoutNs) =>
-        Wait(mem, p, timeoutNs, () => Volatile.Read(ref *(int*)p) == expected);
-
-    /// <summary>memory.atomic.wait64: 0 when woken, 1 when the value differs, 2 on timeout.</summary>
-    public static int Wait64(LinearMemory mem, byte* p, long expected, long timeoutNs) =>
-        Wait(mem, p, timeoutNs, () => Volatile.Read(ref *(long*)p) == expected);
-
-    private static int Wait(LinearMemory mem, byte* p, long timeoutNs, Func<bool> equal)
+    public static int Wait32(LinearMemory mem, byte* p, int expected, long timeoutNs)
     {
         if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
-        var w = new Waiter();
-        nint key = (nint)p;
-        lock (s_waiters)
+        return Wait(p, timeoutNs, () => Volatile.Read(ref *(int*)p) == expected);
+    }
+
+    /// <summary>memory.atomic.wait64: 0 when woken, 1 when the value differs, 2 on timeout.</summary>
+    public static int Wait64(LinearMemory mem, byte* p, long expected, long timeoutNs)
+    {
+        if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        return Wait(p, timeoutNs, () => Volatile.Read(ref *(long*)p) == expected);
+    }
+
+    /// <summary>
+    /// Waits on the address <paramref name="p"/> of a shared memory as a guest's wait does, for an embedder's
+    /// thread: while <paramref name="keepWaiting"/> holds, until a notify of that address (a guest's
+    /// memory.atomic.notify or <see cref="Notify"/>) or the timeout (negative: none). The condition is checked once,
+    /// after the waiter is registered, so a notify that follows any change it looks at is never missed. Returns as
+    /// <see cref="Wait32"/> does: 0 when woken, 1 when the condition did not hold, 2 on timeout.
+    /// </summary>
+    /// <remarks>
+    /// A host whose thread waits for either a guest's notify or an event of its own (another thread queues work and
+    /// calls <see cref="Notify"/> after it) checks both in the condition.
+    /// </remarks>
+    public static int WaitWhile(LinearMemory mem, byte* p, Func<bool> keepWaiting, long timeoutNs)
+    {
+        ArgumentNullException.ThrowIfNull(keepWaiting);
+        if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        return Wait(p, timeoutNs, keepWaiting);
+    }
+
+    private static int Wait(byte* p, long timeoutNs, Func<bool> equal)
+    {
+        var w = new Waiter((nint)p);
+        lock (s_lock)
         {
-            // Under the lock notify takes, so a notify after the check cannot be missed.
-            if (!equal()) return 1;
-            if (!s_waiters.TryGetValue(key, out var list)) s_waiters[key] = list = [];
+            if (!s_waiters.TryGetValue(w.Address, out var list)) s_waiters[w.Address] = list = [];
             list.Add(w);
-            var deadline = timeoutNs < 0 ? (DateTime?)null : DateTime.UtcNow.AddTicks(Math.Min(timeoutNs / 100, TimeSpan.MaxValue.Ticks / 2));
+            Interlocked.Increment(ref s_count);
+            if (!equal())
+            {
+                Remove(w);
+                return 1;
+            }
+        }
+        long deadline = timeoutNs < 0 ? long.MaxValue : Stopwatch.GetTimestamp() + NsToTicks(timeoutNs);
+        lock (w)
+        {
             while (!w.Woken)
             {
-                if (deadline is { } d)
+                if (deadline == long.MaxValue)
                 {
-                    var left = d - DateTime.UtcNow;
-                    if (left <= TimeSpan.Zero || !Monitor.Wait(s_waiters, left))
-                    {
-                        if (w.Woken) break;
-                        list.Remove(w);
-                        if (list.Count == 0) s_waiters.Remove(key);
-                        return 2;
-                    }
+                    Monitor.Wait(w);
+                    continue;
                 }
-                else
-                {
-                    Monitor.Wait(s_waiters);
-                }
+                long left = deadline - Stopwatch.GetTimestamp();
+                if (left <= 0) break;
+                Monitor.Wait(w, TimeSpan.FromTicks(Math.Max(1, (long)(left * ((double)TimeSpan.TicksPerSecond / Stopwatch.Frequency)))));
             }
-            return 0;
+            if (w.Woken) return 0;
+        }
+        lock (s_lock)
+        {
+            // A notify may have taken it between the timeout and here: then it was woken.
+            if (w.Woken) return 0;
+            Remove(w);
+            return 2;
         }
     }
 
-    /// <summary>memory.atomic.notify: wakes up to <paramref name="count"/> waiters; returns how many.</summary>
+    private static long NsToTicks(long ns) =>
+        (long)Math.Min(ns * (Stopwatch.Frequency / 1e9), long.MaxValue / 2);
+
+    /// <summary>Takes a waiter out of the table; under <see cref="s_lock"/>.</summary>
+    private static void Remove(Waiter w)
+    {
+        var list = s_waiters[w.Address];
+        list.Remove(w);
+        if (list.Count == 0) s_waiters.Remove(w.Address);
+        Interlocked.Decrement(ref s_count);
+    }
+
+    /// <summary>memory.atomic.notify: wakes up to <paramref name="count"/> waiters, the earliest first; returns how many.</summary>
     public static int Notify(LinearMemory mem, byte* p, uint count)
     {
-        if (!mem.Shared) return 0;
-        lock (s_waiters)
+        if (!mem.Shared || count == 0) return 0;
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref s_count) == 0) return 0;
+        List<Waiter>? woken = null;
+        lock (s_lock)
         {
             if (!s_waiters.TryGetValue((nint)p, out var list)) return 0;
-            int n = 0;
-            while (n < count && list.Count > 0)
-            {
-                list[0].Woken = true;
-                list.RemoveAt(0);
-                n++;
-            }
+            int n = (int)Math.Min(count, (uint)list.Count);
+            woken = list.GetRange(0, n);
+            list.RemoveRange(0, n);
             if (list.Count == 0) s_waiters.Remove((nint)p);
-            if (n > 0) Monitor.PulseAll(s_waiters);
-            return n;
+            foreach (var w in woken) w.Woken = true;
+            Interlocked.Add(ref s_count, -n);
         }
+        foreach (var w in woken) Wake(w);
+        return woken.Count;
+    }
+
+    /// <summary>
+    /// Wakes every thread waiting on an address of <paramref name="mem"/>, as a notify of each would: what an
+    /// embedder that stops a guest calls, so that no thread stays blocked in it. Returns how many it woke.
+    /// </summary>
+    public static int NotifyAll(LinearMemory mem)
+    {
+        if (!mem.Shared) return 0;
+        nint start = (nint)mem.Base, end = start + (nint)Math.Min(mem.Limit, (ulong)nint.MaxValue - (ulong)start);
+        List<Waiter> woken = [];
+        lock (s_lock)
+        {
+            foreach (var (address, list) in s_waiters.ToArray())
+            {
+                if (address < start || address >= end) continue;
+                woken.AddRange(list);
+                s_waiters.Remove(address);
+            }
+            foreach (var w in woken) w.Woken = true;
+            Interlocked.Add(ref s_count, -woken.Count);
+        }
+        foreach (var w in woken) Wake(w);
+        return woken.Count;
+    }
+
+    private static void Wake(Waiter w)
+    {
+        lock (w) Monitor.Pulse(w);
     }
 }
