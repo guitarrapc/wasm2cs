@@ -83,7 +83,7 @@ A prototype that works without it:
 |---|---|---|---|
 | 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
 | 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (this PR) |
-| 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | 🟡 covered checks left out within straight-line code (this PR); size in locals and loop-entry checks planned |
+| 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | 🟡 covered checks left out within straight-line code (#45); size in locals (this PR); loop-entry checks planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
 | 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | 🟡 MemOpt within straight-line code and threaded dispatch loops (this PR); SSA passes not planned until a workload needs them |
 | 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (this PR) |
@@ -143,9 +143,14 @@ Next:
 
 For hosts without guard pages (`--bounds-checks`):
 
-- Keep a memory's base and size in locals; reload them only after
+- ~~Keep a memory's base and size in locals; reload them only after
   calls and `memory.grow` (today each access reads the size with
-  `Volatile.Read`, which the JIT cannot hoist).
+  `Volatile.Read`, which the JIT cannot hoist).~~ Done for memories
+  that are not shared (another thread may grow a shared one): `W.EaS`
+  compares with a local `S`, reread after every statement that may call
+  and at the start of a catch. Go program, `--bounds-checks`, NativeAOT:
+  `encoding/json` 60.3 → 53.0 ms, `compress/flate` 57.5 → 48.5 ms,
+  `sort` 43.3 → 41.4 ms.
 - ~~Drop a check that an earlier check of the same address covers.~~
   Done within straight-line code (wasm2go's `memGuardCoverage`): an
   access of the same address that ends no later than a checked one

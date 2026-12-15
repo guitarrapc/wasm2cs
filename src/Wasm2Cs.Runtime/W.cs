@@ -154,6 +154,28 @@ public static unsafe class W
         return mem.Base + ea;
     }
 
+    /// <summary>
+    /// The address of an access of <paramref name="size"/> bytes to a memory at <paramref name="mem"/>
+    /// whose size the caller keeps in a local, <paramref name="memSize"/> (a memory no other thread
+    /// grows, reread after every call), bounds checked.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte* EaS(byte* mem, ulong memSize, uint addr, ulong offset, ulong size)
+    {
+        ulong ea = addr + offset;
+        if (ea + size > memSize) Trap(WasmTrap.MemoryOutOfBounds);
+        return mem + ea;
+    }
+
+    /// <summary><see cref="EaS"/> for a 64-bit memory.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static byte* Ea64S(byte* mem, ulong memSize, ulong addr, ulong offset, ulong size)
+    {
+        ulong ea = addr + offset;
+        if (ea < addr || size > memSize || ea > memSize - size) Trap(WasmTrap.MemoryOutOfBounds);
+        return mem + ea;
+    }
+
     /// <summary>The address of an access to a 64-bit memory, bounds checked.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte* Ea64(LinearMemory mem, ulong addr, ulong offset, ulong size)

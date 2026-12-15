@@ -74,4 +74,13 @@
   (func (export "covered") (param $a i32) (result i32)
     (i32.add (i32.add (i32.load offset=4 (local.get $a)) (i32.load (local.get $a)))
       (i32.load offset=8 (local.get $a))))
+;; A memory grown by a call, then by memory.grow: the new pages are in bounds.
+  (func $grow (drop (memory.grow (i32.const 1))))
+  (func (export "grown") (param $a i32) (result i32)
+    (drop (i32.load (local.get $a)))
+    (call $grow)
+    (i32.store offset=65536 (local.get $a) (i32.const 5))
+    (drop (memory.grow (i32.const 1)))
+    (i32.store offset=131072 (local.get $a) (i32.const 6))
+    (i32.add (i32.load offset=65536 (local.get $a)) (i32.load offset=131072 (local.get $a))))
 )

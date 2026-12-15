@@ -36,7 +36,8 @@ On by default (`--no-opt` turns them off), and judged by NativeAOT:
 - **Covered bounds checks**: with `--bounds-checks`, and in a guarded
   memory64, an access whose check an earlier check of the same address
   in straight-line code implies takes none (wasm2go's
-  `memGuardCoverage`).
+  `memGuardCoverage`). A memory that is not shared keeps its size in a
+  local, reread after calls, instead of reading it at every check.
 - **Threaded dispatch loops**: a loop that starts with a `br_table` on a
   local, as Go's `GOOS=wasip1` output has in every function, jumps
   straight to a case when the local was just set to a constant, instead
