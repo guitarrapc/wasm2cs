@@ -226,7 +226,8 @@ Done:
   before, so SIMD, exception handling, the step budget, outlining and
   the bounds-check modes need nothing new. Passes: leaf-function
   inlining with wasm2go's limits (4 KiB body, 128 KiB body x sites,
-  64 KiB per caller), constant and copy propagation over the structured
+  64 KiB per caller; tightened later: only callees of up to 24 bytes
+  outside loops, and a caller grows by at most a quarter), constant and copy propagation over the structured
   control flow, integer folding and simplification, branch folding,
   unreachable code, dead stores, untargeted blocks, and local sharing
   (interval colouring of the locals the tree and the inliner add; without

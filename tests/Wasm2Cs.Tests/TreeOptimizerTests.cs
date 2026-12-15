@@ -57,11 +57,47 @@ public sealed class TreeOptimizerTests
     [Fact]
     public void LeafFunctionsAreInlined()
     {
+        // The generated helpers are within the limits and every call of f0.. is in a loop or not:
+        // without --no-inline some of their calls are spliced in.
         var wasm = new Generator(1).Module();
         string Source(bool inline) => string.Concat(ModuleEmitter.Translate(Parser.Parse(wasm),
             new TranslateOptions { Namespace = "T", ClassName = "M", Inline = inline }).Sources.Values);
-        Assert.Contains("F" + Mains + "(m, ", Source(false));
-        Assert.DoesNotContain("F" + Mains + "(m, ", Source(true));
+        int Calls(string s) => System.Text.RegularExpressions.Regex.Matches(s, "F" + Mains + "[0-9]*\\(m, ").Count;
+        Assert.True(Calls(Source(true)) < Calls(Source(false)));
+    }
+
+    // (func $tiny (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))           ;; 7 bytes
+    // (func $big (param i32) (result i32) ... 30 bytes of arithmetic on the parameter ...)
+    // (func (export "outside") (param i32) (result i32) (i32.add (call $tiny ..) (call $big ..)))
+    // (func (export "inside") (param $n i32) (result i32) (local $s i32)
+    //   (loop $l (local.set $s (i32.add (local.get $s) (call $big (local.get $n))))
+    //     (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))) (local.get $s))
+    private static readonly byte[] s_placement =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x03, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x07, 0x14, 0x02, 0x07, 0x6f, 0x75, 0x74, 0x73, 0x69,
+        0x64, 0x65, 0x00, 0x02, 0x06, 0x69, 0x6e, 0x73, 0x69, 0x64, 0x65, 0x00, 0x03, 0x0a, 0x50, 0x04,
+        0x07, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x0b, 0x1e, 0x00, 0x20, 0x00, 0x41, 0xb9, 0xe0, 0x00,
+        0x6a, 0x41, 0xa6, 0x05, 0x73, 0x20, 0x00, 0x41, 0x03, 0x74, 0x20, 0x00, 0x41, 0x07, 0x77, 0x6a,
+        0x6c, 0x41, 0x9f, 0x8d, 0x06, 0x73, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x10, 0x00, 0x20, 0x00, 0x10,
+        0x01, 0x6a, 0x0b, 0x1b, 0x01, 0x01, 0x7f, 0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x10, 0x01, 0x6a,
+        0x21, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b,
+    ];
+
+    [Fact]
+    public void OnlyTinyCalleesAreInlinedOutsideLoops()
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_placement), new TranslateOptions { Namespace = "T", ClassName = "M" });
+        string src = string.Concat(t.Sources.Values);
+        string Method(string name)
+        {
+            int i = src.IndexOf("internal static int " + name + "(", StringComparison.Ordinal);
+            return src[i..src.IndexOf("\n    }\n", i, StringComparison.Ordinal)];
+        }
+        Assert.DoesNotContain("F0(m, ", Method("F2"));  // tiny: inlined
+        Assert.Contains("F1(m, ", Method("F2"));        // big, outside any loop: a call
+        Assert.DoesNotContain("F1(m, ", Method("F3"));  // big, in a loop: inlined
+        Assert.Equal(1, t.DeadFunctions);               // tiny has no caller left
     }
 
     private static object Run(object inst, string name, object[] args)

@@ -34,7 +34,13 @@ nothing changes:
 - **Leaf-function inlining** (wasm2go's `lower/inline.go`, with its
   limits): a function with no call in its body, of at most 4 KiB of wasm,
   whose size times its call sites stays under 128 KiB, is spliced into
-  its callers as a block, at most 64 KiB per caller. Its parameters and
+  its callers as a block. A call outside every loop of the caller is
+  inlined only when the callee is at most 24 bytes (about the cost of
+  the call); inside a loop the caller's budget applies: a quarter of its
+  own size, at least 2 KiB and at most 64 KiB. Without these two limits
+  the C# of the Linux kernel grew by 20% (60 MB to 72 MB) and the C#
+  compiler's peak memory by a third; with them it grows by 6% (63 MB,
+  peak 6.1 GB instead of 7.4 GB) at the same speed. Its parameters and
   locals become locals of the caller, shared by every inlined body, and
   a `return` becomes a branch out of the block. Functions named in
   `--table-calls` stay calls, and with `--step-budget` an inlined call
