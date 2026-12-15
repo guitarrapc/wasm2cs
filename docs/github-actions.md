@@ -9,8 +9,20 @@ cannot change what runs here.
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`). A macOS job (arm64) runs the unit tests and the NativeAOT smoke |
+| `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`). A macOS job (arm64) runs the unit tests and the NativeAOT smoke; it is skipped while the repository is private |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
+
+## macOS while the repository is private
+
+macOS runner minutes count ten times against a private repository's Actions
+quota, so the `macos` job runs only when the repository is public. Until then,
+run the same steps on a Mac (arm64, with the .NET 11 SDK and Homebrew's `wabt`):
+
+```sh
+scripts/prepare-spectest.sh
+WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest WASM2CS_EXPECT_GUARD_TRAPS=1 dotnet test Wasm2Cs.slnx -c Release
+scripts/aot-smoke.sh
+```
 
 ## Updating an action
 
