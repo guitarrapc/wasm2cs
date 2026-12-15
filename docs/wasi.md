@@ -292,6 +292,14 @@ descriptor, the requests fail with `ENOTTY`.
   `{Class}.WasiThreadsImports`. Pass it `new WasiThreads(wasi)`: each
   thread is a new instance sharing the guest's memory, run on a .NET
   thread. An `exit` or trap in any thread ends the guest.
+- The atomic wait and notify of a shared memory work across instances
+  and threads (`Atomics`): a notify wakes only the waiters it names, the
+  earliest first. An embedder's own thread can wait on a guest's address
+  with `Atomics.WaitWhile(memory, address, condition, timeoutNs)`, its
+  condition checked under the notify's lock (so an event of the host's
+  that is followed by `Atomics.Notify` is never missed), and
+  `Atomics.NotifyAll(memory)` wakes every waiter of a memory when the
+  embedder stops the guest.
 - memory64 guests: every function has a `*64` form taking its arguments
   as i64, with pointers and sizes of 8 bytes; `--wasi` binds such
   imports to it.

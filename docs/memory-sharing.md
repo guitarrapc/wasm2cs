@@ -66,6 +66,16 @@ against 4.2 s to copy the 64 MiB into 100 fresh memories.
 WASI's `proc_fork` and the POSIX extension's `fork` are not wired to
 this yet.
 
+## Giving pages back
+
+`LinearMemory.Discard(addr, length)` gives the host pages wholly inside a
+range back to the operating system, for memory whose contents nothing
+reads (a guest kernel's free pages): they read as zeros afterwards and
+take memory again once written. It is `madvise(MADV_DONTNEED)` on Linux
+(where pages of a memory made from a `MemoryImage` read the image's
+contents again instead), fresh zero pages mapped over the range on macOS,
+and a decommit and commit on Windows.
+
 ## Platforms
 
 | Platform | Images | Forks |
