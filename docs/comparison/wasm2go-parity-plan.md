@@ -171,8 +171,16 @@ For hosts without guard pages (`--bounds-checks`):
 - Done: the count lives in a field of the instance (`__stepsLeft`),
   which keeps outlined regions, tail calls and exception handling
   simple. NativeAOT, kernel: about 10% on the shell loop, nothing
-  measurable on `sha256sum`. Next: keep it in a local between calls, as
-  wasm2go does, if the overhead matters.
+  measurable on `sha256sum`.
+- Done: a function with a loop keeps the count in a local (`__sl`), as
+  wasm2go does: read from the instance at its entry and after each call
+  or catch, written back before each call, return and throw. A function
+  without one takes its one step in the instance and keeps no local
+  (with a local everywhere, the stores and reloads around calls cost
+  what the loops gained). Kernel, against the field (cs-linux bench,
+  paired runs): ReadyToRun, the interpreted shell loop 5%, process
+  spawning 5% faster; NativeAOT, spawning 6%, `sort` 7%, files 3 to 6%,
+  the shell loop 2%.
 
 ### 5. Generation-time optimization
 
