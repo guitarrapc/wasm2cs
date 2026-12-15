@@ -7,3 +7,4 @@ artifacts/
 # spec tests downloaded by scripts/prepare-spectest.sh
 .cache/
 tests/Wasm2Cs.AotSmoke/Generated/
+tests/Wasm2Cs.GoSmoke/Generated/

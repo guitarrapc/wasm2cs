@@ -1594,7 +1594,15 @@ internal sealed class FunctionEmitter
         var a = Pop();
         string baseExpr = AsValue(a);
         string kind = (cast ?? "") + ptrType;
-        if (_mod.Options.Optimize && FindFact(mem, baseExpr, offset, size, kind) is { } known)
+        string? found = _mod.Options.Optimize ? FindFact(mem, baseExpr, offset, size, kind) : null;
+        if (found != null && IsTemp(found) && found != Slot(_stack.Count, result))
+        {
+            // Copying the temp writes this depth's: what reads that temp below is materialized
+            // first, which may overwrite the temp found. Look again after.
+            BeforeWrite(UseTemp(_stack.Count, result), _stack.Count);
+            found = FindFact(mem, baseExpr, offset, size, kind);
+        }
+        if (found is { } known)
         {
             // The value is at hand: the address was just loaded or stored.
             // A temp is copied to this depth's own: an entry may name the temp of its depth or of

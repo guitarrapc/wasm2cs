@@ -44,7 +44,8 @@ On by default (`--no-opt` turns them off), and judged by NativeAOT:
   of through the switch.
 
 A Go program (`GOOS=wasip1`, Go 1.24) run in NativeAOT, x64, median of
-5 runs:
+5 runs (`GO_SMOKE_BENCH=1 scripts/go-smoke.sh` runs a similar one, with
+native Go beside it):
 
 | Workload | `--no-opt` | default | Native Go |
 |---|---:|---:|---:|
