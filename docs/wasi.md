@@ -27,6 +27,7 @@ Contents:
 - [Children, fork and exec](#children-fork-and-exec)
 - [Host databases and numbering](#host-databases-and-numbering)
 - [File locks and FIFOs](#file-locks-and-fifos)
+- [Terminals](#terminals)
 - [Threads and memory64](#threads-and-memory64)
 
 ## Quick start
@@ -81,7 +82,7 @@ gives it:
 | `Identity` | pid 1, parent 0, user and group 0, no supplementary groups |
 | Clocks | the system's; monotonic and CPU time count from the `WasiPreview1`'s creation |
 | `random_get` | the host's cryptographic generator |
-| `Users`, `System`, `Syslog` | none: a lookup finds nobody, `uname` and `syslog` fail with `ENOSYS` |
+| `Users`, `System`, `Services`, `Syslog` | none: a lookup finds nobody, `uname` and `syslog` fail with `ENOSYS` |
 | Time zone | UTC |
 
 ## `WasiConfig` at a glance
@@ -103,6 +104,7 @@ gives it:
 | `Errors` | host errors the guest's call cannot be given (EIO, failures on the runtime's threads) | a delegate of the embedder (logging) |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
+| `Services` | `getservbyname`, `getservbyport` | `WasiServices.Host()` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |
 | `TimeZone` | the zone of a guest with no `TZ` | `TimeZoneInfo.Local` |
 | `TimeProvider` | `CLOCK_REALTIME`, the monotonic clocks, `poll_oneoff` waits | `TimeProvider.System` |
@@ -191,7 +193,9 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
   the guest (`WasiSignalException`).
 - With the POSIX extension, the guest's handlers, masks and timers
   work, and a signal it handles interrupts a waiting `poll_oneoff`,
-  `waitpid` or `flock` (`EINTR`).
+  `waitpid`, `flock`, `fcntl` lock, blocking socket receive or
+  `accept` (`EINTR`; a receive that waits for all its bytes returns
+  what has come).
 - `kill` reaches only the guest itself and the host commands it
   started.
 
@@ -221,6 +225,7 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
 |---|---|
 | `Users` | the user and group database (`WasiUserDatabase` of `WasiUser` and `WasiGroup`, with overridable lookups) |
 | `System` | `uname` and `gethostname` (`WasiSystem.Host()` for the host's) |
+| `Services` | `getservbyname` and `getservbyport` (`IWasiServices`; `WasiServices.Host()` reads `/etc/services` anew for each lookup, `WasiServices.Of(...)` holds a list) |
 | `Syslog` | each `WasiSyslogMessage` of the guest's `syslog` |
 | `TimeZone` | the guest's local time when it names no `TZ` |
 
@@ -259,9 +264,27 @@ a wait is interrupted by a signal the guest handles (`EINTR`).
 `fcntl`'s record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`) are the
 instance's, as a process's are: the processes of a fork family exclude
 each other, closing any descriptor of the file lets go of the
-instance's locks of it, and a wait ends with `EINTR` too. Neither
-kind excludes other processes of the host. Pipes and FIFOs (`mkfifo`)
+instance's locks of it, and a wait ends with `EINTR` too. On Linux,
+the record locks of a file in a host directory are also taken at the
+host (open file description locks of one description the fork family
+opens for the file), so other processes of the host are excluded and
+see them; `flock` locks exclude only the instance's own descriptors. Pipes and FIFOs (`mkfifo`)
 work.
+
+## Terminals
+
+On Linux (x64, arm64 and the other architectures that number terminal
+requests as asm-generic does), `tcgetattr`, `tcsetattr`, the window size
+(`TIOCGWINSZ`, `TIOCSWINSZ`), `tcflush`, `tcdrain` and the pseudo-terminal
+requests (`TIOCGPTN`, `TIOCSPTLCK`) are made of the host's terminal as the
+guest makes them. A descriptor is a terminal when the host's descriptor
+behind it is one: a standard stream of `WasiConfig.FromHost`, a
+`FileStream`, or a character device opened in a host directory (`/dev/ptmx`,
+`/dev/pts/N`; opened with `O_NOCTTY`). Such a descriptor is a character
+device that cannot seek, so `isatty` is true. Job control requests
+(`TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCSCTTY`) fail with `ENOTTY`, as the
+guest has no session of the host's. Elsewhere, and for any other
+descriptor, the requests fail with `ENOTTY`.
 
 ## Threads and memory64
 

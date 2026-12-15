@@ -45,6 +45,24 @@ public partial class WasiPreview1
 
     private int NotSocket(int fd) => Get(fd) == null ? Badf : E(WasiErrno.NotSock);
 
+    /// <summary>
+    /// Waits, for a blocking receive or accept, until the socket has something to read: in slices,
+    /// so that a signal the guest handles ends the wait (EINTR), as it ends a blocking call of a
+    /// process; and no longer than the socket's receive timeout (EAGAIN).
+    /// </summary>
+    private WasiErrno WaitReadable(SocketDescriptor s)
+    {
+        long start = Environment.TickCount64;
+        int timeout = s.Socket.ReceiveTimeout;
+        while (!s.Socket.Poll(20_000, SelectMode.SelectRead))
+        {
+            if (Interrupted()) return WasiErrno.Intr;
+            ThrowIfEnded();
+            if (timeout > 0 && Environment.TickCount64 - start >= timeout) return WasiErrno.Again;
+        }
+        return WasiErrno.Success;
+    }
+
     private int Do_sock_accept(LinearMemory memory, Abi abi, int fd, int flags, ulong resultFd)
     {
         if (Get(fd) is not SocketDescriptor s) return NotSocket(fd);
@@ -53,6 +71,7 @@ public partial class WasiPreview1
         try
         {
             if (s.NonBlocking && !s.Socket.Poll(0, SelectMode.SelectRead)) return E(WasiErrno.Again);
+            if (!s.NonBlocking && WaitReadable(s) is var w && w != WasiErrno.Success) return E(w);
             var conn = s.Socket.Accept();
             int nfd = Add(new SocketDescriptor(conn) { Flags = (ushort)flags, RightsBase = SocketRights, RightsInheriting = 0 });
             WriteU32(memory, resultFd, (uint)nfd);
@@ -118,6 +137,7 @@ public partial class WasiPreview1
         try
         {
             if (s.NonBlocking && s.Socket.Available == 0 && !s.Socket.Poll(0, SelectMode.SelectRead)) return E(WasiErrno.Again);
+            if (!s.NonBlocking && WaitReadable(s) is var w && w != WasiErrno.Success) return E(w);
             var tmp = new byte[(int)Math.Min(size, 1 << 20)];
             var flags = peek ? SocketFlags.Peek : SocketFlags.None;
             int got;
@@ -135,6 +155,8 @@ public partial class WasiPreview1
                 got = s.Socket.Receive(tmp, flags);
                 while (waitAll && !peek && got > 0 && got < tmp.Length)
                 {
+                    // A signal ends the wait with what has come so far.
+                    if (WaitReadable(s) != WasiErrno.Success) break;
                     int more = s.Socket.Receive(tmp.AsSpan(got), SocketFlags.None);
                     if (more == 0) break;
                     got += more;

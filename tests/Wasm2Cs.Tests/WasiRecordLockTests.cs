@@ -123,4 +123,79 @@ public sealed unsafe class WasiRecordLockTests : IDisposable
         Assert.True(child.Wait(TimeSpan.FromSeconds(10)));
         Assert.Equal(0, child.Result);
     }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int Fcntl(int fd, int cmd, void* arg);
+
+    /// <summary>An open file description's lock (F_OFD_SETLK, or F_OFD_GETLK with <paramref name="get"/>) of another "process": OFD locks of two descriptions conflict.</summary>
+    private static (int Result, short Type, int Pid) Ofd(Microsoft.Win32.SafeHandles.SafeFileHandle h, bool get, short type, long start, long len)
+    {
+        var b = stackalloc byte[32];
+        new Span<byte>(b, 32).Clear();
+        *(short*)b = type;
+        *(long*)(b + 8) = start;
+        *(long*)(b + 16) = len;
+        int r = Fcntl((int)h.DangerousGetHandle(), get ? 36 : 37, b);
+        return (r, *(short*)b, *(int*)(b + 24));
+    }
+
+    [Fact]
+    public void LocksOfAHostFileExcludeOtherProcessesOfTheHost()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir.FullName, "f"), new byte[100]);
+            using var w = new WasiPreview1(new WasiConfig { Preopens = [new("/", new HostFileSystem(dir.FullName))], AllowFork = true, Identity = new WasiIdentity(Pid: 10) });
+            "f"u8.CopyTo(new Span<byte>(_mem.Base, 1));
+            Assert.Equal(0, w.path_open(_mem, 3, 0, 0, 1, 0, 2 | 64, 0, 0, 100));
+            int fd = (int)BinaryPrimitives.ReadUInt32LittleEndian(new Span<byte>(_mem.Base + 100, 4));
+            using var other = File.OpenHandle(Path.Combine(dir.FullName, "f"), FileMode.Open, FileAccess.ReadWrite);
+
+            Assert.Equal(0, Lock(w, _mem, fd, Set, Write, 0, 10));
+            Assert.Equal((short)Write, Ofd(other, get: true, Write, 5, 1).Type);
+            Assert.NotEqual(0, Ofd(other, get: false, Read, 5, 1).Result);
+            Assert.Equal(0, Ofd(other, get: false, Write, 10, 5).Result); // past the guest's lock
+
+            // The guest is kept out by the other's lock, and F_GETLK tells of it.
+            Assert.Equal(Neg(WasiErrno.Again), Lock(w, _mem, fd, Set, Read, 12, 1));
+            Assert.Equal(0, Lock(w, _mem, fd, Get, Write, 0, 0));
+            Assert.Equal((Write, 10L, 5L, -1), Record(_mem));
+            var waiter = Task.Run(() => Lock(w, _mem, fd, Wait, Write, 12, 1));
+            Thread.Sleep(100);
+            Assert.False(waiter.IsCompleted);
+            Assert.Equal(0, Ofd(other, get: false, Unlock, 10, 5).Result);
+            Assert.True(waiter.Wait(TimeSpan.FromSeconds(10)));
+            Assert.Equal(0, waiter.Result);
+
+            // A downgrade and an unlock reach the host.
+            Assert.Equal(0, Lock(w, _mem, fd, Set, Read, 0, 10));
+            Assert.Equal(0, Ofd(other, get: false, Read, 0, 10).Result);
+            Assert.Equal(0, Ofd(other, get: false, Unlock, 0, 10).Result);
+            Assert.Equal(0, Lock(w, _mem, fd, Set, Unlock, 0, 0));
+            Assert.Equal(0, Ofd(other, get: false, Write, 0, 0).Result);
+            Assert.Equal(0, Ofd(other, get: false, Unlock, 0, 0).Result);
+
+            // The host holds the strongest lock of the family: the parent's read goes, the
+            // child's stays until the child ends.
+            Assert.Equal(0, Lock(w, _mem, fd, Set, Read, 0, 10));
+            var (childRead, hostWrite) = InChild(w, _mem, c =>
+            {
+                var r = Lock(c, _childMem, fd, Set, Read, 0, 10);
+                Assert.Equal(0, Lock(w, _mem, fd, Set, Unlock, 0, 0));
+                return (r, Ofd(other, get: false, Write, 0, 10).Result);
+            });
+            Assert.Equal(0, childRead);
+            Assert.NotEqual(0, hostWrite);
+            // The child's end (after its result) lets go of its locks.
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (Ofd(other, get: false, Write, 0, 10).Result != 0 && DateTime.UtcNow < until) Thread.Sleep(10);
+            Assert.Equal(0, Ofd(other, get: false, Write, 0, 10).Result);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
 }

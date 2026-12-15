@@ -187,6 +187,45 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
     }
 
     [Fact]
+    public void ASignalInterruptsBlockingSocketCalls()
+    {
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        listener.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        listener.Listen();
+        using var client = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        client.Connect(listener.LocalEndPoint!);
+        using var server = listener.Accept();
+        // fd 3: a listener with nobody connecting; fd 4: a connection nothing is sent on.
+        using var lonely = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        lonely.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        lonely.Listen();
+        using var w = new WasiPreview1(new WasiConfig { Identity = new WasiIdentity(Pid: 5), Sockets = [lonely, server] });
+        const int Usr1 = 10;
+        Assert.Equal(0, w.proc_signal_dispositions(_mem, (long)(1UL << (Usr1 - 1)), 0, 0));
+
+        // One iovec of 16 bytes at 100.
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(0, 4), 100);
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(4, 4), 16);
+        foreach (Func<int> call in new Func<int>[] { () => w.sock_recv(_mem, 4, 0, 1, 0, 200, 204), () => w.sock_accept(_mem, 3, 0, 200) })
+        {
+            var t = Task.Run(call);
+            Thread.Sleep(100);
+            Assert.False(t.IsCompleted, t.IsCompleted ? $"ended with {t.Result}" : "");
+            Assert.Equal(0, w.proc_kill(_mem, 5, Usr1));
+            Assert.True(t.Wait(5000));
+            Assert.Equal((int)WasiErrno.Intr, t.Result);
+            Assert.Equal(0, w.proc_signal_take(_mem, 80));
+        }
+        // Data still arrives on a blocking receive.
+        var r = Task.Run(() => w.sock_recv(_mem, 4, 0, 1, 0, 200, 204));
+        Thread.Sleep(50);
+        client.Send("hi"u8);
+        Assert.True(r.Wait(5000));
+        Assert.Equal(0, r.Result);
+        Assert.Equal(2u, U32(200));
+    }
+
+    [Fact]
     public void ASignalInterruptsWaits()
     {
         using var w = new WasiPreview1(new WasiConfig { Identity = new WasiIdentity(Pid: 5), AllowCommand = _ => true });

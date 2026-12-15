@@ -111,6 +111,13 @@ public sealed class WasiConfig
     /// <summary>The user and group database (<c>getpwnam</c>, <c>getgrgid</c>, <c>getpwent</c>, ...); null, the default, finds nobody.</summary>
     public WasiUserDatabase? Users { get; init; }
 
+    /// <summary>
+    /// The services database of <c>getservbyname</c> and <c>getservbyport</c>; null, the default,
+    /// finds no service (<c>ENOENT</c>). <see cref="WasiServices.Host"/> is the host's
+    /// <c>/etc/services</c>.
+    /// </summary>
+    public IWasiServices? Services { get; init; }
+
     /// <summary>The system logger of <c>openlog</c> and <c>syslog</c>; null, the default, fails them (<c>ENOSYS</c>).</summary>
     public Action<WasiSyslogMessage>? Syslog { get; init; }
 
@@ -137,14 +144,24 @@ public sealed class WasiConfig
         foreach (global::System.Collections.DictionaryEntry e in global::System.Environment.GetEnvironmentVariables())
             env.Add(e.Key + "=" + e.Value);
         env.Sort(StringComparer.Ordinal);
+        Stream[] stdio = [Console.OpenStandardInput(), Console.OpenStandardOutput(), Console.OpenStandardError()];
         return new WasiConfig
         {
             Args = args,
             Environment = env,
-            Stdin = Console.OpenStandardInput(),
-            Stdout = Console.OpenStandardOutput(),
-            Stderr = Console.OpenStandardError(),
+            Stdin = stdio[0],
+            Stdout = stdio[1],
+            Stderr = stdio[2],
             Preopens = preopens,
+            _hostStdio = stdio,
         };
     }
+
+    // The standard streams FromHost opened, which are the host's descriptors 0, 1 and 2: a
+    // request of a terminal (fd_ioctl) is made of those.
+    private Stream[]? _hostStdio;
+
+    /// <summary>The host's descriptor <paramref name="fd"/> when <paramref name="stream"/> is the standard stream of it that <see cref="FromHost"/> opened; -1 otherwise.</summary>
+    internal int HostStdioFd(Stream? stream, int fd) =>
+        stream != null && _hostStdio is { } s && ReferenceEquals(s[fd], stream) ? fd : -1;
 }

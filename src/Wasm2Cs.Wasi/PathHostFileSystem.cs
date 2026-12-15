@@ -324,8 +324,10 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
         catch (Exception ex) { return Fail(ex); }
     }
 
-    private sealed class HostFile(PathHostFileSystem fs, SafeFileHandle handle, string full) : IWasiFile
+    private sealed class HostFile(PathHostFileSystem fs, SafeFileHandle handle, string full) : IWasiFile, IWasiHostHandle
     {
+        public SafeFileHandle Handle => handle;
+
         public WasiErrno Read(Span<byte> buffer, ulong offset, out int read)
         {
             read = 0;
