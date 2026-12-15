@@ -15,8 +15,11 @@ env:
 jobs:
   wasm2cs:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: "11.0.x"
@@ -39,10 +42,16 @@ jobs:
   # JIT (faults arrive as Mach exceptions, which the helper relays to the runtime).
   # arm64 only: Homebrew has no wabt bottle for the Intel image and builds it from source (over
   # 30 minutes).
+  # Skipped while the repository is private: a private repository's macOS minutes count ten times
+  # against the Actions quota. Run it on a Mac by hand until then (see docs/github-actions.md).
   macos:
+    if: ${{ !github.event.repository.private }}
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: "11.0.x"
