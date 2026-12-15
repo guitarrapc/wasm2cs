@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A Go program (guest/, GOOS=wasip1) that scripts/go-smoke.sh translates into Generated/,
+    publishes with PublishAot and runs: its output must equal the native Go program's.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <Nullable>disable</Nullable>
+    <!-- Generated code: unused temps and labels, and lowercase type names. -->
+    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS8981</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.csproj" />
+    <ProjectReference Include="../../src/Wasm2Cs.Wasi/Wasm2Cs.Wasi.csproj" />
+  </ItemGroup>
+  <Import Project="../../src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.Aot.targets" />
+</Project>

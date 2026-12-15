@@ -98,4 +98,12 @@
     (local.set $x (i32.const 0))
     (local.get $x)
     i32.add)
+;; A found temp that materializing the stack overwrites before it is copied.
+  (func (export "clobber") (param $a i32) (result i32)
+    (call $poke (local.get $a) (i32.const 5))
+    (i32.load (local.get $a))
+    (i32.load (local.get $a))
+    i32.add
+    (i32.load (local.get $a))
+    i32.add)
 )
