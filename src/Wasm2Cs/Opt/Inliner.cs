@@ -17,6 +17,19 @@ internal sealed class Inliner
     public const int MaxProduct = 131072;
     /// <summary>The most bytes inlined into one caller.</summary>
     public const int CallerBudget = 65536;
+    /// <summary>
+    /// A caller grows by at most 1/<c>CallerGrowth</c> of its own size (and at least
+    /// <see cref="MinCallerBudget"/>): the generated C# of the largest functions is what the C#
+    /// compiler spends its memory on, and a kernel's two copies in one assembly took it past 11 GB
+    /// with the flat budget alone.
+    /// </summary>
+    public const int CallerGrowth = 4;
+    public const int MinCallerBudget = 2048;
+    /// <summary>
+    /// Calls outside every loop of the caller run once per call of the caller, so only callees up to
+    /// this size (about a call's own cost) are inlined there; calls inside a loop take the budget.
+    /// </summary>
+    public const int Tiny = 24;
 
     /// <summary>
     /// An opcode that is not wasm, which the optimizer leaves where it inlined a call and the
@@ -112,42 +125,48 @@ internal sealed class Inliner
         return leaf;
     }
 
+    /// <summary>The bytes inlined into a caller of <paramref name="size"/> bytes.</summary>
+    private static int Budget(int size) => Math.Min(CallerBudget, Math.Max(MinCallerBudget, size / CallerGrowth));
+
     /// <summary>Splices eligible callees into <paramref name="f"/>; returns whether it did any.</summary>
     public bool Run(FuncIr f)
     {
         _pool.Clear();
-        int budget = CallerBudget;
+        var own = _m.Functions[f.Index - _m.ImportedFuncCount];
+        int budget = Budget(own.BodyEnd - own.BodyStart);
         bool changed = false;
-        Visit(f.Body, f, ref budget, ref changed);
+        Visit(f.Body, f, ref budget, ref changed, false);
         return changed;
     }
 
-    private void Visit(Node n, FuncIr f, ref int budget, ref bool changed)
+    private void Visit(Node n, FuncIr f, ref int budget, ref bool changed, bool loop)
     {
         for (int i = 0; i < n.Ops.Length; i++)
         {
-            Visit(n.Ops[i], f, ref budget, ref changed);
-            if (Splice(n.Ops[i], f, ref budget) is { } b) { n.Ops[i] = b; changed = true; }
+            Visit(n.Ops[i], f, ref budget, ref changed, loop);
+            if (Splice(n.Ops[i], f, ref budget, loop) is { } b) { n.Ops[i] = b; changed = true; }
         }
-        if (n.Body != null) Visit(n.Body, f, ref budget, ref changed);
-        if (n.Else != null) Visit(n.Else, f, ref budget, ref changed);
+        bool inner = loop || n.Kind == NodeKind.Loop;
+        if (n.Body != null) Visit(n.Body, f, ref budget, ref changed, inner);
+        if (n.Else != null) Visit(n.Else, f, ref budget, ref changed, inner);
     }
 
-    private void Visit(List<Node> list, FuncIr f, ref int budget, ref bool changed)
+    private void Visit(List<Node> list, FuncIr f, ref int budget, ref bool changed, bool loop)
     {
         for (int i = 0; i < list.Count; i++)
         {
-            Visit(list[i], f, ref budget, ref changed);
-            if (Splice(list[i], f, ref budget) is { } b) { list[i] = b; changed = true; }
+            Visit(list[i], f, ref budget, ref changed, loop);
+            if (Splice(list[i], f, ref budget, loop) is { } b) { list[i] = b; changed = true; }
         }
     }
 
     /// <summary>The block that replaces a call, or null to keep the call.</summary>
-    private Node? Splice(Node call, FuncIr f, ref int budget)
+    private Node? Splice(Node call, FuncIr f, ref int budget, bool loop)
     {
         if (call.Kind != NodeKind.Call || call.Index < _m.ImportedFuncCount) return null;
         int d = call.Index - _m.ImportedFuncCount;
         if (!_eligible[d] || _size[d] > budget || call.Index == f.Index) return null;
+        if (!loop && _size[d] > Tiny) return null;
         var fn = _m.Functions[d];
         foreach (var t in fn.Locals)
             if (t is not (ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.FuncRef or ValType.ExternRef)) return null;
