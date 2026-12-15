@@ -17,6 +17,7 @@ public partial class WasiPreview1
         Config = parent.Config;
         _lock = parent._lock;
         _family = parent._family;
+        _records = parent._records;
         _pid = pid;
         _ppid = parent._pid;
         _args = parent._args;
@@ -84,7 +85,7 @@ public partial class WasiPreview1
             {
                 PostSignal(SigChld, synchronous: false);
             }
-            catch (Exception) { }
+            catch (Exception e) { Report("proc_fork", e); }
         }, _threadStackSize > 0 ? _threadStackSize : 8 << 20)
         { IsBackground = true, Name = "wasi fork " + pid };
         try

@@ -15,6 +15,17 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
 
     public PathHostFileSystem(string root) => Root = root;
 
+    /// <summary>Told of an error that has no errno of its own (the call fails with EIO).</summary>
+    internal Action<string, Exception>? Errors;
+
+    /// <summary>The errno of <paramref name="ex"/>, telling <see cref="Errors"/> of one that has none (EIO).</summary>
+    internal WasiErrno Fail(Exception ex, [System.Runtime.CompilerServices.CallerMemberName] string op = "")
+    {
+        var e = Errno(ex);
+        if (e == WasiErrno.Io && ex is not IOException { HResult: 5 }) Errors?.Invoke(op, ex);
+        return e;
+    }
+
     private WasiErrno Full(string path, out string full)
     {
         full = Root;
@@ -91,7 +102,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
         {
             return TryStat(full, out stat) ? WasiErrno.Success : WasiErrno.NoEnt;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno ReadLink(string path, out string target)
@@ -106,7 +117,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             target = OperatingSystem.IsWindows() ? t.Replace('\\', '/') : t;
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno OpenFile(string path, WasiOpenFlags flags, out IWasiFile? file)
@@ -127,10 +138,10 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 : FileAccess.Read;
             var handle = File.OpenHandle(full, mode, access, FileShare.ReadWrite | FileShare.Delete);
             if ((flags & WasiOpenFlags.Truncate) != 0) RandomAccess.SetLength(handle, 0);
-            file = new HostFile(handle, full);
+            file = new HostFile(this, handle, full);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno ReadDirectory(string path, out IReadOnlyList<WasiDirEntry> entries)
@@ -153,7 +164,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             entries = list;
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     private static bool Exists(string full) => File.Exists(full) || Directory.Exists(full) || new FileInfo(full).LinkTarget != null;
@@ -170,7 +181,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             Directory.CreateDirectory(full);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno RemoveDirectory(string path)
@@ -186,7 +197,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             Directory.Delete(full);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno Unlink(string path)
@@ -208,7 +219,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             File.Delete(full);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno Rename(string from, string to)
@@ -251,7 +262,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             }
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno Symlink(string target, string path)
@@ -264,7 +275,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             File.CreateSymbolicLink(full, OperatingSystem.IsWindows() ? target.Replace('/', '\\') : target);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
     public WasiErrno Link(string existing, string path)
@@ -286,7 +297,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             File.CreateHardLink(dst, src);
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
 #else
         return WasiErrno.NotSup;
 #endif
@@ -310,10 +321,10 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
             }
             return WasiErrno.Success;
         }
-        catch (Exception ex) { return Errno(ex); }
+        catch (Exception ex) { return Fail(ex); }
     }
 
-    private sealed class HostFile(SafeFileHandle handle, string full) : IWasiFile
+    private sealed class HostFile(PathHostFileSystem fs, SafeFileHandle handle, string full) : IWasiFile
     {
         public WasiErrno Read(Span<byte> buffer, ulong offset, out int read)
         {
@@ -324,7 +335,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 read = RandomAccess.Read(handle, buffer, (long)offset);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno Write(ReadOnlySpan<byte> data, ulong offset, out int written)
@@ -337,7 +348,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 written = data.Length;
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno GetSize(out ulong size)
@@ -348,7 +359,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 size = (ulong)RandomAccess.GetLength(handle);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno SetSize(ulong size)
@@ -359,7 +370,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 RandomAccess.SetLength(handle, (long)size);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno Stat(out WasiFileStat stat)
@@ -373,7 +384,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                     info.Exists ? Ns(info.LastAccessTimeUtc) : 0, info.Exists ? Ns(info.LastWriteTimeUtc) : 0, info.Exists ? Ns(info.LastWriteTimeUtc) : 0);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno SetTimes(ulong? accessTime, ulong? modifyTime)
@@ -384,7 +395,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 if (modifyTime is { } m) File.SetLastWriteTimeUtc(handle, Time(m));
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno Sync()
@@ -394,7 +405,7 @@ internal sealed class PathHostFileSystem : IWasiFileSystem
                 RandomAccess.FlushToDisk(handle);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public void Dispose() => handle.Dispose();

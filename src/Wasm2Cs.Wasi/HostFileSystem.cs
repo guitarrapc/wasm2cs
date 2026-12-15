@@ -37,6 +37,21 @@ public sealed class HostFileSystem : IWasiPosixFileSystem, IDisposable
         _impl = LinuxAtFileSystem.TryOpen(Root) ?? (IWasiFileSystem)new PathHostFileSystem(Root);
     }
 
+    /// <summary>
+    /// Told of an error of the host that has no errno of its own (the guest's call fails with EIO):
+    /// the operation and the exception. A <see cref="WasiPreview1"/> whose preopen this is sets it
+    /// to its <see cref="WasiConfig.Errors"/> when it is not set.
+    /// </summary>
+    public Action<string, Exception>? Errors
+    {
+        get => _impl is LinuxAtFileSystem at ? at.Errors : ((PathHostFileSystem)_impl).Errors;
+        set
+        {
+            if (_impl is LinuxAtFileSystem at) at.Errors = value;
+            else ((PathHostFileSystem)_impl).Errors = value;
+        }
+    }
+
     /// <summary>Closes the descriptor of the root, where one is held.</summary>
     public void Dispose() => (_impl as IDisposable)?.Dispose();
 

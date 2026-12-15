@@ -18,6 +18,17 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
 
     private LinuxAtFileSystem(int root) => _root = root;
 
+    /// <summary>Told of an error that has no errno of its own (the call fails with EIO).</summary>
+    internal Action<string, Exception>? Errors;
+
+    /// <summary>The errno of <paramref name="ex"/>, telling <see cref="Errors"/> of one that has none (EIO).</summary>
+    internal WasiErrno Fail(Exception ex, [System.Runtime.CompilerServices.CallerMemberName] string op = "")
+    {
+        var e = PathHostFileSystem.Errno(ex);
+        if (e == WasiErrno.Io) Errors?.Invoke(op, ex);
+        return e;
+    }
+
     // ------------------------------------------------------------------ constants
 
     // O_DIRECTORY and O_NOFOLLOW are those of arm and arm64; x86 and x64 have the generic ones.
@@ -613,7 +624,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
                 read = RandomAccess.Read(handle, buffer, (long)offset);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return PathHostFileSystem.Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno Write(ReadOnlySpan<byte> data, ulong offset, out int written)
@@ -637,7 +648,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
                 written = data.Length;
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return PathHostFileSystem.Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno GetSize(out ulong size)
@@ -655,7 +666,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
                 RandomAccess.SetLength(handle, (long)size);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return PathHostFileSystem.Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno Stat(out WasiFileStat stat) => fs.StatAt(Fd, "", AT_EMPTY_PATH, out stat);
@@ -674,7 +685,7 @@ internal sealed unsafe class LinuxAtFileSystem : IWasiPosixFileSystem, IDisposab
                 RandomAccess.FlushToDisk(handle);
                 return WasiErrno.Success;
             }
-            catch (Exception ex) { return PathHostFileSystem.Errno(ex); }
+            catch (Exception ex) { return fs.Fail(ex); }
         }
 
         public WasiErrno PosixStat(out WasiPosixStat stat) => PosixStatAt(Fd, "", AT_EMPTY_PATH, out stat);

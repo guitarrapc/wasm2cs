@@ -100,6 +100,7 @@ gives it:
 | `ProcessChanges` | `setuid` family, `setgroups`, `setpriority` | `WasiProcessChanges.GuestOnly`, or the embedder's |
 | `Ipc` | System V message queues, semaphores, shared memory | `WasiIpc.Host` |
 | `Syscalls` | the raw `syscall(2)` | `WasiSyscalls.Host` |
+| `Errors` | host errors the guest's call cannot be given (EIO, failures on the runtime's threads) | a delegate of the embedder (logging) |
 | `System` | `uname`, `gethostname` | `WasiSystem.Host()` |
 | `Users` | `getpwnam`, `getgrgid`, `getpwent`, ... | a `WasiUserDatabase` |
 | `Syslog` | `openlog`, `syslog` | a delegate of the embedder |
@@ -254,8 +255,13 @@ more).
 ## File locks and FIFOs
 
 `flock` works, and its locks are released when the descriptor closes;
-a wait is interrupted by a signal the guest handles (`EINTR`). Pipes
-and FIFOs (`mkfifo`) work.
+a wait is interrupted by a signal the guest handles (`EINTR`).
+`fcntl`'s record locks (`F_GETLK`, `F_SETLK`, `F_SETLKW`) are the
+instance's, as a process's are: the processes of a fork family exclude
+each other, closing any descriptor of the file lets go of the
+instance's locks of it, and a wait ends with `EINTR` too. Neither
+kind excludes other processes of the host. Pipes and FIFOs (`mkfifo`)
+work.
 
 ## Threads and memory64
 

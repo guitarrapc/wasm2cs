@@ -92,7 +92,8 @@ Neither gives the guest anything of the host by default.
 | Group | wasm2cs | Notes |
 | --- | --- | --- |
 | File descriptors (`fd_dup`, `fd_dup2`, `fd_dupfd`, `fd_cloexec`, `fd_closefrom`, `fd_chmod`, `fd_chown`, `fd_path`, `fd_filestat_ext`, `fd_flock`, `pipe`) | ✅ | duplicated descriptors share the offset, and the file closes with the last one. Modes and owners are kept by an `IWasiPosixFileSystem` FS (`MemoryFileSystem`, `HostFileSystem` on Linux); other FSes report 0644 / 0755 and uid 0, and chmod and chown return ENOSYS. `flock` uses a lock table within the instance |
-| `fd_lock` (fcntl record locks), `fd_ioctl` (terminals) | 🟡 | return `ENOTSUP`, `ENOTTY`. wasm2go uses the host's locks and terminal |
+| `fd_lock` (fcntl record locks) | 🟡 | `F_GETLK`, `F_SETLK`, `F_SETLKW` with POSIX semantics: the locks are the instance's, the processes of a fork family exclude each other, closing any descriptor of the file lets go of them, and a wait ends with `EINTR` on a handled signal. Other processes of the host are not excluded (wasm2go also takes the host's locks) |
+| `fd_ioctl` (terminals) | 🟡 | returns `ENOTTY`. wasm2go uses the host's terminal |
 | Paths (`path_access`, `path_chmod`, `path_chown`, `path_open_mode`, `path_create_directory_mode`, `path_filestat_ext`) | ✅ | the guest's umask is taken from the mode of files and directories it creates; `path_access` judges by the owner's bits |
 | `path_mkfifo` | ✅ | `HostFileSystem` on Linux (`mknodat`); opening waits for the other end, and reads and writes are `read`/`write` without an offset. Other FSes return ENOTSUP |
 | Working directory, environment, umask (`proc_chdir`, `proc_setenv`, `proc_umask`) | ✅ | readable as `WorkingDirectory`, `CurrentEnvironment`, `Umask`; passed on to the commands started |
@@ -121,5 +122,5 @@ Neither gives the guest anything of the host by default.
 | `EINTR` on signals (interrupting waiting calls) | 🟡 | `poll_oneoff`, `waitpid`, `flock`; blocking socket receives and accepts not yet |
 | openat-style confinement of the host FS | 🟡 | ✅ on Linux (libc's `*at` through P/Invoke); not on macOS and Windows |
 | Hard links on the host | ✅ | `linkat` on Linux; .NET 11's `File.CreateHardLink` (by path) elsewhere |
-| `Errors` (reporting host errors) | ❌ | |
+| `Errors` (reporting host errors) | ✅ | `WasiConfig.Errors(op, exception)`: errors with no errno of their own (the call fails with EIO), including those of a `HostFileSystem` preopen, and failures on the runtime's threads (output relays of commands, `SIGCHLD` to a parent, killing children) |
 | POSIX extension | ✅ | all 84 functions |
