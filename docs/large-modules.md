@@ -63,6 +63,11 @@ W.TableInitActive(Tab0, 1U, Refs([12, 13, 14, ...]));
   entry) and took 101 ms to JIT; it is now 1.6 KB and 1 ms.
 - A segment of expressions (`ref.null`, `ref.func`, globals) is still an
   array of expressions.
+- `Ref(i)` makes a function's reference once, in `MakeRef`: a switch on
+  `i / 512` that calls `MakeRef0`, `MakeRef1`, ..., each a switch over
+  512 function indices. One switch over every function was 1.3 MB of
+  native code for the kernel, and NativeAOT on arm64 miscompiles a
+  method that large (its jump table's address comes out wrong).
 
 ## Outlined blocks
 
