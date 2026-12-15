@@ -57,7 +57,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Optimization passes at generation time | ✅ ConstProp, CSE, DCE, MemOpt, leaf-function inlining and more, on SSA | 🟡 dead functions, MemOpt within straight-line code (redundant loads, stores forwarded to loads) and jumps threaded through dispatch loops (`--no-opt` turns the last two off); no SSA, so ConstProp, CSE and inlining are left to Roslyn and the JIT/AOT. See [Performance](../performance.md#generation-time-optimization) and [the plan](wasm2go-parity-plan.md) |
+| Optimization passes at generation time | ✅ ConstProp, CSE, DCE, MemOpt, leaf-function inlining and more, on SSA | ✅ on a tree form of the wasm: leaf-function inlining (wasm2go's limits), constant and copy propagation, folding, branch folding, dead code (unreachable code, dead stores, unused blocks, dead functions), local sharing; then MemOpt within straight-line code and jumps threaded through dispatch loops while the C# is written. CSE of pure expressions is left to the .NET JIT, which does it. `--no-opt` / `--no-inline` turn them off. See [Performance](../performance.md#generation-time-optimization) and [the plan](wasm2go-parity-plan.md) |
 | Outlining loops | ✅ (`-outline N`) | ✅ (`--outline N`, off by default; large blocks and loops become methods of their own) |
 | Native code | the Go compiler's output shipped as assembly (gcasm), a direct-asm backend | precompiled with ReadyToRun / NativeAOT |
 | Parallel generation | ❌ | ✅ (function bodies generated in parallel) |

@@ -129,6 +129,13 @@ internal sealed class FunctionEmitter
         _code = _m.Bytes;
         _pos = f.BodyStart;
         _end = f.BodyEnd;
+        if (mod.Passes && Opt.Optimizer.Run(_m, funcIndex, f, mod.Inliner, mod.Options.StepBudget) is { } opt)
+        {
+            _code = opt.Code;
+            _pos = 0;
+            _end = opt.Code.Length;
+            _localTypes = [.. _type.Params, .. opt.Locals];
+        }
     }
 
     public string Emit()
@@ -213,7 +220,7 @@ internal sealed class FunctionEmitter
     /// at its entry and after each call, and writes them back before each call, return and throw
     /// (<see cref="StepSync"/>), so that a callee, a host function and the caller see them.
     /// </summary>
-    private const string StepLine = "if (--__sl < 0) __sl = m.__steps.Next(__sl);";
+    private const string StepLine = "if (--__sl < 0) __sl = m.__steps.Next(__sl, ref m.__stepsLeft);";
 
     private const string StepStore = "m.__stepsLeft = __sl;", StepLoad = "__sl = m.__stepsLeft;";
 
@@ -1135,6 +1142,10 @@ internal sealed class FunctionEmitter
         {
             case 0x00: Line("throw W.Unreachable();"); EnterUnreachable(); break;
             case 0x01: break;
+            case Opt.Inliner.StepOp:
+                // The step of a call the optimizer inlined (not a wasm instruction).
+                if (_mod.Options.StepBudget) Line(StepLine);
+                break;
             case 0x02: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Block, ps, rs, ref r); break; }
             case 0x03: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Loop, ps, rs, ref r); break; }
             case 0x04: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.If, ps, rs, ref r); break; }
@@ -1499,6 +1510,9 @@ internal sealed class FunctionEmitter
 
     private void DivRem(ValType t, bool signed, bool rem)
     {
+        // A divisor made of constants alone (a comparison of two constants, say) is a C# constant:
+        // dividing by it when it is zero does not compile, so it goes through a temp.
+        if (_stack[^1] is { IsConst: false, Refs.Length: 0 }) Materialize(_stack.Count - 1);
         var b = Pop();
         var a = Pop();
         string A = AsValue(a), B = AsValue(b);
@@ -1521,8 +1535,8 @@ internal sealed class FunctionEmitter
             string s = is32 ? "(int)" : "(long)";
             expr = $"{s}({u}{A} {(rem ? "%" : "/")} {u}{B})";
         }
-        // Division by a non-zero constant other than -1 cannot trap.
-        if (b.IsConst) PushPure(expr, t, Union(a.Refs, b.Refs));
+        // Division by a non-zero constant other than -1 cannot trap (a signed one by -1 overflows).
+        if (b.IsConst && !(signed && !rem && (B == "(-1)" || B == "(-1L)"))) PushPure(expr, t, Union(a.Refs, b.Refs));
         else PushEffect(expr, t);
     }
 

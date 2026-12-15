@@ -25,7 +25,39 @@ measured inside the guest, on x64.
 
 ## Generation-time optimization
 
-On by default (`--no-opt` turns them off), and judged by NativeAOT:
+On by default (`--no-opt` turns them off), and judged by NativeAOT.
+Before a function is written as C#, its wasm goes through a tree form
+(as Binaryen keeps one: an instruction's operands are its children,
+branches name their target) and back, with these passes, repeated until
+nothing changes:
+
+- **Leaf-function inlining** (wasm2go's `lower/inline.go`, with its
+  limits): a function with no call in its body, of at most 4 KiB of wasm,
+  whose size times its call sites stays under 128 KiB, is spliced into
+  its callers as a block, at most 64 KiB per caller. Its parameters and
+  locals become locals of the caller, shared by every inlined body, and
+  a `return` becomes a branch out of the block. Functions named in
+  `--table-calls` stay calls, and with `--step-budget` an inlined call
+  still takes its step. `--no-inline` turns it off.
+- **Constant and copy propagation, folding and branch folding**: facts
+  about locals (a constant, or a copy of another local) flow forward
+  through blocks, ifs and loops; integer instructions on constants are
+  folded with wasm's semantics (a division that traps is left alone),
+  `x + 0`, `x & -1`, `x != 0` of a comparison and the like are
+  simplified, and an `if`, `br_if`, `br_table` or `select` on a constant
+  keeps only the way it takes.
+- **Dead code**: code after an unconditional branch, writes of locals
+  nothing reads (the value stays if it has an effect), dropped pure
+  values, and blocks no branch targets (their statements move into the
+  enclosing block; loops stay under `--step-budget`, where each takes a
+  step).
+- **Local sharing**: the values the tree had to put into locals of their
+  own, and the locals of inlined bodies, share locals when their lives
+  do not overlap, so a large function stays within the locals the .NET
+  JIT tracks.
+
+A function with SIMD, exception handling, tail calls or several
+results is left as it is. Then, while the C# is written:
 
 - **Memory facts** (wasm2go's MemOpt): within straight-line code, a
   load of bytes that were just loaded or stored, at the same base,
@@ -43,20 +75,29 @@ On by default (`--no-opt` turns them off), and judged by NativeAOT:
   straight to a case when the local was just set to a constant, instead
   of through the switch.
 
-A Go program (`GOOS=wasip1`, Go 1.24) run in NativeAOT, x64, median of
-5 runs (`GO_SMOKE_BENCH=1 scripts/go-smoke.sh` runs a similar one, with
-native Go beside it):
+Common subexpressions are left to the .NET JIT, which removes them
+itself for pure expressions (it cannot for memory, hence the memory
+facts above). The passes are checked against the plain translation on
+random functions (`TreeOptimizerTests`), the spec tests, a Go program
+and the kernel.
+
+A Go program (`GOOS=wasip1`, Go 1.24) run in NativeAOT, x64, best of 5
+runs on a 4-core cloud VM (`GO_SMOKE_BENCH=1 scripts/go-smoke.sh` runs
+it, with native Go beside it):
 
 | Workload | `--no-opt` | default | Native Go |
 |---|---:|---:|---:|
-| `sort.Ints`, 300,000 | 49.2 ms | **39.3 ms** | 25 ms |
-| `encoding/json` round trip, 5,000 records | 49.2 ms | **40.4 ms** | 14 ms |
-| `compress/flate`, 1 MiB | 52.2 ms | **40.8 ms** | 26 ms |
-| `crypto/sha256`, 4 MiB | 27.1 ms | 26.2 ms | 2.7 ms |
-| map insert, 400,000 | 78.9 ms | 77.0 ms | 35 ms |
+| `sort.Ints`, 300,000 | 58.6 ms | **45.0 ms** | 28.9 ms |
+| `encoding/json` round trip, 5,000 records | 89.5 ms | **68.7 ms** | 20.5 ms |
+| `compress/flate`, 1 MiB | 96.2 ms | **70.0 ms** | 41.2 ms |
+| `crypto/sha256`, 4 MiB | 34.7 ms | 31.6 ms | 3.0 ms |
+| map insert, 400,000 | 114.3 ms | **91.7 ms** | 35.2 ms |
 
-The kernel above is C compiled by LLVM, which has already removed what
-these passes find: it runs the same with or without them.
+Go inlines its own small functions before it writes wasm, so inlining
+changes these by 1 to 3%. The kernel above is C compiled by LLVM: the
+memory facts and the folding find nothing left in it, but leaf
+inlining makes an interpreted shell loop with `sha256sum` of 32 MiB
+about 5% faster (16.8 s against 17.9 s, NativeAOT, mean of 3).
 
 ## Build time
 
