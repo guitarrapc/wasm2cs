@@ -167,7 +167,7 @@ internal sealed class FunctionEmitter
         }
         string mems = MemoryDeclarations();
         outSb.Append(mems);
-        if (_mod.Options.StepBudget) outSb.Append("            ").Append(StepLine).Append('\n');
+        if (_mod.Options.StepBudget) outSb.Append("            long __sl = m.__stepsLeft;\n            ").Append(StepLine).Append('\n');
         if (_regionCount > 0) outSb.Append("            ").Append(FrameName).Append(" f = default;\n");
         if (_delegateToCaller)
         {
@@ -195,8 +195,71 @@ internal sealed class FunctionEmitter
         return outSb.ToString();
     }
 
-    /// <summary>Takes a step (<see cref="TranslateOptions.StepBudget"/>).</summary>
-    private const string StepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
+    /// <summary>
+    /// Takes a step (<see cref="TranslateOptions.StepBudget"/>). A function keeps the steps left in
+    /// a local, which .NET can keep in a register through a loop: it reads them from the instance
+    /// at its entry and after each call, and writes them back before each call, return and throw
+    /// (<see cref="StepSync"/>), so that a callee, a host function and the caller see them.
+    /// </summary>
+    private const string StepLine = "if (--__sl < 0) __sl = m.__steps.Next(__sl);";
+
+    private const string StepStore = "m.__stepsLeft = __sl;", StepLoad = "__sl = m.__stepsLeft;";
+
+    /// <summary>
+    /// Has a statement of the function's body write the steps left back to the instance before it
+    /// where it may call or leave the function, and read them again after it where it may call.
+    /// Returns the statement, rewritten where the store or the reread has to go inside it.
+    /// </summary>
+    private string StepSync(string s, out bool reload)
+    {
+        reload = false;
+        string t = s.TrimStart();
+        if (t.StartsWith(StepLine, StringComparison.Ordinal) || t == StepStore || t == StepLoad) return s;
+        bool calls = MayCall(t);
+        bool leaves = HasWord(t, "return") || HasWord(t, "throw");
+        if (!calls && !leaves) return s;
+        if (t.StartsWith("case ", StringComparison.Ordinal) || t.StartsWith("default:", StringComparison.Ordinal))
+        {
+            // A `case n:` or `default:` label: the store goes after it.
+            int colon = s.IndexOf(':');
+            s = s[..(colon + 1)] + " " + StepStore + s[(colon + 1)..];
+        }
+        else if (!EndsWithLine(StepStore))
+        {
+            _sb.Append("            ").Append(StepStore).Append('\n');
+        }
+        // Calls are statements of their own (PushEffect): a condition or a switch has none.
+        if (calls && (t.EndsWith(';') || t.EndsWith('}')) && !t.StartsWith("return", StringComparison.Ordinal) && !t.StartsWith("throw", StringComparison.Ordinal))
+        {
+            reload = true;
+            // A conditional jump with a call in its condition rereads them on the jump too.
+            if (t.StartsWith("if (", StringComparison.Ordinal) && t.EndsWith(';') && s.LastIndexOf(") goto ", StringComparison.Ordinal) is int g and > 0)
+                s = s[..(g + 1)] + " { " + StepLoad + " " + s[(g + 2)..] + " }";
+        }
+        return s;
+    }
+
+    /// <summary>Whether the last line emitted is <paramref name="line"/>.</summary>
+    private bool EndsWithLine(string line)
+    {
+        int n = line.Length + 1;
+        if (_sb.Length < n || _sb[^1] != '\n') return false;
+        for (int i = 0; i < line.Length; i++)
+            if (_sb[_sb.Length - n + i] != line[i]) return false;
+        return true;
+    }
+
+    private static bool HasWord(string s, string word)
+    {
+        for (int i = s.IndexOf(word, StringComparison.Ordinal); i >= 0; i = s.IndexOf(word, i + 1, StringComparison.Ordinal))
+        {
+            bool before = i == 0 || !(char.IsAsciiLetterOrDigit(s[i - 1]) || s[i - 1] == '_' || s[i - 1] == '.');
+            int e = i + word.Length;
+            bool after = e == s.Length || !(char.IsAsciiLetterOrDigit(s[e]) || s[e] == '_');
+            if (before && after) return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// Whether a bounds-checked memory keeps its size in a local (<c>S</c>): one that is not shared,
@@ -377,7 +440,9 @@ internal sealed class FunctionEmitter
             _extra.Append("            ").Append(ModuleEmitter.CsType(t)).Append(' ').Append(v).Append(" = ")
                 .Append(copyInSet.Contains(v) ? "f." + v : ModuleEmitter.Zero(t)).Append(";\n");
         }
-        _extra.Append("            int rc;\n").Append(MemsMarker).Append(body).Append("        }\n    }\n");
+        _extra.Append("            int rc;\n");
+        if (_mod.Options.StepBudget) _extra.Append("            long __sl = m.__stepsLeft;\n");
+        _extra.Append(MemsMarker).Append(body).Append("        }\n    }\n");
 
         string code = "rc" + reg.Name[(reg.Name.LastIndexOf('_') + 2)..];
         if (store.Length > 0) Line(store.TrimEnd());
@@ -526,8 +591,14 @@ internal sealed class FunctionEmitter
 
     private void Line(string s)
     {
+        bool reload = false;
+        if (_mod.Options.StepBudget) s = StepSync(s, out reload);
         if (_mod.Options.Optimize) TrackFacts(s);
         _sb.Append("            ").Append(s).Append('\n');
+        if (reload) _sb.Append("            ").Append(StepLoad).Append('\n');
+        // At the start of a catch, the steps a callee took before it threw.
+        if (_mod.Options.StepBudget && s == "{" && _lastLine is { } last && last.StartsWith("catch ", StringComparison.Ordinal) && !last.EndsWith('}'))
+            _sb.Append("            ").Append(StepLoad).Append('\n');
         // After a call (which may grow a memory) and at the start of a catch, the sizes kept in
         // locals are reread.
         if (_mod.Options.BoundsChecks && _mod.Options.Optimize &&
