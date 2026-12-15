@@ -109,6 +109,11 @@ internal sealed class FunctionEmitter
         public bool FallsOut;             // a section of a legacy try reaches its end
         public bool DelegateTarget;       // a delegate sends exceptions here
         public List<(byte Kind, int Tag, Ctrl Target)>? Catches; // try_table
+        // A loop that starts with a br_table on a local (a dispatch loop): the local, the target of
+        // each index and the default.
+        public string? DispatchLocal;
+        public Ctrl[] DispatchTargets = [];
+        public Ctrl? DispatchDefault;
         public int TryId => int.Parse(Label.AsSpan(1), CultureInfo.InvariantCulture) + 1;
         public ValType[] BranchTypes => Kind == CtrlKind.Loop ? Params : Results;
     }
@@ -301,6 +306,8 @@ internal sealed class FunctionEmitter
         var outer = _sb;
         var sb = new StringBuilder();
         _sb = sb;
+        _facts.Clear();
+        _lastLine = null;
         _regions.Add(reg);
         _noOutlineAt = r.Position;
         Instr(ref r);
@@ -318,6 +325,8 @@ internal sealed class FunctionEmitter
         Line(SyncMarker + "return rc;");
         _regions.RemoveAt(_regions.Count - 1);
         _sb = outer;
+        _facts.Clear();
+        _lastLine = null;
 
         string body = sb.ToString();
         var vars = VarsIn(body);
@@ -486,7 +495,12 @@ internal sealed class FunctionEmitter
 
     // ------------------------------------------------------------------ emission helpers
 
-    private void Line(string s) => _sb.Append("            ").Append(s).Append('\n');
+    private void Line(string s)
+    {
+        if (_mod.Options.Optimize) TrackFacts(s);
+        _lastLine = s;
+        _sb.Append("            ").Append(s).Append('\n');
+    }
 
     private string NewLabel() => "L" + (_labels++).ToString(CultureInfo.InvariantCulture);
 
@@ -635,6 +649,16 @@ internal sealed class FunctionEmitter
 
     private string BranchCode(Ctrl target)
     {
+        if (_mod.Options.Optimize && ThreadedTarget(target) is { } direct)
+        {
+            // A jump to a dispatch loop with its local just set: straight to where it dispatches.
+            var at = _sb.Length;
+            if (_mod.Options.StepBudget) Line(StepLine); // the step of the loop it skips
+            Line("goto " + direct.Label + ";");
+            string jump = _sb.ToString(at, _sb.Length - at);
+            _sb.Length = at;
+            return jump;
+        }
         // Emits copies into a buffer so br_if can wrap them.
         var saved = _sb.Length;
         if (_regions.Count > 0 && _ctrls.IndexOf(target) < _regions[^1].Boundary)
@@ -664,6 +688,50 @@ internal sealed class FunctionEmitter
         string code = _sb.ToString(saved, _sb.Length - saved);
         _sb.Length = saved;
         return code;
+    }
+
+    private string? _lastLine;
+
+    /// <summary>
+    /// Records a loop whose body starts with a br_table on a local, past nothing but blocks: a
+    /// dispatch loop (Go's wasm makes one of every function, to resume it at any block). A jump to
+    /// it right after its local is set to a constant goes straight to the case's target instead
+    /// (<see cref="ThreadedTarget"/>), and skips the indirect jump of the switch.
+    /// </summary>
+    private void NoteDispatch(in Val index, uint[] depths, Ctrl defTarget)
+    {
+        if (!index.Expr.StartsWith('l') || !IsIdentifier(index.Expr) || index.Expr.AsSpan(1).IndexOfAnyExceptInRange('0', '9') >= 0) return;
+        int k = _ctrls.Count - 1;
+        while (k > 0 && _ctrls[k].Kind == CtrlKind.Block && !_ctrls[k].Targeted) k--;
+        var loop = _ctrls[k];
+        if (loop.Kind != CtrlKind.Loop || loop.Dead || loop.Params.Length != 0) return;
+        if (_lastLine != loop.Label + ":;" && !(_lastLine == StepLine && _mod.Options.StepBudget)) return;
+        bool Fits(Ctrl c) => c.Kind == CtrlKind.Block && c.Results.Length == 0 && _ctrls.IndexOf(c) > k;
+        var targets = new Ctrl[depths.Length];
+        for (int i = 0; i < depths.Length; i++)
+        {
+            targets[i] = Target(depths[i]);
+            if (!Fits(targets[i])) return;
+        }
+        if (!Fits(defTarget)) return;
+        loop.DispatchLocal = index.Expr;
+        loop.DispatchTargets = targets;
+        loop.DispatchDefault = defTarget;
+    }
+
+    /// <summary>Where a jump to a dispatch loop dispatches, when its local was just set to a constant.</summary>
+    private Ctrl? ThreadedTarget(Ctrl target)
+    {
+        if (target.DispatchLocal is not { } local || _lastLine is not { } last) return null;
+        // In the method the loop is in: its labels are not those of another.
+        if (_regions.Count > 0 && _ctrls.IndexOf(target) < _regions[^1].Boundary) return null;
+        if (!last.StartsWith(local, StringComparison.Ordinal) || !last.AsSpan(local.Length).StartsWith(" = ", StringComparison.Ordinal)) return null;
+        var value = last.AsSpan(local.Length + 3).TrimEnd(';');
+        if (!int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int k))
+        {
+            if (!(value.StartsWith("(") && value.EndsWith(")") && int.TryParse(value[1..^1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out k))) return null;
+        }
+        return (uint)k < (uint)target.DispatchTargets.Length ? target.DispatchTargets[k] : target.DispatchDefault;
     }
 
     private Ctrl Target(uint depth)
@@ -725,6 +793,7 @@ internal sealed class FunctionEmitter
         var index = Pop();
         var defTarget = Target(def);
         int arity = defTarget.BranchTypes.Length;
+        if (_mod.Options.Optimize) NoteDispatch(index, depths, defTarget);
         if (arity > 0)
         {
             // Put the values in their temps once rather than repeating their expressions per case.
@@ -1362,9 +1431,20 @@ internal sealed class FunctionEmitter
     {
         var (mem, offset) = MemArg(ref r);
         var a = Pop();
-        string expr = "*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size);
+        string baseExpr = AsValue(a);
+        string kind = (cast ?? "") + ptrType;
+        if (_mod.Options.Optimize && FindFact(mem, baseExpr, offset, size, kind) is { } known)
+        {
+            // The value is at hand: the address was just loaded or stored.
+            if (IsIdentifier(known)) PushPure(known, result, [known]);
+            else PushPure(known, result, [], isConst: true);
+            return;
+        }
+        string expr = "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size);
         if (cast != null) expr = cast + expr;
         PushEffect(expr, result);
+        // Not when the load overwrote a variable its address reads.
+        if (_mod.Options.Optimize && !Names(baseExpr, Peek().Expr)) AddFact(new MemFact(mem, baseExpr, offset, size, kind, Peek().Expr));
     }
 
     private void Store(ref WasmReader r, string ptrType, int size, string? cast)
@@ -1374,7 +1454,127 @@ internal sealed class FunctionEmitter
         var a = Pop();
         string val = AsValue(v);
         if (cast != null) val = cast + val;
-        Line("*(" + ptrType + "*)" + Address(mem, AsValue(a), offset, size) + " = " + val + ";");
+        string baseExpr = AsValue(a);
+        string line = "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size) + " = " + val + ";";
+        if (_mod.Options.Optimize) _store = (mem, baseExpr, offset, size);
+        Line(line);
+        // A full-width store of a value at hand: a load of the same width finds the value.
+        if (_mod.Options.Optimize && cast == null && (IsIdentifier(val) || IsLiteral(val)))
+            AddFact(new MemFact(mem, baseExpr, offset, size, ptrType, val));
+    }
+
+    // ------------------------------------------------------------------ memory facts
+
+    /// <summary>
+    /// What straight-line code knows to be in memory: the bytes [<see cref="Offset"/>,
+    /// <see cref="Offset"/> + <see cref="Size"/>) past <see cref="Base"/> in memory
+    /// <see cref="Mem"/> hold <see cref="Value"/>, read as <see cref="Kind"/> (cast and pointer type
+    /// of the load). Every label, call and memory operation other than a plain load or store forgets
+    /// them all (<see cref="TrackFacts"/>); a store forgets those it may overlap; a write of a
+    /// variable forgets those that name it.
+    /// </summary>
+    private sealed record MemFact(int Mem, string Base, ulong Offset, int Size, string Kind, string Value);
+
+    private readonly List<MemFact> _facts = [];
+    private (int Mem, string Base, ulong Offset, int Size)? _store;
+
+    private string? FindFact(int mem, string baseExpr, ulong offset, int size, string kind)
+    {
+        foreach (var f in _facts)
+            if (f.Mem == mem && f.Offset == offset && f.Size == size && f.Kind == kind && f.Base == baseExpr) return f.Value;
+        return null;
+    }
+
+    private void AddFact(MemFact fact)
+    {
+        // Only what a later load can name again: a base with no effect, and a value that stays put
+        // until one of the variables it names is written.
+        if (fact.Base.Length > 200 || !IsStableExpr(fact.Base)) return;
+        _facts.RemoveAll(f => f.Mem == fact.Mem && f.Base == fact.Base && f.Offset == fact.Offset && f.Size == fact.Size && f.Kind == fact.Kind);
+        _facts.Add(fact);
+        if (_facts.Count > 64) _facts.RemoveAt(0);
+    }
+
+    private static bool IsTemp(string s) =>
+        s.Length >= 2 && "ijfdrv".Contains(s[0]) && s.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0;
+
+    private static bool IsIdentifier(string s) =>
+        s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.AsSpan().IndexOfAnyExcept(IdentChars) < 0;
+
+    private static readonly System.Buffers.SearchValues<char> IdentChars =
+        System.Buffers.SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+
+    private static bool IsLiteral(string s) =>
+        s.Length > 0 && s.Length < 40 && (char.IsDigit(s[0]) || (s[0] == '(' && s.Length > 2 && s[1] == '-' && char.IsDigit(s[2]))) && !s.Contains('*') && !s.Contains('+');
+
+    /// <summary>An expression that reads only locals, temps and constants (no memory, no call, no global).</summary>
+    private static bool IsStableExpr(string s)
+    {
+        if (s.Contains('*') && s.Contains("*(")) return false;
+        if (s.Contains("m.") || s.Contains('[') || s.Contains("W.") || s.Contains("Unsafe")) return false;
+        return true;
+    }
+
+    /// <summary>Updates the memory facts for a statement about to be emitted.</summary>
+    private void TrackFacts(string s)
+    {
+        if (_store is { } st)
+        {
+            _store = null;
+            // A store forgets what it may overlap: everything at another base (whose address is
+            // unknown), and at the same base the overlapping bytes.
+            _facts.RemoveAll(f => f.Mem == st.Mem && (f.Base != st.Base || (f.Offset < st.Offset + (ulong)st.Size && st.Offset < f.Offset + (ulong)f.Size)));
+            return;
+        }
+        if (_facts.Count == 0) return;
+        if (s == StepLine) return; // the step budget touches no memory of the module
+        // `if (cond) goto L;` and `goto L;`: the code that follows is reached only from here.
+        if (s.StartsWith("goto ", StringComparison.Ordinal) ||
+            (s.StartsWith("if (", StringComparison.Ordinal) && s.EndsWith(';') && s.Contains(") goto L", StringComparison.Ordinal) && IsPureCode(s)))
+            return;
+        int eq = s.IndexOf(" = ", StringComparison.Ordinal);
+        if (eq > 0 && s.EndsWith(';') && IsIdentifier(s[..eq]) && IsPureCode(s.AsSpan(eq + 3)))
+        {
+            string name = s[..eq];
+            if (name.StartsWith('M') && name.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0) { _facts.Clear(); return; }
+            _facts.RemoveAll(f => Names(f.Base, name) || Names(f.Value, name));
+            return;
+        }
+        // A label, a call, a memory operation of another kind, a block of code: forget everything.
+        _facts.Clear();
+    }
+
+    /// <summary>Whether code (an expression or condition) has no effect on memory: no call, no store.</summary>
+    private static bool IsPureCode(ReadOnlySpan<char> s) =>
+        !HasCall(s) && !s.Contains("m.", StringComparison.Ordinal) &&
+        !s.Contains("W.", StringComparison.Ordinal) && !s.Contains("Atomics", StringComparison.Ordinal) &&
+        !s.Contains("Unsafe", StringComparison.Ordinal) && !s.Contains(" = ", StringComparison.Ordinal) &&
+        !s.Contains("++", StringComparison.Ordinal) && !s.Contains("--", StringComparison.Ordinal) &&
+        !s.Contains("Invoke", StringComparison.Ordinal) && !s.Contains('{');
+
+    /// <summary>Whether code calls something: a name right before a parenthesis (casts have none).</summary>
+    private static bool HasCall(ReadOnlySpan<char> s)
+    {
+        for (int i = s.IndexOf('('); i >= 0; )
+        {
+            if (i > 0 && IdentChars.Contains(s[i - 1]) && !s[..i].EndsWith("unchecked", StringComparison.Ordinal)) return true;
+            int next = s[(i + 1)..].IndexOf('(');
+            i = next < 0 ? -1 : i + 1 + next;
+        }
+        return false;
+    }
+
+    private static bool Names(string expr, string name)
+    {
+        int i = 0;
+        while ((i = expr.IndexOf(name, i, StringComparison.Ordinal)) >= 0)
+        {
+            bool before = i == 0 || !IdentChars.Contains(expr[i - 1]);
+            bool after = i + name.Length == expr.Length || !IdentChars.Contains(expr[i + name.Length]);
+            if (before && after) return true;
+            i += name.Length;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ atomics (threads)

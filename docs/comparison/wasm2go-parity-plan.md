@@ -85,7 +85,7 @@ A prototype that works without it:
 | 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (this PR) |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
-| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | planned |
+| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | 🟡 MemOpt within straight-line code and threaded dispatch loops (this PR); SSA passes not planned until a workload needs them |
 | 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (this PR) |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (#32) and under the JIT (this PR); Windows planned |
@@ -175,6 +175,33 @@ for it, chosen by measurement on the cs-linux benchmarks (shell loop,
 - Inlining small leaf functions.
 - For the JIT: outline cold regions of the 14 methods above instead of
   copying a frame in and out.
+
+Measured (NativeAOT, x64):
+
+- The kernel: 98% of the time is in `kw_run`'s dispatch loop, which is
+  sensitive to register allocation and code layout, not to redundant
+  work. Only 0.3% of its loads repeat one within straight-line code
+  (LLVM removed the rest), and a local step counter as wasm2go keeps
+  gave nothing. The passes below leave it unchanged.
+- A Go program (`GOOS=wasip1`): every function is a loop with a
+  `br_table` on the resume point at its top, and every Go jump goes
+  through it.
+
+Done:
+
+- Memory facts in `FunctionEmitter` (wasm2go's MemOpt, the same alias
+  rules: a store through another base may write anything, a store
+  through the same base forgets what it overlaps, calls and labels
+  forget everything). They drop 1.3% of the Go program's loads and
+  nothing measurable in time.
+- Threaded dispatch loops: `local.set $pc (i32.const k)` + `br $loop`
+  goes to case k's target directly, with the step of the loop counted
+  under `--step-budget`. 20 to 25% on `sort`, `encoding/json` and
+  `compress/flate`. See [Performance](../performance.md#generation-time-optimization).
+
+Not planned until a workload needs it: an SSA form with constant
+propagation, CSE and inlining; facts across labels (they need the
+control-flow graph).
 
 ### 6. Copy-on-write snapshots and fork
 

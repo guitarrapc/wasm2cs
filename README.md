@@ -70,7 +70,7 @@ it with the other wasm-to-Go translator.
 | Copy-on-write snapshots and forks | ✅ | ✅ `MemoryImage`, `LinearMemory.Fork()` (Linux; a copy elsewhere), WASI `fork` |
 | Large modules | ✅ automatic package chain | ✅ split files in one assembly, `--outline` |
 | Dead-code elimination | ✅ | ✅ |
-| Optimization passes at generation time | ✅ on SSA | 🟡 dead functions only; the rest is left to Roslyn and the .NET JIT/AOT |
+| Optimization passes at generation time | ✅ on SSA | 🟡 dead functions, MemOpt within straight-line code, threaded dispatch loops; no SSA, the rest is left to Roslyn and the .NET JIT/AOT |
 | SIMD | ✅ | ✅ |
 | Exception handling | legacy `try`/`catch` | ✅ legacy and `try_table`/`exnref` |
 | Threads and atomics | ✅ | ✅ |
