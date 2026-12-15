@@ -167,7 +167,19 @@ internal sealed class FunctionEmitter
         }
         string mems = MemoryDeclarations();
         outSb.Append(mems);
-        if (_mod.Options.StepBudget) outSb.Append("            long __sl = m.__stepsLeft;\n            ").Append(StepLine).Append('\n');
+        if (_mod.Options.StepBudget)
+        {
+            if (_sb.ToString().Contains(StepLine, StringComparison.Ordinal))
+            {
+                outSb.Append("            long __sl = m.__stepsLeft;\n            ").Append(StepLine).Append('\n');
+            }
+            else
+            {
+                // No loop: the one step at the entry, taken in the instance, and nothing to keep.
+                outSb.Append("            ").Append(InstanceStepLine).Append('\n');
+                DropStepSync();
+            }
+        }
         if (_regionCount > 0) outSb.Append("            ").Append(FrameName).Append(" f = default;\n");
         if (_delegateToCaller)
         {
@@ -204,6 +216,24 @@ internal sealed class FunctionEmitter
     private const string StepLine = "if (--__sl < 0) __sl = m.__steps.Next(__sl);";
 
     private const string StepStore = "m.__stepsLeft = __sl;", StepLoad = "__sl = m.__stepsLeft;";
+
+    /// <summary>The step of a function without loops, which keeps no local.</summary>
+    private const string InstanceStepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
+
+    /// <summary>Takes the writes and rereads of the local out of the body of a function without loops.</summary>
+    private void DropStepSync()
+    {
+        var lines = _sb.ToString().Split('\n');
+        var sb = new StringBuilder(_sb.Length);
+        foreach (var line in lines)
+        {
+            string t = line.Trim();
+            if (t == StepStore || t == StepLoad) continue;
+            sb.Append(line.Replace(" " + StepStore, "").Replace(StepLoad + " ", "")).Append('\n');
+        }
+        sb.Length--; // the split's last piece had no newline
+        _sb.Clear().Append(sb);
+    }
 
     /// <summary>
     /// Has a statement of the function's body write the steps left back to the instance before it
