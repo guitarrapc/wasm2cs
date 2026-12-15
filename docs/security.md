@@ -91,9 +91,10 @@ loop header.
 - **Deterministic**: the same calls with the same inputs take the same
   number of steps, unlike a timer.
 - **Cheap**: the code tests the count only where it takes a step; the
-  budget is drawn in slices of 65536 steps. Measured on unkernel's
-  Linux kernel in a NativeAOT build: about 10% on a shell loop, none
-  measurable on `sha256sum`.
+  budget is drawn in slices of 65536 steps, and a function with a loop
+  keeps the count in a local between calls. Measured on unkernel's
+  Linux kernel: about 5% on an interpreted shell loop under ReadyToRun
+  (10% before the local), none measurable on `sha256sum`.
 - **Not catchable by the guest**: the traps are `WasmTrap`, which wasm's
   `catch` does not catch.
 

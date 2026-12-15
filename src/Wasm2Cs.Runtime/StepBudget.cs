@@ -51,6 +51,17 @@ public sealed class StepBudget
         left = slice - 1;
     }
 
+    /// <summary>
+    /// <see cref="Out"/> for code that keeps the steps left in a local: takes <paramref name="left"/>
+    /// (below zero) and returns the steps left of the next slice, the step being taken drawn from it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public long Next(long left)
+    {
+        Out(ref left);
+        return left;
+    }
+
     /// <summary>The steps taken so far, given the instance's <c>__stepsLeft</c>. Exact when no code
     /// of the instance runs, and in a host function the code called.</summary>
     public ulong Steps(long left) => _taken + (ulong)(_slice - Math.Max(left, 0));
