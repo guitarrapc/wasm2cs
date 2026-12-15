@@ -41,6 +41,10 @@ public sealed class ModuleEmitter
 
     public Module Module { get; }
     public TranslateOptions Options { get; }
+    /// <summary>Whether function bodies go through the tree optimizer (<see cref="Opt.Optimizer"/>) first.</summary>
+    internal bool Passes => Options.Optimize;
+    /// <summary>The leaf-function inliner, made before the functions are emitted.</summary>
+    internal Opt.Inliner? Inliner { get; private set; }
     public string ClassName => Options.ClassName;
 
     public ModuleEmitter(Module module, TranslateOptions options)
@@ -276,6 +280,7 @@ public sealed class ModuleEmitter
         var result = new TranslationResult();
 
         // Function bodies, in parallel.
+        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget, TableCallSlots.Keys);
         int n = m.Functions.Count;
         var bodies = new string[n];
         var uses = new HashSet<int>[n];

@@ -79,6 +79,8 @@ public sealed class DeadCodeTests
     {
         options.Namespace = "Dce";
         options.ClassName = "M";
+        // Inlining leaves more functions without callers; these tests are about the roots.
+        options.Inline = false;
         var t = ModuleEmitter.Translate(Parser.Parse(s_module), options);
         var asm = Harness.CSharpCompiler.Compile("dce_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)));
         return (t, asm.GetType("Dce.M", throwOnError: true)!);

@@ -85,7 +85,7 @@ A prototype that works without it:
 | 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (this PR) |
 | 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | 🟡 covered checks left out within straight-line code (#45); size in locals (this PR); loop-entry checks planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
-| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | 🟡 MemOpt within straight-line code and threaded dispatch loops (this PR); SSA passes not planned until a workload needs them |
+| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | ✅ MemOpt within straight-line code and threaded dispatch loops; tree passes: leaf inlining, ConstProp/copy propagation, folding, BranchFold, DCE, local sharing (this PR) |
 | 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (this PR) |
 | 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
 | 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (#32) and under the JIT (this PR); Windows planned |
@@ -219,9 +219,27 @@ Done:
   under `--step-budget`. 20 to 25% on `sort`, `encoding/json` and
   `compress/flate`. See [Performance](../performance.md#generation-time-optimization).
 
-Not planned until a workload needs it: an SSA form with constant
-propagation, CSE and inlining; facts across labels (they need the
-control-flow graph).
+- Tree passes (`src/Wasm2Cs/Opt`): each function's wasm is read into a
+  tree (operands as children, branches naming their target), optimized
+  and written back as wasm, which `FunctionEmitter` translates as
+  before, so SIMD, exception handling, the step budget, outlining and
+  the bounds-check modes need nothing new. Passes: leaf-function
+  inlining with wasm2go's limits (4 KiB body, 128 KiB body x sites,
+  64 KiB per caller), constant and copy propagation over the structured
+  control flow, integer folding and simplification, branch folding,
+  unreachable code, dead stores, untargeted blocks, and local sharing
+  (interval colouring of the locals the tree and the inliner add; without
+  it a Go function went from 4 locals to 495 and ILC ran out of memory
+  on the outlined build). The kernel: about 5% on a shell loop with
+  `sha256sum` (inlining); the Go program: 1 to 3% (Go inlined already).
+  `TreeOptimizerTests` compares random functions with and without the
+  passes; it found four bugs of the passes and two of `FunctionEmitter`
+  (a divisor made of constants that C# folds to zero; a signed division
+  by -1 taken for pure) and one miscompile of the .NET 11.0.1 JIT itself
+  (inlining, in code generated without the passes).
+
+Not done: CSE (RyuJIT does it for pure expressions); facts across labels
+(they need the control-flow graph); non-leaf inlining.
 
 ### 6. Copy-on-write snapshots and fork
 

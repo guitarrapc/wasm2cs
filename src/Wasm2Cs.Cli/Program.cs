@@ -31,6 +31,7 @@ const string Usage = """
           --keep-dead-funcs       translate every function, also those nothing reaches
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
           --no-opt                skip the generation-time optimizations
+          --no-inline             do not inline small leaf functions into their callers
           --wasi                  also generate <class>.WasiImports, which implements the
                                   wasi_snapshot_preview1 imports with Wasm2Cs.Wasi
     """;
@@ -74,6 +75,7 @@ try
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
             case "--no-opt": options.Optimize = false; break;
+            case "--no-inline": options.Inline = false; break;
             case "--entry-exports":
                 {
                     var v = Next();

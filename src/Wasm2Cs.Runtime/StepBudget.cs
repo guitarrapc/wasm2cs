@@ -62,6 +62,19 @@ public sealed class StepBudget
         return left;
     }
 
+    /// <summary>
+    /// <see cref="Next(long)"/> that also leaves the instance's <c>__stepsLeft</c> (<paramref name="stored"/>)
+    /// spent, so that <see cref="Steps"/> is exact when the code stops here (the limit or an
+    /// interrupt); the code writes its local back before it returns or calls.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public long Next(long left, ref long stored)
+    {
+        stored = 0;
+        Out(ref left);
+        return left;
+    }
+
     /// <summary>The steps taken so far, given the instance's <c>__stepsLeft</c>. Exact when no code
     /// of the instance runs, and in a host function the code called.</summary>
     public ulong Steps(long left) => _taken + (ulong)(_slice - Math.Max(left, 0));

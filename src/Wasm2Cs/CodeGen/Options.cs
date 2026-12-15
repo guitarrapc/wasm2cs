@@ -89,9 +89,18 @@ public sealed class TranslateOptions
     /// label between) takes the value it already has, which the .NET JIT cannot do across the
     /// unsafe memory accesses. A jump to a loop that starts with a br_table on a local, right after
     /// the local is set to a constant, goes straight to the case's target. A bounds check that an
-    /// earlier one of the same address implies is left out. On by default.
+    /// earlier one of the same address implies is left out. Before that, each function goes
+    /// through the tree optimizer: constant and copy propagation, constant folding and
+    /// simplification, branch folding, removal of unreachable code, dead stores and unused blocks,
+    /// and the inlining of small leaf functions (<see cref="Inline"/>). On by default.
     /// </summary>
     public bool Optimize { get; set; } = true;
+
+    /// <summary>
+    /// With <see cref="Optimize"/>, splice small leaf functions (no call in their body) into their
+    /// callers, as wasm2go does. On by default.
+    /// </summary>
+    public bool Inline { get; set; } = true;
 
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;

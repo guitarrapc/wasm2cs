@@ -97,6 +97,12 @@ loop header.
   (10% before the local), none measurable on `sha256sum`.
 - **Not catchable by the guest**: the traps are `WasmTrap`, which wasm's
   `catch` does not catch.
+- **Exact at the limit**: after the step limit or an interrupt, `m.Steps`
+  is exact. After another trap it can leave out steps of the functions the
+  trap unwound, the ones that kept the count in a local.
+- **Inlining keeps the count**: a call that the optimizer inlines still
+  takes its step, and loops stay loops, so the count does not depend on
+  `--no-opt`.
 
 ```csharp
 m.SetStepLimit(10_000_000);
