@@ -100,6 +100,36 @@ public sealed class TreeOptimizerTests
         Assert.Equal(1, t.DeadFunctions);               // tiny has no caller left
     }
 
+    // (memory 1)
+    // (func (export "f") (param $p i32) (result i32) (local $x i32)
+    //   (local.set $x (i32.load offset=8 (local.get $p)))    ;; overwritten before any read
+    //   (local.set $x (i32.load offset=16 (local.get $p))) (local.get $x))
+    // (func (export "g") (param $n i32) (result i32) (local $s i32)
+    //   (local.set $s (i32.const 5))                         ;; read by the loop
+    //   (loop $l (local.set $s (i32.add (local.get $s) (i32.const 1)))
+    //     (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))) (local.get $s))
+    private static readonly byte[] s_overwritten =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x03, 0x03, 0x02, 0x00, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x09, 0x02, 0x01, 0x66, 0x00,
+        0x00, 0x01, 0x67, 0x00, 0x01, 0x0a, 0x34, 0x02, 0x14, 0x01, 0x01, 0x7f, 0x20, 0x00, 0x28, 0x02,
+        0x08, 0x21, 0x01, 0x20, 0x00, 0x28, 0x02, 0x10, 0x21, 0x01, 0x20, 0x01, 0x0b, 0x1d, 0x01, 0x01,
+        0x7f, 0x41, 0x05, 0x21, 0x01, 0x03, 0x40, 0x20, 0x01, 0x41, 0x01, 0x6a, 0x21, 0x01, 0x20, 0x00,
+        0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x20, 0x01, 0x0b,
+    ];
+
+    [Fact]
+    public void OverwrittenWritesAndTheirLoadsAreRemoved()
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_overwritten), new TranslateOptions { Namespace = "T", ClassName = "M" });
+        string src = string.Concat(t.Sources.Values);
+        Assert.DoesNotContain("8UL)", src);   // the overwritten load is gone
+        Assert.Contains("16UL)", src);
+        var inst = New(s_overwritten, optimize: true, stepBudget: false);
+        Assert.Equal(0, Run(inst, "f", [0]));
+        Assert.Equal(8, Run(inst, "g", [3])); // the write before the loop stays
+    }
+
     private static object Run(object inst, string name, object[] args)
     {
         var m = inst.GetType().GetMembers(BindingFlags.Public | BindingFlags.Instance).OfType<MethodInfo>()
