@@ -133,7 +133,7 @@ internal sealed class FunctionEmitter
         _code = _m.Bytes;
         _pos = f.BodyStart;
         _end = f.BodyEnd;
-        if (mod.Passes && Opt.Optimizer.Run(_m, funcIndex, f, mod.Inliner, mod.Options.StepBudget, mod.Options.BoundsChecks && mod.Options.ElideCoveredChecks) is { } opt)
+        if (mod.Passes && Opt.Optimizer.Run(_m, funcIndex, f, mod.Inliner, mod.Options.StepBudget, mod.Options.BoundsChecks && mod.Options.ElideCoveredChecks, mod.Returns) is { } opt)
         {
             _code = opt.Code;
             _pos = 0;

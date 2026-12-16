@@ -45,6 +45,8 @@ public sealed class ModuleEmitter
     internal bool Passes => Options.Optimize;
     /// <summary>The leaf-function inliner, made before the functions are emitted.</summary>
     internal Opt.Inliner? Inliner { get; private set; }
+    /// <summary>The functions known to return one constant (<see cref="Opt.Returns"/>).</summary>
+    internal Opt.Returns? Returns { get; private set; }
     public string ClassName => Options.ClassName;
 
     public ModuleEmitter(Module module, TranslateOptions options)
@@ -329,6 +331,7 @@ public sealed class ModuleEmitter
 
         // Function bodies, in parallel.
         if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget, TableCallSlots.Keys.Concat(Overrides.Keys));
+        if (Passes) Returns = new Opt.Returns(m, TableCallSlots.Keys.Concat(Overrides.Keys));
         int n = m.Functions.Count;
         var bodies = new string[n];
         var uses = new HashSet<int>[n];
