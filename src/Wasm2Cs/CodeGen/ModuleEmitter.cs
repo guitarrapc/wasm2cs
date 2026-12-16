@@ -76,8 +76,29 @@ public sealed class ModuleEmitter
         var slots = TableCalls.Apply(module, options.TableCalls);
         foreach (int f in overrides.Keys)
             if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Export}\" is also in the table calls");
-        return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides }.Run();
+        var outer = ResolveNames(module, options.OuterLoopSteps, "outer loop steps");
+        return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides, OuterLoopStepFuncs = outer }.Run();
     }
+
+    /// <summary>The functions <paramref name="names"/> name (in the name section, or exports), by index.</summary>
+    private static HashSet<int> ResolveNames(Module module, IReadOnlyList<string> names, string what)
+    {
+        var set = new HashSet<int>();
+        if (names.Count == 0) return set;
+        var byName = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (index, name) in module.FunctionNames) byName.TryAdd(name, index);
+        foreach (var e in module.Exports)
+            if (e.Kind == ExternalKind.Func) byName.TryAdd(e.Name, e.Index);
+        foreach (var n in names)
+        {
+            if (!byName.TryGetValue(n, out int f)) throw new WasmFormatException($"{what}: no function named {n}");
+            set.Add(f);
+        }
+        return set;
+    }
+
+    /// <summary>The functions whose nested loops take no step (<see cref="TranslateOptions.OuterLoopSteps"/>), by index.</summary>
+    internal IReadOnlySet<int> OuterLoopStepFuncs { get; private init; } = new HashSet<int>();
 
     /// <summary>The table 0 entry that direct calls to a function go through, by function index.</summary>
     internal IReadOnlyDictionary<int, int> TableCallSlots { get; private init; } = new Dictionary<int, int>();

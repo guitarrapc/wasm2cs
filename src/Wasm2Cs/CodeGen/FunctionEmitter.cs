@@ -25,6 +25,7 @@ internal sealed class FunctionEmitter
     private readonly ModuleEmitter _mod;
     private readonly Module _m;
     private readonly int _funcIndex;
+    private readonly bool _outerLoopSteps;
     private readonly FuncType _type;
     private readonly ValType[] _localTypes;
     private readonly byte[] _code;
@@ -112,6 +113,8 @@ internal sealed class FunctionEmitter
         // A loop that starts with a br_table on a local (a dispatch loop): the local, the target of
         // each index and the default.
         public string? DispatchLocal;
+        // A loop that takes no step (nested in another, TranslateOptions.OuterLoopSteps).
+        public bool NoStep;
         public Ctrl[] DispatchTargets = [];
         public Ctrl? DispatchDefault;
         public int TryId => int.Parse(Label.AsSpan(1), CultureInfo.InvariantCulture) + 1;
@@ -123,6 +126,7 @@ internal sealed class FunctionEmitter
         _mod = mod;
         _m = mod.Module;
         _funcIndex = funcIndex;
+        _outerLoopSteps = mod.OuterLoopStepFuncs.Contains(funcIndex);
         var f = _m.Functions[funcIndex - _m.ImportedFuncCount];
         _type = _m.Types[f.TypeIndex];
         _localTypes = [.. _type.Params, .. f.Locals];
@@ -810,7 +814,7 @@ internal sealed class FunctionEmitter
         {
             // A jump to a dispatch loop with its local just set: straight to where it dispatches.
             var at = _sb.Length;
-            if (_mod.Options.StepBudget) Line(StepLine); // the step of the loop it skips
+            if (_mod.Options.StepBudget && !target.NoStep) Line(StepLine); // the step of the loop it skips
             Line("goto " + direct.Label + ";");
             string jump = _sb.ToString(at, _sb.Length - at);
             _sb.Length = at;
@@ -1010,7 +1014,8 @@ internal sealed class FunctionEmitter
         if (kind == CtrlKind.Loop)
         {
             Line(c.Label + ":;");
-            if (_mod.Options.StepBudget) Line(StepLine);
+            c.NoStep = _outerLoopSteps && _ctrls.Exists(x => x.Kind == CtrlKind.Loop);
+            if (_mod.Options.StepBudget && !c.NoStep) Line(StepLine);
         }
         else if (kind is CtrlKind.Try or CtrlKind.TryTable)
         {
@@ -1556,7 +1561,10 @@ internal sealed class FunctionEmitter
         var c = Pop();
         var b = Pop();
         var a = Pop();
-        PushPure("(" + AsCond(c) + " ? " + AsValue(a) + " : " + AsValue(b) + ")", a.Type, Union(a.Refs, b.Refs, c.Refs));
+        // A statement of its own, not part of a larger expression: .NET's JIT spills every value
+        // an expression holds across a ?: into a temporary of the frame, and only turns a ?:
+        // that a local takes into a conditional move.
+        PushEffect("(" + AsCond(c) + " ? " + AsValue(a) + " : " + AsValue(b) + ")", a.Type);
     }
 
     private (int Mem, ulong Offset) MemArg(ref WasmReader r)
