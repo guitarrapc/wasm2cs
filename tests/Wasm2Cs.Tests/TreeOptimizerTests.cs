@@ -67,8 +67,10 @@ public sealed class TreeOptimizerTests
         var wasm = new Generator(seed, memory, grow, control).Module();
         // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
         bool checks = memory && seed % 3 == 0;
+        // A fifth of the seeds also move blocks and loops of the optimized build into methods of their own.
+        int outline = seed % 5 == 1 ? 40 : 0;
         var plain = New(wasm, optimize: false, stepBudget, checks);
-        var fast = New(wasm, optimize: true, stepBudget, checks);
+        var fast = New(wasm, optimize: true, stepBudget, checks, outline);
         var rng = new Random(seed * 7919);
         long[] interesting = [0, 1, -1, 2, 7, 31, 32, 63, 64, int.MinValue, int.MaxValue, uint.MaxValue, long.MinValue, long.MaxValue];
         long Arg() => rng.Next(3) == 0 ? interesting[rng.Next(interesting.Length)] : rng.NextInt64(long.MinValue, long.MaxValue);
@@ -203,9 +205,9 @@ public sealed class TreeOptimizerTests
 
     private static ulong Steps(object m) => (ulong)m.GetType().GetProperty("Steps")!.GetValue(m)!;
 
-    private static object New(byte[] wasm, bool optimize, bool stepBudget, bool boundsChecks = false)
+    private static object New(byte[] wasm, bool optimize, bool stepBudget, bool boundsChecks = false, int outline = 0)
     {
-        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget, BoundsChecks = boundsChecks });
+        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget, BoundsChecks = boundsChecks, OutlineThreshold = outline });
         // Optimized IL, as a build of the module would be: the .NET JIT's unoptimized code of some
         // of these functions throws NullReferenceException where it should not (seed 557).
         var asm = Harness.CSharpCompiler.Compile("tree_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)), optimize: true);
