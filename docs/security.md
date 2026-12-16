@@ -103,6 +103,14 @@ loop header.
 - **Inlining keeps the count**: a call that the optimizer inlines still
   takes its step, and loops stay loops, so the count does not depend on
   `--no-opt`.
+- **Inner loops can opt out**: `--outer-loop-steps f,...`
+  (`TranslateOptions.OuterLoopSteps`) takes no step in the loops of the
+  named functions that are nested in another of their loops; their outer
+  loops and entries still take theirs. Name only functions whose inner
+  loops always end, or an interrupt can wait for one. unkernel's CPU
+  emulator (`kw_run`) runs a loop over the instructions of a block
+  inside its loop over blocks: without the inner loop's step it runs 7
+  to 23% faster under NativeAOT.
 
 ```csharp
 m.SetStepLimit(10_000_000);

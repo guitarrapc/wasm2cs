@@ -65,6 +65,14 @@ nothing changes:
 A function with SIMD, exception handling, tail calls or several
 results is left as it is. Then, while the C# is written:
 
+- **Selects as statements**: a `select` becomes a statement that puts
+  its value in a temporary (`t = c ? a : b;`), never part of a larger
+  expression. The .NET JIT spills every value an expression holds
+  across a `?:` into a temporary of the frame, and turns into a
+  conditional move only a `?:` whose value a local takes. In unkernel's
+  CPU emulator (the flags of `adds`, `subs` and the like) the frame
+  shrank from 0x778 to 0x528 bytes and a shell loop ran 4 to 9% faster.
+
 - **Memory facts** (wasm2go's MemOpt): within straight-line code, a
   load of bytes that were just loaded or stored, at the same base,
   offset and width, takes the value it already has. A store through

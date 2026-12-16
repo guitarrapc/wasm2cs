@@ -81,9 +81,44 @@ public sealed class StepBudgetTests
         Assert.DoesNotContain("__steps", string.Concat(t.Sources.Values));
     }
 
-    private static object New(bool outline)
+    // (func (export "nest") (param $n i32) (param $m i32) (result i32): a loop of $n passes, each
+    //   running an inner loop of $m passes; returns n*m. Steps: 1 (entry) + n + 1 (outer header)
+    //   + n * (m + 1) (inner header), or without the inner loop's: n + 2.
+    private static readonly byte[] s_nested =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+        0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x08, 0x01, 0x04, 0x6e, 0x65, 0x73, 0x74, 0x00, 0x00, 0x0a,
+        0x3b, 0x01, 0x39, 0x01, 0x02, 0x7f, 0x02, 0x40, 0x03, 0x40, 0x20, 0x00, 0x45, 0x0d, 0x01, 0x20,
+        0x01, 0x21, 0x03, 0x02, 0x40, 0x03, 0x40, 0x20, 0x03, 0x45, 0x0d, 0x01, 0x20, 0x02, 0x41, 0x01,
+        0x6a, 0x21, 0x02, 0x20, 0x03, 0x41, 0x01, 0x6b, 0x21, 0x03, 0x0c, 0x00, 0x0b, 0x0b, 0x20, 0x00,
+        0x41, 0x01, 0x6b, 0x21, 0x00, 0x0c, 0x00, 0x0b, 0x0b, 0x20, 0x02, 0x0b,
+    ];
+
+    [Theory]
+    [InlineData(false, false, 1UL + 4 + 1 + 4 * (5 + 1))]
+    [InlineData(true, false, 4UL + 2)]
+    [InlineData(true, true, 4UL + 2)]
+    public void OuterLoopStepsLeaveOutNestedLoops(bool outerOnly, bool outline, ulong steps)
     {
-        var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M", StepBudget = true, OutlineThreshold = outline ? 1 : 0 });
+        var m = New(outline, s_nested, outerOnly ? ["nest"] : []);
+        Assert.Equal(20, (int)Invoke(m, "nest", 4, 5)!);
+        Assert.Equal(steps, Steps(m));
+    }
+
+    [Fact]
+    public void OuterLoopStepsNeedAKnownFunction()
+    {
+        var e = Assert.Throws<WasmFormatException>(() => ModuleEmitter.Translate(Parser.Parse(s_nested),
+            new TranslateOptions { Namespace = "S", ClassName = "M", StepBudget = true, OuterLoopSteps = ["nope"] }));
+        Assert.Contains("nope", e.Message);
+    }
+
+    private static object New(bool outline, byte[]? module = null, string[]? outerLoopSteps = null)
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(module ?? s_module), new TranslateOptions
+        {
+            Namespace = "S", ClassName = "M", StepBudget = true, OutlineThreshold = outline ? 1 : 0, OuterLoopSteps = outerLoopSteps ?? [],
+        });
         var asm = Harness.CSharpCompiler.Compile("steps_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)));
         var type = asm.GetType("S.M", throwOnError: true)!;
         return Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!;

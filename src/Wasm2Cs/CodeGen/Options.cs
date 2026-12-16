@@ -84,6 +84,16 @@ public sealed class TranslateOptions
     public bool StepBudget { get; set; }
 
     /// <summary>
+    /// With <see cref="StepBudget"/>, functions (by name in the name section, or exported name)
+    /// whose loops take a step only when no other loop of the function holds them: a loop nested
+    /// in another takes none. For a function whose inner loops always end (an interpreter's loop
+    /// over the instructions of a block, inside its loop over blocks), whose hottest loop then
+    /// skips the count. The outer loops and the function's entry still take theirs, so the host
+    /// still notices an <c>Interrupt</c> there. Empty by default.
+    /// </summary>
+    public IReadOnlyList<string> OuterLoopSteps { get; set; } = [];
+
+    /// <summary>
     /// Run the generation-time optimizations. Within straight-line code, a load of an address that
     /// was just loaded or stored (same base, offset and width, no store that may alias, call or
     /// label between) takes the value it already has, which the .NET JIT cannot do across the
