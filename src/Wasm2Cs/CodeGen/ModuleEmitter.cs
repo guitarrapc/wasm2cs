@@ -177,6 +177,27 @@ public sealed class ModuleEmitter
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The fixed id of a signature that <c>TypeRegistry.Encode</c> gives at run time (the same
+    /// encoding), or 0: a constant, so that call_indirect compares with an immediate instead of
+    /// reading a static field (and, under NativeAOT, checking that the class is initialized).
+    /// </summary>
+    public static int TypeIdCode(string signature)
+    {
+        int sep = signature.IndexOf('_');
+        if (sep < 0 || signature.Length - 1 > 8 || sep > 15 || signature.Length - 1 - sep > 3) return 0;
+        int id = 1 << 30 | (signature.Length - 1 - sep) << 28 | sep << 24, shift = 0;
+        foreach (char c in signature)
+        {
+            if (c == '_') continue;
+            int code = "ilfdvrxe".IndexOf(c);
+            if (code < 0) return 0;
+            id |= code << shift;
+            shift += 3;
+        }
+        return id;
+    }
+
     private static char TypeChar(ValType t) => t switch
     {
         ValType.I32 => 'i',
@@ -943,7 +964,9 @@ public sealed class ModuleEmitter
 
         // ---- type ids ----
         foreach (var (t, field) in _typeIds.OrderBy(kv => kv.Value, StringComparer.Ordinal))
-            sb.Append($"    internal static readonly int {field} = TypeRegistry.Get(\"{Signature(t)}\");\n");
+            sb.Append(TypeIdCode(Signature(t)) is int id and not 0
+                ? $"    internal const int {field} = {id}; // TypeRegistry.Get(\"{Signature(t)}\")\n"
+                : $"    internal static readonly int {field} = TypeRegistry.Get(\"{Signature(t)}\");\n");
 
         sb.Append("}\n");
         return sb.ToString();
