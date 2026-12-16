@@ -27,6 +27,11 @@ public sealed class TreeOptimizerTests
     [InlineData(63, true)]
     [InlineData(109, false)]
     [InlineData(557, false)]
+    // .NET 11's JIT folding a rotate of constants into an int it takes for non-negative (the
+    // unoptimized output was wrong; rotates are written as shifts now): 1139, 4306, 4924.
+    [InlineData(1139, false)]
+    [InlineData(4306, true)]
+    [InlineData(4924, true)]
     [InlineData(3020, true)]
     [InlineData(3029, false)]
     public void RandomFunctionsGiveTheSameResults(int seed, bool stepBudget)
