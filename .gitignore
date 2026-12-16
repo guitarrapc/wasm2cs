@@ -8,3 +8,5 @@ artifacts/
 .cache/
 tests/Wasm2Cs.AotSmoke/Generated/
 tests/Wasm2Cs.GoSmoke/Generated/
+tests/Wasm2Cs.RustSmoke/Generated/
+tests/Wasm2Cs.RustSmoke/guest/target/
