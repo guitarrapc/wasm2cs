@@ -586,7 +586,7 @@ public sealed class ModuleEmitter
             else sb.Append($"    internal {CsType(gt.Type)} G{i};\n");
         }
         for (int i = 0; i < m.TotalTagCount; i++) sb.Append($"    internal readonly Tag Tag{i};\n");
-        for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal byte[]? D{i};\n");
+        for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal ReadOnlyMemory<byte> D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
         if (Options.StepBudget)
@@ -671,7 +671,10 @@ public sealed class ModuleEmitter
         }
         // Segments.
         bool hasData = m.Datas.Count > 0;
-        if (hasData) sb.Append("        byte[] data = __Data();\n");
+        // A resumed instance writes no active segment: it reads the blob only for passive ones.
+        if (hasData) sb.Append(m.Datas.Any(d => d.Mode != SegmentMode.Active)
+            ? "        byte[] data = __Data();\n"
+            : "        byte[] data = init == InstanceInit.Full ? __Data() : null!;\n");
         for (int i = 0; i < m.Elems.Count; i++)
         {
             var e = m.Elems[i];
@@ -703,7 +706,7 @@ public sealed class ModuleEmitter
                     ? $"W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
                     : $"W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
             else
-                sb.Append($"        D{i} = {span}.ToArray();\n");
+                sb.Append($"        D{i} = data.AsMemory({segOffsets[i]}, {d.DataLength});\n");
         }
         if (CanFork && m.Datas.Count > 0)
         {
@@ -730,17 +733,37 @@ public sealed class ModuleEmitter
         if (hasData)
         {
             var bytes = blob.ToArray();
-            if (Options.DataMode == DataMode.Resource)
+            // The segments' bytes, one blob: instances made at the same time share it (passive
+            // segments are slices of it), and it goes once no instance holds a segment of it.
+            sb.Append("    private static readonly WeakReference<byte[]?> __data = new(null);\n\n");
+            sb.Append("    private static byte[] __Data()\n    {\n");
+            sb.Append("        lock (__data)\n        {\n");
+            sb.Append("            if (__data.TryGetTarget(out var cached) && cached != null) return cached;\n");
+            sb.Append("            var b = __LoadData();\n            __data.SetTarget(b);\n            return b;\n        }\n    }\n\n");
+            if (Options.DataMode is DataMode.Resource or DataMode.CompressedResource)
             {
-                string res = $"{C}.data.bin";
-                result.Binaries[res] = bytes;
-                sb.Append($"    private static byte[] __Data()\n    {{\n");
+                bool deflate = Options.DataMode == DataMode.CompressedResource;
+                string res = deflate ? $"{C}.data.deflate" : $"{C}.data.bin";
+                if (deflate)
+                {
+                    var z = new MemoryStream();
+                    using (var ds = new System.IO.Compression.DeflateStream(z, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                        ds.Write(bytes);
+                    result.Binaries[res] = z.ToArray();
+                }
+                else result.Binaries[res] = bytes;
+                sb.Append($"    private static byte[] __LoadData()\n    {{\n");
                 sb.Append($"        using var s = typeof({C}).Assembly.GetManifestResourceStream(\"{res}\") ?? throw new InvalidOperationException(\"embedded resource {res} is missing\");\n");
-                sb.Append("        var b = new byte[s.Length];\n        s.ReadExactly(b);\n        return b;\n    }\n\n");
+                if (deflate)
+                {
+                    sb.Append($"        using var z = new System.IO.Compression.DeflateStream(s, System.IO.Compression.CompressionMode.Decompress);\n");
+                    sb.Append($"        var b = new byte[{bytes.Length}];\n        z.ReadExactly(b);\n        return b;\n    }}\n\n");
+                }
+                else sb.Append("        var b = new byte[s.Length];\n        s.ReadExactly(b);\n        return b;\n    }\n\n");
             }
             else
             {
-                sb.Append("    private static byte[] __Data() => Convert.FromBase64String(\n");
+                sb.Append("    private static byte[] __LoadData() => Convert.FromBase64String(\n");
                 string b64 = Convert.ToBase64String(bytes);
                 const int chunk = 4096;
                 for (int i = 0; i < b64.Length; i += chunk)

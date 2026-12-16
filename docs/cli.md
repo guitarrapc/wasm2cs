@@ -17,7 +17,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `-o`, `--output` | Output directory (required): `{Class}.cs`, plus `{Class}.Functions{N}.cs` parts for a large module. |
 | `-n`, `--namespace` | Namespace of the generated code (default: `Wasm`). |
 | `-c`, `--class` | Name of the generated class (default: `Module`). |
-| `--data` | Where data segments go: `inline` (base64 in the source, the default) or `resource` (`{Class}.data.bin`, to embed with that `LogicalName`). |
+| `--data` | Where data segments go: `inline` (base64 in the source, the default), `resource` (`{Class}.data.bin`, to embed with that `LogicalName`) or `resource-deflate` (the same bytes deflate-compressed, `{Class}.data.deflate`, decompressed when an instance first needs them). Instances made at the same time share one copy of the bytes: passive segments are slices of it. |
 | `--custom-section` | `<name>=<file>`: also write the custom section `<name>` to `<file>`. |
 | `--internal` | Make the generated types internal. |
 | `--no-names` | Do not use the name section for method names. |

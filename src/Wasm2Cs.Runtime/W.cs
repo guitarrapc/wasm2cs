@@ -231,6 +231,14 @@ public static unsafe class W
             Buffer.MemoryCopy(p, mem.Base + dst, n, n);
     }
 
+    /// <summary>memory.init from a data segment (empty once dropped).</summary>
+    public static void Init(LinearMemory mem, ulong dst, ReadOnlyMemory<byte> data, uint src, uint n)
+    {
+        if ((ulong)src + n > (ulong)data.Length || !InBounds(dst, n, mem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
+        if (n == 0) return;
+        data.Span.Slice((int)src, (int)n).CopyTo(new Span<byte>(mem.Base + dst, (int)n));
+    }
+
     /// <summary>Writes an active data segment at instantiation.</summary>
     public static void InitActive(LinearMemory mem, ulong dst, ReadOnlySpan<byte> data)
     {

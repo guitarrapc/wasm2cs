@@ -2637,7 +2637,7 @@ internal sealed class FunctionEmitter
                     Line($"W.Init(m.Mem{mem}, {AddrCast(mem)}{AsValue(d)}, m.D{seg}, (uint){AsValue(s)}, (uint){AsValue(n)});");
                     break;
                 }
-            case 9: { int seg = (int)r.ReadU32(); Line($"m.D{seg} = null;"); break; }
+            case 9: { int seg = (int)r.ReadU32(); Line($"m.D{seg} = default;"); break; }
             case 10:
                 {
                     int dm = (int)r.ReadU32();

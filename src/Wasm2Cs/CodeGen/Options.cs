@@ -10,6 +10,12 @@ public enum DataMode
     /// resource of that logical name.
     /// </summary>
     Resource,
+
+    /// <summary>
+    /// <see cref="Resource"/>, deflate-compressed: <c>{ClassName}.data.deflate</c>, decompressed
+    /// when an instance first needs it.
+    /// </summary>
+    CompressedResource,
 }
 
 public sealed class TranslateOptions

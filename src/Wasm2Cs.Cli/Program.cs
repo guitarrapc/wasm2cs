@@ -13,9 +13,11 @@ const string Usage = """
                                   default wasm32 memories are guarded reservations,
                                   whose faults are traps on 64-bit Linux, macOS and
                                   Windows
-          --data <inline|resource>
+          --data <inline|resource|resource-deflate>
                                   where data segments go (default: inline); resource writes
-                                  <class>.data.bin, to embed with that LogicalName
+                                  <class>.data.bin, to embed with that LogicalName;
+                                  resource-deflate writes it deflate-compressed as
+                                  <class>.data.deflate
           --custom-section <name>=<file>
                                   also write the custom section <name> to <file>
           --internal              make the generated types internal
@@ -59,6 +61,7 @@ try
                 {
                     "inline" => DataMode.Inline,
                     "resource" => DataMode.Resource,
+                    "resource-deflate" => DataMode.CompressedResource,
                     var v => throw new ArgumentException($"unknown data mode {v}"),
                 };
                 break;
