@@ -1,0 +1,73 @@
+using System.Reflection;
+using Wasm2Cs.CodeGen;
+using Wasm2Cs.Runtime;
+using Wasm2Cs.Wasm;
+using Xunit;
+
+namespace Wasm2Cs.Tests;
+
+/// <summary>
+/// A call of a function that returns one constant whenever it returns (Go's panic functions) leaves
+/// that constant, so the caller's test of the result folds; functions with other ways out keep theirs.
+/// </summary>
+public sealed class ConstantReturnTests
+{
+    // tests/Wasm2Cs.Tests/ConstantReturnTests.wat (wat2wasm 1.0.34)
+    private static readonly byte[] s_module =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x60, 0x00, 0x01, 0x7f, 0x03, 0x08, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x06, 0x06,
+        0x01, 0x7f, 0x01, 0x41, 0x00, 0x0b, 0x07, 0x21, 0x04, 0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x72,
+        0x00, 0x03, 0x05, 0x6d, 0x69, 0x78, 0x65, 0x64, 0x00, 0x04, 0x04, 0x62, 0x72, 0x69, 0x66, 0x00,
+        0x05, 0x05, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x00, 0x06, 0x0a, 0x6a, 0x07, 0x1f, 0x00, 0x23, 0x00,
+        0x41, 0x01, 0x6a, 0x24, 0x00, 0x20, 0x00, 0x41, 0x02, 0x46, 0x04, 0x40, 0x41, 0x01, 0x0c, 0x01,
+        0x0b, 0x20, 0x00, 0x04, 0x40, 0x41, 0x01, 0x0f, 0x0b, 0x41, 0x01, 0x0b, 0x0c, 0x00, 0x20, 0x00,
+        0x04, 0x40, 0x41, 0x01, 0x0f, 0x0b, 0x41, 0x00, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x41, 0x01, 0x0d,
+        0x00, 0x1a, 0x41, 0x01, 0x0b, 0x14, 0x01, 0x01, 0x7f, 0x20, 0x00, 0x10, 0x00, 0x21, 0x01, 0x20,
+        0x01, 0x04, 0x40, 0x41, 0x07, 0x0f, 0x0b, 0x41, 0x03, 0x0b, 0x0e, 0x00, 0x20, 0x00, 0x10, 0x01,
+        0x04, 0x7f, 0x41, 0x07, 0x05, 0x41, 0x03, 0x0b, 0x0b, 0x06, 0x00, 0x20, 0x00, 0x10, 0x02, 0x0b,
+        0x04, 0x00, 0x23, 0x00, 0x0b,
+    ];
+
+    public static TheoryData<bool> Both => new() { false, true };
+
+    [Theory]
+    [MemberData(nameof(Both))]
+    public void ResultsMatchThePlainTranslation(bool optimize)
+    {
+        var (m, _) = New(optimize);
+        for (int x = 0; x < 3; x++) Assert.Equal(7, (int)Invoke(m, "caller", x)!);
+        Assert.Equal(3, (int)Invoke(m, "count")!);
+        Assert.Equal(3, (int)Invoke(m, "mixed", 0)!);
+        Assert.Equal(7, (int)Invoke(m, "mixed", 1)!);
+        Assert.Equal(5, (int)Invoke(m, "brif", 5)!);
+        Assert.Equal(0, (int)Invoke(m, "brif", 0)!);
+    }
+
+    [Fact]
+    public void TheOtherPathIsRemoved()
+    {
+        var (_, plain) = New(false);
+        var (_, opt) = New(true);
+        Assert.Contains("return 3;", plain);
+        // Only "mixed" still has its 3 (as a value, not a return).
+        Assert.DoesNotContain("return 3;", opt);
+        Assert.Contains("3", opt);
+    }
+
+    private static (object Instance, string Source) New(bool optimize)
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M", Optimize = optimize });
+        var asm = Harness.CSharpCompiler.Compile("cret_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)));
+        var type = asm.GetType("S.M", throwOnError: true)!;
+        return (Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!, string.Concat(t.Sources.Values));
+    }
+
+    private static object? Invoke(object inst, string name, params object[] args)
+    {
+        var m = inst.GetType().GetMembers(BindingFlags.Public | BindingFlags.Instance).OfType<MethodInfo>()
+            .First(m => m.GetCustomAttribute<WasmExportAttribute>()?.Name == name);
+        try { return m.Invoke(inst, args); }
+        catch (TargetInvocationException e) { throw e.InnerException!; }
+    }
+}

@@ -8,7 +8,7 @@ namespace Wasm2Cs.Opt;
 internal static class Optimizer
 {
     /// <summary>The optimized body and locals (beyond the parameters) of a function, or null to keep it.</summary>
-    public static (byte[] Code, ValType[] Locals)? Run(Module m, int funcIndex, Function f, Inliner? inliner, bool steps, bool boundsChecks = false)
+    public static (byte[] Code, ValType[] Locals)? Run(Module m, int funcIndex, Function f, Inliner? inliner, bool steps, bool boundsChecks = false, Returns? returns = null)
     {
         FuncIr ir;
         try
@@ -20,6 +20,7 @@ internal static class Optimizer
             return null;
         }
         inliner?.Run(ir);
+        returns?.Run(ir);
         // Until nothing changes (a cap guards against passes undoing each other).
         for (int i = 0; i < 8; i++)
         {
