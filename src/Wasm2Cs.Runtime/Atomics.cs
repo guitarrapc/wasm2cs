@@ -99,7 +99,7 @@ public static unsafe class Atomics
     // ---- wait and notify ----
 
     /// <summary>A thread blocked in a wait. It sleeps on its own monitor, so a notify wakes only the threads it names.</summary>
-    private sealed class Waiter(nint address)
+    internal sealed class Waiter(nint address)
     {
         public readonly nint Address = address;
         public bool Woken;
@@ -128,6 +128,26 @@ public static unsafe class Atomics
     }
 
     /// <summary>
+    /// memory.atomic.wait32 of code translated with a step budget: <see cref="Wait32(LinearMemory, byte*, int, long)"/>
+    /// that is also a point where <paramref name="steps"/>' <see cref="StepBudget.Interrupt"/> is noticed. An
+    /// interrupt before the wait or during it (which ends the wait) stops the code with
+    /// <see cref="WasmTrap.Interrupted"/>, so a thread parked in a guest's wait leaves at once rather than after
+    /// a slice of steps it might never take.
+    /// </summary>
+    public static int Wait32(LinearMemory mem, byte* p, int expected, long timeoutNs, StepBudget steps)
+    {
+        if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        return Wait(p, timeoutNs, () => Volatile.Read(ref *(int*)p) == expected, steps);
+    }
+
+    /// <summary>memory.atomic.wait64 of code translated with a step budget (see <see cref="Wait32(LinearMemory, byte*, int, long, StepBudget)"/>).</summary>
+    public static int Wait64(LinearMemory mem, byte* p, long expected, long timeoutNs, StepBudget steps)
+    {
+        if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        return Wait(p, timeoutNs, () => Volatile.Read(ref *(long*)p) == expected, steps);
+    }
+
+    /// <summary>
     /// Waits on the address <paramref name="p"/> of a shared memory as a guest's wait does, for an embedder's
     /// thread: while <paramref name="keepWaiting"/> holds, until a notify of that address (a guest's
     /// memory.atomic.notify or <see cref="Notify"/>) or the timeout (negative: none). The condition is checked once,
@@ -145,11 +165,35 @@ public static unsafe class Atomics
         return Wait(p, timeoutNs, keepWaiting);
     }
 
-    private static int Wait(byte* p, long timeoutNs, Func<bool> equal)
+    private static int Wait(byte* p, long timeoutNs, Func<bool> equal, StepBudget steps)
     {
+        steps.ThrowIfInterrupted();
         var w = new Waiter((nint)p);
+        steps.Park(w);
+        try
+        {
+            // An interrupt that came before Park saw no waiter: it is seen here, before the thread blocks.
+            if (steps.Interrupting)
+            {
+                Cancel(w);
+                return 0;
+            }
+            return Wait(w, timeoutNs, equal);
+        }
+        finally
+        {
+            steps.Park(null);
+            steps.ThrowIfInterrupted();
+        }
+    }
+
+    private static int Wait(byte* p, long timeoutNs, Func<bool> equal) => Wait(new Waiter((nint)p), timeoutNs, equal);
+
+    private static int Wait(Waiter w, long timeoutNs, Func<bool> equal)
+    {
         lock (s_lock)
         {
+            if (w.Woken) return 0;
             if (!s_waiters.TryGetValue(w.Address, out var list)) s_waiters[w.Address] = list = [];
             list.Add(w);
             Interlocked.Increment(ref s_count);
@@ -239,6 +283,18 @@ public static unsafe class Atomics
         }
         foreach (var w in woken) Wake(w);
         return woken.Count;
+    }
+
+    /// <summary>Ends <paramref name="w"/>'s wait as a notify would, whether it is registered yet or not.</summary>
+    internal static void Cancel(Waiter w)
+    {
+        lock (s_lock)
+        {
+            if (w.Woken) return;
+            if (s_waiters.TryGetValue(w.Address, out var list) && list.Contains(w)) Remove(w);
+            w.Woken = true;
+        }
+        Wake(w);
     }
 
     private static void Wake(Waiter w)

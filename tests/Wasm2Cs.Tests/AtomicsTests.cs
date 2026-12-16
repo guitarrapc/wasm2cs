@@ -28,6 +28,57 @@ public sealed unsafe class AtomicsTests
     }
 
     [Fact]
+    public void InterruptEndsAWaitOfItsBudget()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* p = mem.Base + 64;
+        var steps = new StepBudget();
+        var other = new StepBudget();
+        string? trap = null;
+        var waiter = new Thread(() =>
+        {
+            try { Atomics.Wait32(mem, p, 0, -1, steps); }
+            catch (WasmTrap e) { trap = e.Message; }
+        });
+        waiter.Start();
+        Thread.Sleep(50);
+        other.Interrupt(); // another instance's budget: the wait goes on
+        Assert.False(waiter.Join(TimeSpan.FromMilliseconds(100)));
+        steps.Interrupt();
+        Assert.True(waiter.Join(TimeSpan.FromSeconds(10)), "the interrupt did not end the wait");
+        Assert.Equal(WasmTrap.Interrupted, trap);
+        // Nothing stays registered: a notify finds no waiter.
+        Assert.Equal(0, Atomics.Notify(mem, p, 1));
+        // Consumed by the stop: the next wait waits.
+        Assert.Equal(2, Atomics.Wait32(mem, p, 0, 1_000_000, steps));
+    }
+
+    [Fact]
+    public void InterruptBeforeAWaitStopsAtIt()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        var steps = new StepBudget();
+        steps.Interrupt();
+        Assert.Equal(WasmTrap.Interrupted, Assert.Throws<WasmTrap>(() => Atomics.Wait64(mem, mem.Base, 0, -1, steps)).Message);
+        Assert.Equal(1, Atomics.Wait64(mem, mem.Base, 5, -1, steps));
+    }
+
+    [Fact]
+    public void ABudgetedWaitIsWokenByNotify()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* p = mem.Base + 8;
+        var steps = new StepBudget();
+        int result = -1;
+        var waiter = new Thread(() => result = Atomics.Wait32(mem, p, 0, -1, steps));
+        waiter.Start();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Atomics.Notify(mem, p, 1) == 0 && DateTime.UtcNow < deadline) Thread.Sleep(1);
+        Assert.True(waiter.Join(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, result);
+    }
+
+    [Fact]
     public void WaitTimesOutAndChecksValue()
     {
         using var mem = new LinearMemory(1, 1, shared: true);
