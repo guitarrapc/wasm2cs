@@ -1862,7 +1862,9 @@ internal sealed class FunctionEmitter
                     var expected = Pop();
                     var a = Pop();
                     int size = sub == 0x01 ? 4 : 8;
-                    PushEffect($"Atomics.Wait{size * 8}(m.Mem{mem}, {AtomicAddress(mem, a, offset, size)}, {AsValue(expected)}, {AsValue(timeout)})", ValType.I32);
+                    // With a step budget a wait is also where an interrupt is noticed (and it ends the wait).
+                    string budget = _mod.Options.StepBudget ? ", m.__steps" : "";
+                    PushEffect($"Atomics.Wait{size * 8}(m.Mem{mem}, {AtomicAddress(mem, a, offset, size)}, {AsValue(expected)}, {AsValue(timeout)}{budget})", ValType.I32);
                     return;
                 }
             case 0x03:

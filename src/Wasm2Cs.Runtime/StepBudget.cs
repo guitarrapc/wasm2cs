@@ -91,6 +91,34 @@ public sealed class StepBudget
     }
 
     /// <summary>Has the code stop, with <see cref="WasmTrap.Interrupted"/>, within the next
-    /// <see cref="SliceSize"/> steps it takes. Callable from any thread; consumed by the stop.</summary>
-    public void Interrupt() => _stop = true;
+    /// <see cref="SliceSize"/> steps it takes, or at once when it waits in a memory.atomic.wait
+    /// (which the interrupt ends). Callable from any thread; consumed by the stop.</summary>
+    public void Interrupt()
+    {
+        _stop = true;
+        // Ordered against Park's store, so that either the waiter sees the stop or this sees the waiter.
+        Interlocked.MemoryBarrier();
+        if (Volatile.Read(ref _waiter) is { } w) Atomics.Cancel(w);
+    }
+
+    // The wait the code is blocked in (Atomics.Wait32/64 with this budget), for Interrupt to end.
+    private Atomics.Waiter? _waiter;
+
+    internal bool Interrupting => _stop;
+
+    internal void Park(Atomics.Waiter? w)
+    {
+        Volatile.Write(ref _waiter, w);
+        Interlocked.MemoryBarrier();
+    }
+
+    /// <summary>Stops the code with <see cref="WasmTrap.Interrupted"/> when an interrupt is pending (consuming it).</summary>
+    internal void ThrowIfInterrupted()
+    {
+        if (_stop)
+        {
+            _stop = false;
+            throw new WasmTrap(WasmTrap.Interrupted);
+        }
+    }
 }
