@@ -153,6 +153,142 @@ internal sealed class FunctionEmitter
 
         var outSb = new StringBuilder(_sb.Length + 1024);
         string name = _mod.FuncName(_funcIndex);
+        // A function a dispatch loop starts: the method calls reach takes the entries from the top
+        // and hands the others to a copy with every entry (see TranslateOptions.SplitResumeEntries).
+        if (_mod.Options.Optimize && _mod.Options.SplitResumeEntries && _regionCount == 0 && !_tailCalls && !_delegateToCaller
+            && !_mod.Overrides.ContainsKey(_funcIndex) && _type.Params.Length > 0 && _type.Params[0] == ValType.I32
+            && ResumeSplit(_sb.ToString()) is { } split)
+        {
+            string all = name + ResumeSuffix;
+            var sbAll = _sb;
+            _sb = new StringBuilder(split.Body);
+            string call = all + "(m" + ArgList() + ")";
+            Method(outSb, name, "            if (!(" + split.Test + ")) " + (_type.Results.Length == 0 ? "{ " + call + "; return; }" : "return " + call + ";") + "\n");
+            _sb = sbAll;
+            Method(outSb, all, "");
+            return Finish(outSb);
+        }
+        Method(outSb, name, null);
+        return Finish(outSb);
+    }
+
+    /// <summary>The suffix of the method with every entry of a function split by <see cref="ResumeSplit"/>.</summary>
+    internal const string ResumeSuffix = "__resume";
+
+    private string ArgList()
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < _type.Params.Length; i++) sb.Append(", l").Append(i.ToString(CultureInfo.InvariantCulture));
+        return sb.ToString();
+    }
+
+    private string Finish(StringBuilder outSb)
+    {
+        string reloads = SizeReloads();
+        outSb.Replace(ReloadMarker + "\n", reloads.Length > 0 ? "           " + reloads + "\n" : "");
+        return outSb.ToString();
+    }
+
+    /// <summary>
+    /// The body without the entries into the middle of the function, and the test of the first
+    /// parameter that keeps the rest, for a body that starts with a dispatch loop on it (only
+    /// assignments without calls before) whose label no jump targets, when one of the entries it
+    /// leaves out is inside a loop (a backward jump spans it); otherwise null.
+    /// </summary>
+    internal static (string Body, string Test)? ResumeSplit(string body)
+    {
+        var lines = body.Split('\n');
+        int sw = -1;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string t = lines[i].Trim();
+            if (t == "switch (l0)") { sw = i; break; }
+            if (t.Length == 0) continue;
+            // Before it: the label of the loop (and the step it takes), and assignments that call nothing.
+            if (t.EndsWith(":;", StringComparison.Ordinal) || t == StepLine) continue;
+            if (t.Contains('(') || !t.EndsWith(';') || !t.Contains(" = ", StringComparison.Ordinal) || t.Contains("goto", StringComparison.Ordinal)) return null;
+        }
+        int lbl = sw - 1;
+        if (lbl >= 0 && lines[lbl].Trim() == StepLine) lbl--;
+        if (sw < 1 || lbl < 0 || !lines[lbl].Trim().EndsWith(":;", StringComparison.Ordinal)) return null;
+        string loopLabel = lines[lbl].Trim()[..^2];
+        if (body.Contains("goto " + loopLabel + ";", StringComparison.Ordinal)) return null;
+        string indent = lines[sw][..(lines[sw].Length - lines[sw].TrimStart().Length)];
+        if (sw + 1 >= lines.Length || lines[sw + 1] != indent + "{") return null;
+        // The cases: "case a: case b:", "{", "goto L;", "}"; then "default:" the same way; then "}".
+        var groups = new List<(int[]? Values, string Target, int Start)>();
+        int k = sw + 2;
+        while (k + 3 < lines.Length && lines[k] != indent + "}")
+        {
+            string head = lines[k].Trim();
+            if (lines[k + 1] != indent + "{" || lines[k + 3] != indent + "}") return null;
+            string g = lines[k + 2].Trim();
+            if (!g.StartsWith("goto ", StringComparison.Ordinal) || !g.EndsWith(';')) return null;
+            string target = g[5..^1];
+            if (head == "default:")
+            {
+                groups.Add((null, target, k));
+            }
+            else
+            {
+                var vals = new List<int>();
+                foreach (var part in head.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!part.StartsWith("case ", StringComparison.Ordinal) || !int.TryParse(part.AsSpan(5), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int v)) return null;
+                    vals.Add(v);
+                }
+                groups.Add(([.. vals], target, k));
+            }
+            k += 4;
+        }
+        if (k >= lines.Length || lines[k] != indent + "}") return null;
+        int end = k;
+        var entry = groups.FirstOrDefault(x => x.Values != null && x.Values.Contains(0));
+        if (entry.Values == null) return null;
+        // Labels and backward jumps after the switch.
+        var at = new Dictionary<string, int>();
+        for (int i = end + 1; i < lines.Length; i++)
+        {
+            string t = lines[i].Trim();
+            if (t.EndsWith(":;", StringComparison.Ordinal) && t.Length > 2 && IsIdentifier(t[..^2])) at[t[..^2]] = i;
+        }
+        var spans = new List<(int From, int To)>();
+        for (int i = end + 1; i < lines.Length; i++)
+        {
+            int g = lines[i].IndexOf("goto ", StringComparison.Ordinal);
+            while (g >= 0)
+            {
+                int semi = lines[i].IndexOf(';', g);
+                if (semi < 0) break;
+                if (at.TryGetValue(lines[i][(g + 5)..semi], out int to) && to <= i) spans.Add((to, i));
+                g = lines[i].IndexOf("goto ", semi, StringComparison.Ordinal);
+            }
+        }
+        var kept = new List<int>();
+        bool inLoop = false;
+        var sb = new StringBuilder();
+        for (int i = 0; i < sw + 2; i++) sb.Append(lines[i]).Append('\n');
+        foreach (var (values, target, start) in groups)
+        {
+            bool keep = values == null || target == entry.Target;
+            if (!keep && at.TryGetValue(target, out int line) && spans.Any(s => s.From <= line && line <= s.To)) inLoop = true;
+            if (!keep) continue;
+            if (values != null) kept.AddRange(values);
+            for (int i = start; i < start + 4; i++) sb.Append(lines[i]).Append('\n');
+        }
+        if (!inLoop) return null;
+        for (int i = end; i < lines.Length; i++)
+        {
+            sb.Append(lines[i]);
+            if (i < lines.Length - 1) sb.Append('\n');
+        }
+        string test = string.Join(" || ", kept.Select(v => "l0 == " + v.ToString(CultureInfo.InvariantCulture)));
+        return (sb.ToString(), test);
+    }
+
+    /// <summary>Writes the method <paramref name="name"/>: its signature, locals, prologue and body (<see cref="_sb"/>).</summary>
+    private void Method(StringBuilder outSb, string name, string? guard)
+    {
         if (_mod.Overrides.ContainsKey(_funcIndex))
         {
             if (_tailCalls) throw new WasmFormatException($"C# overrides: \"{_mod.Overrides[_funcIndex].Label}\" makes tail calls");
@@ -169,6 +305,8 @@ internal sealed class FunctionEmitter
         for (int i = 0; i < _type.Params.Length; i++)
             outSb.Append(", ").Append(ModuleEmitter.CsType(_type.Params[i])).Append(" l").Append(i);
         outSb.Append(")\n    {\n        unchecked\n        {\n");
+        // Before anything else (a step included): the entries the method leaves to its copy.
+        if (guard != null) outSb.Append(guard);
         // Locals.
         for (int i = _type.Params.Length; i < _localTypes.Length; i++)
         {
@@ -218,9 +356,6 @@ internal sealed class FunctionEmitter
                 outSb.Append("        public ").Append(ModuleEmitter.CsType(_type.Results[i])).Append(" ret").Append(i).Append(";\n");
             outSb.Append("    }\n");
         }
-        string reloads = SizeReloads();
-        outSb.Replace(ReloadMarker + "\n", reloads.Length > 0 ? "           " + reloads + "\n" : "");
-        return outSb.ToString();
     }
 
     /// <summary>
