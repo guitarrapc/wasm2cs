@@ -118,6 +118,9 @@ public sealed class TranslateOptions
     /// </summary>
     public bool Inline { get; set; } = true;
 
+    /// <summary>Tests turn this off to compare against every check (with <see cref="BoundsChecks"/>).</summary>
+    internal bool ElideCoveredChecks { get; set; } = true;
+
     /// <summary>
     /// C# bodies that replace exported functions, each run when the CPU has the feature it names, the
     /// translated body staying the fallback (wasm2go's assembly overrides, in C#). See

@@ -133,7 +133,7 @@ internal sealed class FunctionEmitter
         _code = _m.Bytes;
         _pos = f.BodyStart;
         _end = f.BodyEnd;
-        if (mod.Passes && Opt.Optimizer.Run(_m, funcIndex, f, mod.Inliner, mod.Options.StepBudget) is { } opt)
+        if (mod.Passes && Opt.Optimizer.Run(_m, funcIndex, f, mod.Inliner, mod.Options.StepBudget, mod.Options.BoundsChecks && mod.Options.ElideCoveredChecks) is { } opt)
         {
             _code = opt.Code;
             _pos = 0;
@@ -1590,9 +1590,13 @@ internal sealed class FunctionEmitter
         PushEffect("(" + AsCond(c) + " ? " + AsValue(a) + " : " + AsValue(b) + ")", a.Type);
     }
 
+    private bool _preChecked;
+
     private (int Mem, ulong Offset) MemArg(ref WasmReader r)
     {
         uint align = r.ReadU32();
+        // The tree optimizer's mark: an earlier access covers this one's check.
+        _preChecked = (align & Opt.Checks.CheckedFlag) != 0;
         int mem = 0;
         if ((align & 0x40) != 0) mem = (int)r.ReadU32();
         bool is64 = _m.MemoryOf(mem).Is64;
@@ -1608,9 +1612,11 @@ internal sealed class FunctionEmitter
     {
         string M = mem == 0 ? "M" : "M" + mem.ToString(CultureInfo.InvariantCulture);
         bool is64 = _m.MemoryOf(mem).Is64;
+        bool pre = _preChecked;
+        _preChecked = false;
         if ((is64 || _mod.Options.BoundsChecks) && _mod.Options.Optimize)
         {
-            if (Covered(mem, addr, offset, size))
+            if ((pre && !is64 && _mod.Options.BoundsChecks) || Covered(mem, addr, offset, size))
             {
                 // An earlier check of the same address covers this access.
                 string p = (_mod.Options.BoundsChecks && !SizeInLocal(mem) ? M + ".Base" : M) + " + (" + (is64 ? "ulong" : "uint") + ")" + addr;
