@@ -13,7 +13,34 @@ public static class TypeRegistry
     private static readonly ConcurrentDictionary<string, int> s_ids = new();
     private static int s_next;
 
-    public static int Get(string signature) => s_ids.GetOrAdd(signature, _ => Interlocked.Increment(ref s_next));
+    /// <summary>
+    /// The id of a signature (<c>"il_l"</c>: parameters, <c>_</c>, results). A signature of at
+    /// most 8 types, 15 parameters and 3 results has a fixed id, <see cref="Encode"/>, which
+    /// generated code uses as a constant; any other one gets a negative id, the same for the whole
+    /// process.
+    /// </summary>
+    public static int Get(string signature) =>
+        Encode(signature) is int id and not 0 ? id : s_ids.GetOrAdd(signature, _ => -Interlocked.Increment(ref s_next));
+
+    /// <summary>
+    /// The fixed id of a signature, or 0 if it has none: bit 30, then the number of results (2
+    /// bits) and of parameters (4 bits), then 3 bits per type. wasm2cs computes the same.
+    /// </summary>
+    public static int Encode(string signature)
+    {
+        int sep = signature.IndexOf('_');
+        if (sep < 0 || signature.Length - 1 > 8 || sep > 15 || signature.Length - 1 - sep > 3) return 0;
+        int id = 1 << 30 | (signature.Length - 1 - sep) << 28 | sep << 24, shift = 0;
+        foreach (char c in signature)
+        {
+            if (c == '_') continue;
+            int code = "ilfdvrxe".IndexOf(c);
+            if (code < 0) return 0;
+            id |= code << shift;
+            shift += 3;
+        }
+        return id;
+    }
 }
 
 /// <summary>
