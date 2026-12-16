@@ -87,6 +87,16 @@ loop header.
 | `m.SetStepLimit(n)` | the code throws `WasmTrap` ("step limit reached") after `n` more steps |
 | `m.Interrupt()` | the code throws `WasmTrap` ("interrupted"); callable from any thread |
 | `m.Steps` | the steps taken so far |
+| `m.StepBudget.SliceEnd` | a callback on the code's thread after each slice of steps (at most 65536): a deterministic point to let another thread run |
+
+**Deterministic threads.** With a shared memory, `LinearMemory.Scheduler`
+(an `IThreadScheduler`) takes over `memory.atomic.wait` and
+`memory.atomic.notify` on it. Together with `SliceEnd`, it lets an
+embedder run a module's threads one at a time, passing control at points
+that depend only on the code's steps and waits. Their interleaving, and so
+the whole run, then repeats exactly. cs-linux uses this to record and
+replay its SMP guests. Without a scheduler, a wait blocks the calling
+thread as before.
 
 - **Deterministic**: the same calls with the same inputs take the same
   number of steps, unlike a timer.

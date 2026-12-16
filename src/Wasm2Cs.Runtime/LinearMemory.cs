@@ -43,6 +43,12 @@ public sealed unsafe class LinearMemory : IDisposable
     public ulong Pages => Size / PageSize;
     public ulong MaxPages { get; }
     public bool Shared { get; }
+
+    /// <summary>
+    /// Waits and notifies on this shared memory go to this scheduler instead of the host's threads
+    /// (null: they block the calling thread, as by default). Set it before any code waits.
+    /// </summary>
+    public IThreadScheduler? Scheduler { get; set; }
     public bool Guarded { get; }
 
     /// <summary>Whether the memory uses 64-bit addresses (memory64).</summary>

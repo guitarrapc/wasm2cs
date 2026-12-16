@@ -645,6 +645,8 @@ public sealed class ModuleEmitter
             sb.Append("    public void SetStepLimit(ulong n) => __steps.SetLimit(n, ref __stepsLeft);\n\n");
             sb.Append("    /// <summary>Has the code trap with \"interrupted\" within the next 65536 steps it takes. Callable from any thread.</summary>\n");
             sb.Append("    public void Interrupt() => __steps.Interrupt();\n\n");
+            sb.Append("    /// <summary>The step budget itself, for <see cref=\"StepBudget.SliceEnd\"/>.</summary>\n");
+            sb.Append("    public StepBudget StepBudget => __steps;\n\n");
         }
         if (Options.Wasi) sb.Append("    /// <summary>The imports the instance was made with, for the instances of more threads (wasi-threads).</summary>\n    internal readonly Imports imports_;\n\n");
 
