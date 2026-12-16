@@ -155,7 +155,7 @@ internal sealed class FunctionEmitter
         string name = _mod.FuncName(_funcIndex);
         if (_mod.Overrides.ContainsKey(_funcIndex))
         {
-            if (_tailCalls) throw new WasmFormatException($"C# overrides: \"{_mod.Overrides[_funcIndex].Export}\" makes tail calls");
+            if (_tailCalls) throw new WasmFormatException($"C# overrides: \"{_mod.Overrides[_funcIndex].Label}\" makes tail calls");
             name += CsOverrides.WasmSuffix;
         }
         if (_tailCalls)
