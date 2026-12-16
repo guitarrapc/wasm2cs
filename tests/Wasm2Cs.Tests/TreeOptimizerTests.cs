@@ -55,9 +55,16 @@ public sealed class TreeOptimizerTests
     [InlineData(6, false)]
     public void RandomFunctionsThatGrowMemoryGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, grow: true);
 
-    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false)
+    /// <summary>The same with globals and dispatch loops (a loop that starts with a br_table on a state local, as Go writes them).</summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void RandomDispatchLoopsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, control: true);
+
+    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false, bool control = false)
     {
-        var wasm = new Generator(seed, memory, grow).Module();
+        var wasm = new Generator(seed, memory, grow, control).Module();
         // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
         bool checks = memory && seed % 3 == 0;
         var plain = New(wasm, optimize: false, stepBudget, checks);
@@ -210,11 +217,12 @@ public sealed class TreeOptimizerTests
     /// Writes a module of <see cref="Mains"/> exported functions f0.. and <see cref="Helpers"/> leaf
     /// helpers, all (i32, i32, i64, i64) -> i64 with locals 4, 5 (i32) and 6, 7 (i64).
     /// </summary>
-    private sealed class Generator(int seed, bool memory, bool grow = false)
+    private sealed class Generator(int seed, bool memory, bool grow = false, bool control = false)
     {
         private readonly Random _r = new(seed);
         // Draws for memory.grow and memory.size come from their own source, so the rest of a seed's module stays as it was.
         private readonly Random _g = new(seed ^ 0x5BD1E995);
+        private readonly Random _c = new(seed ^ 0x27D4EB2F);
         private List<byte> _b = [];
         private bool _helper;
         private int _depth;
@@ -242,6 +250,8 @@ public sealed class TreeOptimizerTests
             for (int i = 0; i < Mains + Helpers; i++) funcs.Add(0x00);
             Section(m, 3, funcs);
             if (memory) Section(m, 5, grow ? new List<byte> { 0x01, 0x01, 0x01, 0x04 } : new List<byte> { 0x01, 0x00, 0x01 }); // one page (up to 4)
+            // Two mutable globals: i32 and i64.
+            if (control) Section(m, 6, new List<byte> { 0x02, 0x7F, 0x01, 0x41, 0x07, 0x0B, 0x7E, 0x01, 0x42, 0x05, 0x0B });
             var exports = new List<byte>();
             U(exports, Mains);
             for (int i = 0; i < Mains; i++)
@@ -302,6 +312,19 @@ public sealed class TreeOptimizerTests
 
         private void Statement()
         {
+            if (control && _depth == 0 && _c.Next(4) == 0)
+            {
+                Dispatch();
+                return;
+            }
+            if (control && _c.Next(6) == 0)
+            {
+                // global.set
+                bool g64 = _c.Next(2) == 0;
+                Expr(g64, 2);
+                _b.AddRange([0x24, g64 ? (byte)1 : (byte)0]);
+                return;
+            }
             if (grow && _g.Next(6) == 0)
             {
                 // memory.grow by 0 or 1 page (fails with -1 at the maximum), its result kept or dropped.
@@ -410,8 +433,49 @@ public sealed class TreeOptimizerTests
             MemArg(op switch { 0x37 => 3, 0x36 or 0x3E => 2, 0x3B or 0x3D => 1, _ => 0 });
         }
 
+        /// <summary>
+        /// A dispatch loop: a loop that starts with a br_table on local 4 (its state), cases that
+        /// set the state (often to a constant) and branch back, counted down in local 5 so it ends.
+        /// (block $exit (loop $top (block $c2 (block $c1 (block $c0 (br_table $c0 $c1 $c2 $exit (state)))
+        ///   case 0) case 1) case 2)))
+        /// </summary>
+        private void Dispatch()
+        {
+            _depth++;
+            _b.AddRange([0x41, (byte)_c.Next(1, 9), 0x21, 0x05]);
+            _b.AddRange([0x02, 0x40, 0x03, 0x40, 0x02, 0x40, 0x02, 0x40, 0x02, 0x40]);
+            // The state: local 4, or an expression of it.
+            _b.AddRange([0x20, 0x04]);
+            if (_c.Next(2) == 0) { _b.AddRange([0x41, 0x03, 0x71]); }
+            _b.AddRange([0x0E, 0x03, 0x00, 0x01, 0x02, 0x04]);
+            for (int c = 0; c < 3; c++)
+            {
+                _b.Add(0x0B); // end of block $c<c>: case c's code follows
+                // Inside: the blocks of the later cases, $top, $exit.
+                int top = 2 - c, exit = 3 - c;
+                Expr(_c.Next(2) == 0, 2);
+                _b.Add(0x1A);
+                if (_c.Next(2) == 0) { bool w = _c.Next(2) == 0; Expr(w, 2); _b.AddRange([0x21, w ? (byte)(6 + _c.Next(2)) : (byte)4]); }
+                if (c == 2 && _c.Next(2) == 0) continue; // the last case may fall out of the loop
+                // Next state: a constant (a direct jump once threaded) or computed.
+                if (_c.Next(3) != 0) { _b.Add(0x41); S(_b, _c.Next(-1, 5)); } else Expr(false, 2);
+                _b.AddRange([0x21, 0x04]);
+                // Count down; leave at zero.
+                _b.AddRange([0x20, 0x05, 0x45, 0x0D, (byte)exit]);
+                _b.AddRange([0x20, 0x05, 0x41, 0x01, 0x6B, 0x21, 0x05]);
+                _b.AddRange([0x0C, (byte)top]);
+            }
+            _b.AddRange([0x0B, 0x0B]); // end loop, end block $exit
+            _depth--;
+        }
+
         private void Expr(bool i64, int depth)
         {
+            if (control && _c.Next(10) == 0)
+            {
+                _b.AddRange([0x23, i64 ? (byte)1 : (byte)0]); // global.get
+                return;
+            }
             if (grow && !i64 && _g.Next(12) == 0)
             {
                 _b.AddRange([0x3F, 0x00]); // memory.size
