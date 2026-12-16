@@ -22,11 +22,13 @@ public sealed class TreeOptimizerTests
     [InlineData(2, false)]
     [InlineData(3, true)]
     // Seeds that found bugs: a constant divisor C# folds (12), a dropped signed division by -1 (63),
-    // a tee of a local whose read waits below it (109).
+    // a tee of a local whose read waits below it (109), a function's value read from a recomputed local (3029).
     [InlineData(12, false)]
     [InlineData(63, true)]
     [InlineData(109, false)]
     [InlineData(557, false)]
+    [InlineData(3020, true)]
+    [InlineData(3029, false)]
     public void RandomFunctionsGiveTheSameResults(int seed, bool stepBudget)
     {
         var wasm = new Generator(seed).Module();
@@ -128,6 +130,27 @@ public sealed class TreeOptimizerTests
         var inst = New(s_overwritten, optimize: true, stepBudget: false);
         Assert.Equal(0, Run(inst, "f", [0]));
         Assert.Equal(8, Run(inst, "g", [3])); // the write before the loop stays
+    }
+
+    // (func (export "f") (param $p i32) (result i32) (local $x i32)
+    //   (local.set $x (i32.and (i32.shr_u (local.get $p) (i32.const 4)) (i32.const 15)))
+    //   (i32.add (local.get $x) (local.get $x)))
+    private static readonly byte[] s_cheap =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x15, 0x01, 0x13, 0x01,
+        0x01, 0x7f, 0x20, 0x00, 0x41, 0x04, 0x76, 0x41, 0x0f, 0x71, 0x21, 0x01, 0x20, 0x01, 0x20, 0x01,
+        0x6a, 0x0b,
+    ];
+
+    [Fact]
+    public void CheapValuesOfParametersAreComputedWhereTheyAreRead()
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_cheap), new TranslateOptions { Namespace = "T", ClassName = "M" });
+        string src = string.Concat(t.Sources.Values);
+        Assert.DoesNotContain("l1 =", src);
+        var inst = New(s_cheap, optimize: true, stepBudget: false);
+        Assert.Equal(2 * ((0x1234 >>> 4) & 15), Run(inst, "f", [0x1234]));
     }
 
     private static object Run(object inst, string name, object[] args)

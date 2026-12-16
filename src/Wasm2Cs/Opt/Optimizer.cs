@@ -29,6 +29,7 @@ internal static class Optimizer
             changed |= Cleanup.Flatten(ir, steps);
             if (!changed) break;
         }
+        Remat.Run(ir);
         Coalesce.Run(ir, ir.Type.Params.Length + f.Locals.Length);
         var code = TreeEncoder.Encode(ir);
         return (code, [.. ir.Locals.Skip(ir.Type.Params.Length)]);
