@@ -118,6 +118,16 @@ public sealed class TranslateOptions
     /// </summary>
     public bool Inline { get; set; } = true;
 
+    /// <summary>
+    /// With <see cref="Optimize"/>, a function that starts with a dispatch loop on its first
+    /// parameter (Go's wasm code resumes a function at any of its blocks this way) and has loops
+    /// gets two methods: the one calls reach, which takes the entries that start the function from
+    /// the top, and a copy with every entry, which the first hands the others to (a goroutine
+    /// resumed in the middle of a function). Without the entries into the middle of its loops, the
+    /// .NET JIT sees ordinary loops in the first. On by default; costs code size.
+    /// </summary>
+    public bool SplitResumeEntries { get; set; } = true;
+
     /// <summary>Tests turn this off to compare against every check (with <see cref="BoundsChecks"/>).</summary>
     internal bool ElideCoveredChecks { get; set; } = true;
 

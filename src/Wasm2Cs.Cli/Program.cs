@@ -40,6 +40,7 @@ const string Usage = """
                                   always end, such as an interpreter's loop over a block)
           --no-opt                skip the generation-time optimizations
           --no-inline             do not inline small leaf functions into their callers
+          --no-resume-split       no second method for the entries into the middle of a dispatch loop
           --wasi                  also generate <class>.WasiImports, which implements the
                                   wasi_snapshot_preview1 imports with Wasm2Cs.Wasi
     """;
@@ -87,6 +88,7 @@ try
             case "--outer-loop-steps": options.OuterLoopSteps = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
             case "--no-opt": options.Optimize = false; break;
             case "--no-inline": options.Inline = false; break;
+            case "--no-resume-split": options.SplitResumeEntries = false; break;
             case "--entry-exports":
                 {
                     var v = Next();

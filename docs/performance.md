@@ -89,6 +89,29 @@ results is left as it is. Then, while the C# is written:
   straight to a case when the local was just set to a constant, instead
   of through the switch.
 
+### Resume entries
+
+Go's wasm code starts every function with a dispatch loop on its first
+parameter: 0 starts the function, any other value resumes it at one of
+its blocks (after a goroutine switch or a stack growth unwinds the wasm
+stack). Once the jumps inside the function are threaded, the entry
+`switch` is the only way into the middle of its loops, and a loop with
+more than one entry is one the .NET JIT does not optimize as a loop:
+values that should stay in registers through it are spilled. So a
+function that starts with such a dispatch loop, whose label nothing else
+jumps to, and that has an entry inside a loop gets two methods: the one
+calls reach keeps the entries that start at the top, and hands any other
+value of the parameter to a copy with every entry (`F12__resume`), before
+it does anything else. A resumed frame runs in the copy until it
+returns; the calls it makes start in the fast methods again.
+
+The Go program above, NativeAOT, interleaved runs, best of 7:
+`crypto/sha256` 21.4 to 18.0 ms, `encoding/json` 45.9 to 42.6,
+`sort.Ints` 28.4 to 26.4, map insert 61.9 to 59.1, `compress/flate`
+47.0 to 45.9. 741 of its 2,472 functions are split; the binary grows
+from 14.8 to 16.4 MB. The kernel has no such functions and is
+unchanged. `--no-resume-split` keeps one method per function.
+
 Common subexpressions are left to the .NET JIT, which removes them
 itself for pure expressions (it cannot for memory, hence the memory
 facts above). The passes are checked against the plain translation on
