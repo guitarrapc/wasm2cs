@@ -1323,8 +1323,8 @@ internal sealed class FunctionEmitter
             case 0x74: Bin(ValType.I32, "<<"); break;
             case 0x75: Bin(ValType.I32, ">>"); break;
             case 0x76: Bin(ValType.I32, ">>>"); break;
-            case 0x77: BinFn(ValType.I32, (a, b) => $"(int)BitOperations.RotateLeft((uint){a}, {b})"); break;
-            case 0x78: BinFn(ValType.I32, (a, b) => $"(int)BitOperations.RotateRight((uint){a}, {b})"); break;
+            case 0x77: Rotate32(left: true); break;
+            case 0x78: Rotate32(left: false); break;
 
             // i64 arithmetic.
             case 0x79: Unary(ValType.I64, a => $"(long)BitOperations.LeadingZeroCount((ulong){a})"); break;
@@ -1501,6 +1501,23 @@ internal sealed class FunctionEmitter
         var a = Pop();
         PushPure("(" + AsValue(a) + " " + op + " " + AsValue(b) + ")", t, Union(a.Refs, b.Refs));
     }
+
+    /// <summary>
+    /// A 32-bit rotate as two shifts, which RyuJIT turns into rol/ror. Not BitOperations: .NET 11's
+    /// JIT folds its rotate of constants into an int constant it takes for non-negative, so a
+    /// signed division of the result is done unsigned. With constants C# folds the shifts itself.
+    /// </summary>
+    private void Rotate32(bool left)
+    {
+        // Each operand is written twice: anything but a name or a literal is put in its temp first.
+        if (!Simple(_stack[^1])) Materialize(_stack.Count - 1);
+        if (!Simple(_stack[^2])) Materialize(_stack.Count - 2);
+        BinFn(ValType.I32, (a, b) => left
+            ? $"(int)(((uint){a} << {b}) | ((uint){a} >> (32 - {b})))"
+            : $"(int)(((uint){a} >> {b}) | ((uint){a} << (32 - {b})))");
+    }
+
+    private static bool Simple(in Val v) => !v.IsBool && (v.IsConst || IsIdentifier(v.Expr));
 
     private void BinFn(ValType t, Func<string, string, string> f)
     {
