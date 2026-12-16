@@ -69,6 +69,13 @@ public sealed class TreeOptimizerTests
     [InlineData(3, false)]
     public void RandomConstantReturnsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, control: true, constant: true);
 
+    /// <summary>The same with tests kept in a local for a later branch (loop latches as LLVM rotates them).</summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void RandomKeptConditionsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, control: true, conditions: true);
+
     /// <summary>
     /// Accesses that may leave the memory (addresses up to 128 KiB in a 64 KiB memory), with
     /// --bounds-checks: the optimized build with the checks an earlier access covers left out
@@ -97,9 +104,9 @@ public sealed class TreeOptimizerTests
             }
     }
 
-    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false, bool control = false, bool constant = false)
+    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false, bool control = false, bool constant = false, bool conditions = false)
     {
-        var wasm = new Generator(seed, memory, grow, control, constant: constant).Module();
+        var wasm = new Generator(seed, memory, grow, control, constant: constant, conditions: conditions).Module();
         // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
         bool checks = memory && seed % 3 == 0;
         // A fifth of the seeds also move blocks and loops of the optimized build into methods of their own.
@@ -254,7 +261,7 @@ public sealed class TreeOptimizerTests
     /// Writes a module of <see cref="Mains"/> exported functions f0.. and <see cref="Helpers"/> leaf
     /// helpers, all (i32, i32, i64, i64) -> i64 with locals 4, 5 (i32) and 6, 7 (i64).
     /// </summary>
-    private sealed class Generator(int seed, bool memory, bool grow = false, bool control = false, bool oob = false, bool constant = false)
+    private sealed class Generator(int seed, bool memory, bool grow = false, bool control = false, bool oob = false, bool constant = false, bool conditions = false)
     {
         private readonly Random _r = new(seed);
         // Draws for memory.grow and memory.size come from their own source, so the rest of a seed's module stays as it was.
@@ -262,6 +269,7 @@ public sealed class TreeOptimizerTests
         private readonly Random _c = new(seed ^ 0x27D4EB2F);
         private readonly Random _o = new(seed ^ 0x165667B1);
         private readonly Random _k = new(seed ^ 0x61C88647);
+        private readonly Random _q = new(seed ^ 0x3C6EF372);
         private List<byte> _b = [];
         private bool _helper;
         private int _depth;
@@ -380,6 +388,11 @@ public sealed class TreeOptimizerTests
                 Dispatch();
                 return;
             }
+            if (conditions && _q.Next(3) == 0)
+            {
+                if (_q.Next(2) == 0) Latch(); else Forward();
+                return;
+            }
             if (control && _c.Next(6) == 0)
             {
                 // global.set
@@ -449,6 +462,88 @@ public sealed class TreeOptimizerTests
                         break;
                     }
             }
+        }
+
+        /// <summary>
+        /// A loop that tests its counter (local 5) into local 4, then counts down, then branches on
+        /// the test, as LLVM rotates loops: <c>x = i &gt; 0; i = i - 1; br_if x</c>. Or tests
+        /// with a tee after the count, or the eqz of the test.
+        /// </summary>
+        private void Latch()
+        {
+            _b.AddRange([0x41, (byte)_q.Next(0, 5), 0x21, 0x05, 0x03, 0x40]);
+            _b.AddRange([0x20, 0x06]);
+            Expr(true, 2);
+            _b.AddRange([0x7C, 0x21, 0x06]);
+            switch (_q.Next(4))
+            {
+                case 0: // x = i > 0; i = i - 1; [l7 = ..]; br_if x
+                case 1: // x = i <= 0; i = i - 1; [l7 = ..]; br_if (eqz x)
+                    bool eqz = _q.Next(2) == 1;
+                    _b.AddRange([0x20, 0x05, 0x41, 0x00, eqz ? (byte)0x4C : (byte)0x4A, 0x21, 0x04]);
+                    _b.AddRange([0x20, 0x05, 0x41, 0x01, 0x6B, 0x21, 0x05]);
+                    // At times a write in between too (of locals the test does not read: an
+                    // expression could write the test's local 4 and never end the loop).
+                    if (_q.Next(2) == 0) _b.AddRange([0x20, 0x06, 0x20, 0x07, new byte[] { 0x7C, 0x85, 0x7E }[_q.Next(3)], 0x21, 0x07]);
+                    _b.AddRange([0x20, 0x04]);
+                    if (eqz) _b.Add(0x45);
+                    _b.AddRange([0x0D, 0x00]);
+                    break;
+                case 2: // i = i - 1; br_if (tee x (i > 0))
+                    _b.AddRange([0x20, 0x05, 0x41, 0x01, 0x6B, 0x21, 0x05]);
+                    _b.AddRange([0x20, 0x05, 0x41, 0x00, 0x4A, 0x22, 0x04, 0x0D, 0x00]);
+                    break;
+                default: // i = i - 1; br_if (eqz (tee x (i <= 0)))
+                    _b.AddRange([0x20, 0x05, 0x41, 0x01, 0x6B, 0x21, 0x05]);
+                    _b.AddRange([0x20, 0x05, 0x41, 0x00, 0x4C, 0x22, 0x04, 0x45, 0x0D, 0x00]);
+                    break;
+            }
+            _b.Add(0x0B);
+        }
+
+        /// <summary>
+        /// A test kept in local 4, statements in between (at times writing a local the test reads),
+        /// then a br_if out of a block or an if/else on it; local 4 at times read after.
+        /// </summary>
+        private void Forward()
+        {
+            bool viaIf = _q.Next(3) == 0;
+            if (!viaIf) _b.AddRange([0x02, 0x40]);
+            // The test: an i64 comparison of local 6 or 7 with an expression, or eqz of an i32.
+            byte t = (byte)(6 + _q.Next(2));
+            if (_q.Next(4) == 0) { Expr(false, 2); _b.Add(0x45); }
+            else { _b.AddRange([0x20, t]); Expr(true, 1); _b.Add((byte)(0x51 + _q.Next(10))); }
+            _b.AddRange([0x21, 0x04]);
+            int between = _q.Next(4);
+            for (int i = 0; i < between; i++)
+            {
+                byte l = _q.Next(3) == 0 ? t : (byte)(6 + _q.Next(2));
+                Expr(true, 2);
+                _b.AddRange([0x21, l]);
+            }
+            int form = _q.Next(4);
+            _b.AddRange([0x20, 0x04]);
+            if (form == 1) _b.Add(0x45);
+            else if (form >= 2) _b.AddRange([0x41, 0x00, form == 2 ? (byte)0x47 : (byte)0x46]);
+            if (viaIf)
+            {
+                _b.AddRange([0x04, 0x40]);
+                Expr(true, 2);
+                _b.AddRange([0x21, 0x07]);
+                _b.Add(0x05);
+                Expr(true, 2);
+                _b.AddRange([0x21, 0x06]);
+                _b.Add(0x0B);
+            }
+            else
+            {
+                _b.AddRange([0x0D, 0x00]);
+                Expr(true, 2);
+                _b.AddRange([0x21, 0x06]);
+                _b.Add(0x0B);
+            }
+            // The test read after it at times: the local stays live.
+            if (_q.Next(2) == 0) _b.AddRange([0x20, 0x06, 0x20, 0x04, 0xAD, 0x7C, 0x21, 0x06]);
         }
 
         // An address in the page, 16-byte aligned: with an offset of at most 8 an 8-byte access stays in it.
