@@ -34,11 +34,27 @@ public sealed class TreeOptimizerTests
     [InlineData(4924, true)]
     [InlineData(3020, true)]
     [InlineData(3029, false)]
-    public void RandomFunctionsGiveTheSameResults(int seed, bool stepBudget)
+    public void RandomFunctionsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: false);
+
+    /// <summary>The same with loads and stores (always in bounds: a dead load may go, as in wasm2go).</summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    [InlineData(6, false)]
+    // A size reread put between an if's header and its body (--bounds-checks): 3078, 3114.
+    [InlineData(3078, true)]
+    [InlineData(3114, true)]
+    public void RandomFunctionsWithMemoryGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true);
+
+    private static void Compare(int seed, bool stepBudget, bool memory)
     {
-        var wasm = new Generator(seed).Module();
-        var plain = New(wasm, optimize: false, stepBudget);
-        var fast = New(wasm, optimize: true, stepBudget);
+        var wasm = new Generator(seed, memory).Module();
+        // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
+        bool checks = memory && seed % 3 == 0;
+        var plain = New(wasm, optimize: false, stepBudget, checks);
+        var fast = New(wasm, optimize: true, stepBudget, checks);
         var rng = new Random(seed * 7919);
         long[] interesting = [0, 1, -1, 2, 7, 31, 32, 63, 64, int.MinValue, int.MaxValue, uint.MaxValue, long.MinValue, long.MaxValue];
         long Arg() => rng.Next(3) == 0 ? interesting[rng.Next(interesting.Length)] : rng.NextInt64(long.MinValue, long.MaxValue);
@@ -51,6 +67,8 @@ public sealed class TreeOptimizerTests
                 var a = Run(plain, "f" + f, args);
                 var b = Run(fast, "f" + f, args);
                 Assert.True(Equals(a, b), $"seed {seed}, f{f}({string.Join(", ", args)}): {a} without the optimizer, {b} with it");
+                if (memory)
+                    Assert.True(Memory(plain).SequenceEqual(Memory(fast)), $"seed {seed}, f{f}({string.Join(", ", args)}): the memories differ");
                 // A trap leaves out the steps a function kept in a local, so only calls that return are compared.
                 if (stepBudget && a is not "trap")
                 {
@@ -66,7 +84,7 @@ public sealed class TreeOptimizerTests
     {
         // The generated helpers are within the limits and every call of f0.. is in a loop or not:
         // without --no-inline some of their calls are spliced in.
-        var wasm = new Generator(1).Module();
+        var wasm = new Generator(1, memory: false).Module();
         string Source(bool inline) => string.Concat(ModuleEmitter.Translate(Parser.Parse(wasm),
             new TranslateOptions { Namespace = "T", ClassName = "M", Inline = inline }).Sources.Values);
         int Calls(string s) => System.Text.RegularExpressions.Regex.Matches(s, "F" + Mains + "[0-9]*\\(m, ").Count;
@@ -166,11 +184,14 @@ public sealed class TreeOptimizerTests
         catch (TargetInvocationException) { return "trap"; }
     }
 
+    private static byte[] Memory(object m) =>
+        ((LinearMemory)m.GetType().GetField("Mem0", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(m)!).Span.ToArray();
+
     private static ulong Steps(object m) => (ulong)m.GetType().GetProperty("Steps")!.GetValue(m)!;
 
-    private static object New(byte[] wasm, bool optimize, bool stepBudget)
+    private static object New(byte[] wasm, bool optimize, bool stepBudget, bool boundsChecks = false)
     {
-        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget });
+        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget, BoundsChecks = boundsChecks });
         // Optimized IL, as a build of the module would be: the .NET JIT's unoptimized code of some
         // of these functions throws NullReferenceException where it should not (seed 557).
         var asm = Harness.CSharpCompiler.Compile("tree_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)), optimize: true);
@@ -182,7 +203,7 @@ public sealed class TreeOptimizerTests
     /// Writes a module of <see cref="Mains"/> exported functions f0.. and <see cref="Helpers"/> leaf
     /// helpers, all (i32, i32, i64, i64) -> i64 with locals 4, 5 (i32) and 6, 7 (i64).
     /// </summary>
-    private sealed class Generator(int seed)
+    private sealed class Generator(int seed, bool memory)
     {
         private readonly Random _r = new(seed);
         private List<byte> _b = [];
@@ -211,6 +232,7 @@ public sealed class TreeOptimizerTests
             U(funcs, Mains + Helpers);
             for (int i = 0; i < Mains + Helpers; i++) funcs.Add(0x00);
             Section(m, 3, funcs);
+            if (memory) Section(m, 5, new List<byte> { 0x01, 0x00, 0x01 }); // one page
             var exports = new List<byte>();
             U(exports, Mains);
             for (int i = 0; i < Mains; i++)
@@ -271,7 +293,13 @@ public sealed class TreeOptimizerTests
 
         private void Statement()
         {
-            switch (_r.Next(5))
+            int k = _r.Next(memory ? 6 : 5);
+            if (k == 5)
+            {
+                Store();
+                return;
+            }
+            switch (k)
             {
                 case 0:
                 case 1:
@@ -321,6 +349,51 @@ public sealed class TreeOptimizerTests
             }
         }
 
+        // An address in the page, 16-byte aligned: with an offset of at most 8 an 8-byte access stays in it.
+        private void Address(int depth)
+        {
+            Expr(false, depth - 1);
+            _b.Add(0x41);
+            S(_b, 0xFFF0);
+            _b.Add(0x71);
+        }
+
+        private void MemArg(int align)
+        {
+            _b.Add((byte)_r.Next(align + 1));
+            _b.Add((byte)_r.Next(9));
+        }
+
+        private void Load(bool i64, int depth)
+        {
+            Address(depth);
+            if (i64)
+            {
+                // i64.load, load8_s/u, load16_s/u, load32_s/u
+                int op = new[] { 0x29, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35 }[_r.Next(7)];
+                _b.Add((byte)op);
+                MemArg(op switch { 0x29 => 3, 0x30 or 0x31 => 0, 0x32 or 0x33 => 1, _ => 2 });
+            }
+            else
+            {
+                // i32.load, load8_s/u, load16_s/u
+                int op = new[] { 0x28, 0x2C, 0x2D, 0x2E, 0x2F }[_r.Next(5)];
+                _b.Add((byte)op);
+                MemArg(op switch { 0x28 => 2, 0x2C or 0x2D => 0, _ => 1 });
+            }
+        }
+
+        private void Store()
+        {
+            Address(3);
+            bool i64 = _r.Next(2) == 0;
+            Expr(i64, 3);
+            // i32.store, store8, store16; i64.store, store8, store16, store32
+            int op = i64 ? new[] { 0x37, 0x3C, 0x3D, 0x3E }[_r.Next(4)] : new[] { 0x36, 0x3A, 0x3B }[_r.Next(3)];
+            _b.Add((byte)op);
+            MemArg(op switch { 0x37 => 3, 0x36 or 0x3E => 2, 0x3B or 0x3D => 1, _ => 0 });
+        }
+
         private void Expr(bool i64, int depth)
         {
             if (depth <= 0 || _r.Next(5) == 0)
@@ -330,7 +403,14 @@ public sealed class TreeOptimizerTests
                 return;
             }
             _depth++;
-            int k = _r.Next(_helper ? 10 : 11);
+            int n = _helper ? 10 : 11;
+            int k = _r.Next(memory ? n + 1 : n);
+            if (k == n)
+            {
+                Load(i64, depth);
+                _depth--;
+                return;
+            }
             switch (k)
             {
                 case 0 or 1 or 2:
