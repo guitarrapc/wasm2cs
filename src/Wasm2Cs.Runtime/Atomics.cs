@@ -117,6 +117,7 @@ public static unsafe class Atomics
     public static int Wait32(LinearMemory mem, byte* p, int expected, long timeoutNs)
     {
         if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        if (mem.Scheduler is { } s) return s.Wait((nint)p, () => Volatile.Read(ref *(int*)p) == expected, timeoutNs);
         return Wait(p, timeoutNs, () => Volatile.Read(ref *(int*)p) == expected);
     }
 
@@ -124,6 +125,7 @@ public static unsafe class Atomics
     public static int Wait64(LinearMemory mem, byte* p, long expected, long timeoutNs)
     {
         if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        if (mem.Scheduler is { } s) return s.Wait((nint)p, () => Volatile.Read(ref *(long*)p) == expected, timeoutNs);
         return Wait(p, timeoutNs, () => Volatile.Read(ref *(long*)p) == expected);
     }
 
@@ -137,6 +139,13 @@ public static unsafe class Atomics
     public static int Wait32(LinearMemory mem, byte* p, int expected, long timeoutNs, StepBudget steps)
     {
         if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        if (mem.Scheduler is { } s)
+        {
+            steps.ThrowIfInterrupted();
+            int r = s.Wait((nint)p, () => Volatile.Read(ref *(int*)p) == expected, timeoutNs);
+            steps.ThrowIfInterrupted();
+            return r;
+        }
         return Wait(p, timeoutNs, () => Volatile.Read(ref *(int*)p) == expected, steps);
     }
 
@@ -144,6 +153,13 @@ public static unsafe class Atomics
     public static int Wait64(LinearMemory mem, byte* p, long expected, long timeoutNs, StepBudget steps)
     {
         if (!mem.Shared) throw new WasmTrap(WasmTrap.ExpectedSharedMemory);
+        if (mem.Scheduler is { } s)
+        {
+            steps.ThrowIfInterrupted();
+            int r = s.Wait((nint)p, () => Volatile.Read(ref *(long*)p) == expected, timeoutNs);
+            steps.ThrowIfInterrupted();
+            return r;
+        }
         return Wait(p, timeoutNs, () => Volatile.Read(ref *(long*)p) == expected, steps);
     }
 
@@ -244,6 +260,7 @@ public static unsafe class Atomics
     public static int Notify(LinearMemory mem, byte* p, uint count)
     {
         if (!mem.Shared || count == 0) return 0;
+        if (mem.Scheduler is { } s) return s.Notify((nint)p, count);
         Interlocked.MemoryBarrier();
         if (Volatile.Read(ref s_count) == 0) return 0;
         List<Waiter>? woken = null;
@@ -268,6 +285,7 @@ public static unsafe class Atomics
     public static int NotifyAll(LinearMemory mem)
     {
         if (!mem.Shared) return 0;
+        int scheduled = mem.Scheduler?.NotifyAll() ?? 0;
         nint start = (nint)mem.Base, end = start + (nint)Math.Min(mem.Limit, (ulong)nint.MaxValue - (ulong)start);
         List<Waiter> woken = [];
         lock (s_lock)
@@ -282,7 +300,7 @@ public static unsafe class Atomics
             Interlocked.Add(ref s_count, -woken.Count);
         }
         foreach (var w in woken) Wake(w);
-        return woken.Count;
+        return scheduled + woken.Count;
     }
 
     /// <summary>Ends <paramref name="w"/>'s wait as a notify would, whether it is registered yet or not.</summary>

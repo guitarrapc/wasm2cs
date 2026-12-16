@@ -75,6 +75,19 @@ public sealed class StepBudgetTests
     }
 
     [Fact]
+    public void SliceEndIsCalledAtEachSlice()
+    {
+        var m = New(false);
+        var steps = (StepBudget)m.GetType().GetProperty("StepBudget")!.GetValue(m)!;
+        int calls = 0;
+        steps.SliceEnd = () => calls++;
+        Spin(m, 3 * (int)StepBudget.SliceSize); // 6 slices of steps and some
+        Assert.InRange(calls, 6, 7);
+        steps.SliceEnd = () => steps.Interrupt();
+        Assert.Equal(WasmTrap.Interrupted, Assert.Throws<WasmTrap>(() => Forever(m)).Message);
+    }
+
+    [Fact]
     public void WithoutTheOptionNothingIsCounted()
     {
         var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M" });

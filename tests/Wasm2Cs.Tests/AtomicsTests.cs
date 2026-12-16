@@ -27,6 +27,41 @@ public sealed unsafe class AtomicsTests
         Assert.Equal(0, result);
     }
 
+    private sealed class Recorder : IThreadScheduler
+    {
+        public readonly List<string> Calls = [];
+        public int Wait(nint address, Func<bool> equal, long timeoutNs)
+        {
+            Calls.Add($"wait {equal()} {timeoutNs}");
+            return equal() ? 2 : 1;
+        }
+        public int Notify(nint address, uint count)
+        {
+            Calls.Add($"notify {count}");
+            return 1;
+        }
+        public int NotifyAll()
+        {
+            Calls.Add("all");
+            return 3;
+        }
+    }
+
+    [Fact]
+    public void ASchedulerTakesWaitsAndNotifies()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        var s = new Recorder();
+        mem.Scheduler = s;
+        byte* p = mem.Base + 64;
+        Assert.Equal(2, Atomics.Wait32(mem, p, 0, 5));
+        Assert.Equal(1, Atomics.Wait64(mem, p, 7, -1));
+        Assert.Equal(2, Atomics.Wait32(mem, p, 0, 9, new StepBudget()));
+        Assert.Equal(1, Atomics.Notify(mem, p, 4));
+        Assert.Equal(3, Atomics.NotifyAll(mem));
+        Assert.Equal(["wait True 5", "wait False -1", "wait True 9", "notify 4", "all"], s.Calls);
+    }
+
     [Fact]
     public void InterruptEndsAWaitOfItsBudget()
     {

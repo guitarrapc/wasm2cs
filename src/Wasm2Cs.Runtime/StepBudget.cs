@@ -26,6 +26,14 @@ public sealed class StepBudget
     private volatile bool _stop;
 
     /// <summary>
+    /// Called on the code's thread each time it has spent a slice of steps (at most
+    /// <see cref="SliceSize"/>), before the next: a point, deterministic in the code's steps, where
+    /// an embedder that schedules the threads itself (<see cref="IThreadScheduler"/>) can let another
+    /// run. An <see cref="Interrupt"/> made while it runs is noticed when it returns.
+    /// </summary>
+    public Action? SliceEnd { get; set; }
+
+    /// <summary>
     /// Called by the code when its slice is spent (<paramref name="left"/> below zero): accounts
     /// for the slice, enforces the limit and an interrupt, and gives the next slice with the step
     /// being taken already drawn from it.
@@ -36,6 +44,7 @@ public sealed class StepBudget
         _taken += (ulong)(_slice - (left + 1));
         _slice = 0;
         left = 0;
+        SliceEnd?.Invoke();
         if (_stop)
         {
             _stop = false;
