@@ -646,9 +646,11 @@ internal sealed class FunctionEmitter
         if (_mod.Options.StepBudget && s == "{" && _lastLine is { } last && last.StartsWith("catch ", StringComparison.Ordinal) && !last.EndsWith('}'))
             _sb.Append("            ").Append(StepLoad).Append('\n');
         // After a call (which may grow a memory) and at the start of a catch, the sizes kept in
-        // locals are reread.
+        // locals are reread. Calls are statements of their own (PushEffect): a line that is not a
+        // statement (an `if (...)` or `switch (...)` header, whose `{` follows) has none, and a
+        // reread after it would take the place of its body.
         if (_mod.Options.BoundsChecks && _mod.Options.Optimize &&
-            (MayCall(s) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
+            ((MayCall(s) && (s.EndsWith(';') || s.EndsWith('}'))) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
             _sb.Append(ReloadMarker).Append('\n');
         _lastLine = s;
     }
