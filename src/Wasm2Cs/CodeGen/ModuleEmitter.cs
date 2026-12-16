@@ -75,7 +75,7 @@ public sealed class ModuleEmitter
         var overrides = CsOverrides.Resolve(module, options.CsOverrides);
         var slots = TableCalls.Apply(module, options.TableCalls);
         foreach (int f in overrides.Keys)
-            if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Export}\" is also in the table calls");
+            if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Label}\" is also in the table calls");
         var outer = ResolveNames(module, options.OuterLoopSteps, "outer loop steps");
         return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides, OuterLoopStepFuncs = outer }.Run();
     }

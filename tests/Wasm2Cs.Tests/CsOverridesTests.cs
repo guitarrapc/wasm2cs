@@ -31,6 +31,17 @@ public sealed class CsOverridesTests
         0x0b,
     ];
 
+    /// <summary>
+    /// The module with a name section that names function 0 <c>sum</c> and function 1 <c>twice</c>
+    /// (custom section "name", function names subsection).
+    /// </summary>
+    private static readonly byte[] s_named =
+    [
+        .. s_module,
+        0x00, 0x14, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x0d, 0x02,
+        0x00, 0x03, 0x73, 0x75, 0x6d, 0x01, 0x05, 0x74, 0x77, 0x69, 0x63, 0x65,
+    ];
+
     /// <summary>The sum of the bytes with portable vectors, checking the range first.</summary>
     private const string VectorSum = """
         uint n = (uint)l1;
@@ -64,9 +75,9 @@ public sealed class CsOverridesTests
         ],
     };
 
-    private static (Type Type, object Inst) Build(CsOverrideManifest manifest, bool steps = false)
+    private static (Type Type, object Inst) Build(CsOverrideManifest manifest, bool steps = false, byte[]? module = null)
     {
-        var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "OV", ClassName = "M", CsOverrides = manifest, StepBudget = steps });
+        var t = ModuleEmitter.Translate(Parser.Parse(module ?? s_module), new TranslateOptions { Namespace = "OV", ClassName = "M", CsOverrides = manifest, StepBudget = steps });
         var asm = Harness.CSharpCompiler.Compile("ovr_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)), optimize: true);
         var type = asm.GetType("OV.M", throwOnError: true)!;
         return (type, Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!);
@@ -119,6 +130,54 @@ public sealed class CsOverridesTests
         ulong before = (ulong)type.GetProperty("Steps")!.GetValue(inst)!;
         Assert.Equal(20, Call(inst, "twice", 0, 10));
         Assert.Equal(3UL, (ulong)type.GetProperty("Steps")!.GetValue(inst)! - before);
+    }
+
+    [Fact]
+    public void FunctionIsNamedByTheNameSection()
+    {
+        // "function" names a function by the name section, for one that need not be exported.
+        var manifest = new CsOverrideManifest
+        {
+            Functions = [new CsOverrideFunction { Function = "sum", Params = ["i32", "i32"], Result = "i32", Bodies = [new CsOverrideBody { Feature = "any", Code = "return -7;" }] }],
+        };
+        var (_, inst) = Build(manifest, module: s_named);
+        Assert.Equal(-14, Call(inst, "twice", 0, 4));
+        var module = Parser.Parse(s_named);
+        Assert.Throws<WasmFormatException>(() => ModuleEmitter.Translate(module, new TranslateOptions
+        {
+            CsOverrides = new CsOverrideManifest { Functions = [new CsOverrideFunction { Function = "nope", Params = ["i32", "i32"], Result = "i32", Bodies = [new CsOverrideBody { Feature = "any", Code = "return 0;" }] }] },
+        }));
+        // Without a name section there is nothing to name it by.
+        Assert.Throws<WasmFormatException>(() => ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { CsOverrides = manifest }));
+    }
+
+    [Fact]
+    public void ManifestNeedsExportOrFunction()
+    {
+        string dir = Directory.CreateTempSubdirectory("wasm2cs-ovr").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "a.cs"), "return 0;");
+            File.WriteAllText(Path.Combine(dir, "both.json"), """
+                {"version": 1, "functions": [{"export": "sum", "function": "sum", "params": ["i32", "i32"], "result": "i32",
+                  "bodies": [{"feature": "any", "file": "a.cs"}]}]}
+                """);
+            File.WriteAllText(Path.Combine(dir, "none.json"), """
+                {"version": 1, "functions": [{"params": ["i32", "i32"], "result": "i32", "bodies": [{"feature": "any", "file": "a.cs"}]}]}
+                """);
+            File.WriteAllText(Path.Combine(dir, "fn.json"), """
+                {"version": 1, "functions": [{"function": "sum", "params": ["i32", "i32"], "result": "i32", "bodies": [{"feature": "any", "file": "a.cs"}]}]}
+                """);
+            Assert.Throws<WasmFormatException>(() => CsOverrideManifest.Load(Path.Combine(dir, "both.json")));
+            Assert.Throws<WasmFormatException>(() => CsOverrideManifest.Load(Path.Combine(dir, "none.json")));
+            var f = Assert.Single(CsOverrideManifest.Load(Path.Combine(dir, "fn.json")).Functions);
+            Assert.Null(f.Export);
+            Assert.Equal("sum", f.Function);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     [Fact]

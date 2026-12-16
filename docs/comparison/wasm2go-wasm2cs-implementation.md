@@ -12,7 +12,7 @@ How each does it. What each can do is in [wasm2go-wasm2cs-features.md](wasm2go-w
 | Writing the code | SSA → `go/ast` → formatted output | strings built and written |
 | Parallelism | none | function bodies generated in parallel with `Parallel.For` |
 | Native code | runs `go build -gcflags=-S` at generation time and ships its output as `.s` (gcasm); also direct-asm, with its own register allocation | the output is plain C#; when speed matters it is precompiled with ReadyToRun / NativeAOT |
-| Hand-written bodies | asm overrides: a JSON manifest names exports and `.s` bodies per CPU feature; a frameless stub branches on the CPU feature variables, the lowered body is the fallback; the loader rejects calls (`internal/gcasm/asmoverride.go`) | C# overrides: the same manifest shape with `.cs` bodies; a method under the function's name tests `IsSupported` / `IsHardwareAccelerated` and calls the body with the memory base and size, the translated body (`__Wasm`) is the fallback; C# is not parsed, so the no-call rule is the project's (`src/Wasm2Cs/CodeGen/CsOverrides.cs`) |
+| Hand-written bodies | asm overrides: a JSON manifest names exports and `.s` bodies per CPU feature; a frameless stub branches on the CPU feature variables, the lowered body is the fallback; the loader rejects calls (`internal/gcasm/asmoverride.go`) | C# overrides: the same manifest shape with `.cs` bodies, naming exports or (`function`) names from the name section; a method under the function's name tests `IsSupported` / `IsHardwareAccelerated` and calls the body with the memory base and size, the translated body (`__Wasm`) is the fallback; C# is not parsed, so the no-call rule is the project's (`src/Wasm2Cs/CodeGen/CsOverrides.cs`) |
 
 ## Function bodies
 

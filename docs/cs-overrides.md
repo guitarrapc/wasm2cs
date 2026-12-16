@@ -1,7 +1,8 @@
 # C# overrides
 
 A C# override lets the project that produced a wasm module supply the
-C# body of one of its exported functions. wasm2cs wraps the body in a
+C# body of one of its functions, named by export or by the module's
+name section. wasm2cs wraps the body in a
 fixed ABI, keeps the translated body as the portable fallback, and
 dispatches at runtime on the CPU features the body declares. The
 translator never learns what the function computes; it only checks that
@@ -66,7 +67,13 @@ The contract keeps a body inside the wasm execution model:
   address arguments).
 - `export` must name an exported, module-defined function whose
   signature is exactly `params` / `result` (`result` omitted or `null`
-  when there is none). Value types: `i32`, `i64`, `f32`, `f64`. The
+  when there is none).
+- `function`, in place of `export`, names a function that need not be
+  exported by its name in the module's name section; exactly one
+  function must have that name. It is for runtime helpers that a
+  toolchain links into the module, such as compiler-rt's `__multi3`
+  (a 128-bit multiply that some builds implement as a shift-and-add
+  loop), where `Math.BigMul` is the whole body. Value types: `i32`, `i64`, `f32`, `f64`. The
   function must not make tail calls, and must not also be in
   `--table-calls`.
 - `feature` is one of, in the order they are tried: x64 `avx512`

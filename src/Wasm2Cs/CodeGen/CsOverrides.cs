@@ -6,8 +6,9 @@ using Wasm2Cs.Wasm;
 namespace Wasm2Cs.CodeGen;
 
 /// <summary>
-/// A C# override manifest (see docs/cs-overrides.md): C# bodies that replace exported, module-defined
-/// functions, each tied to the CPU feature it needs, with the translated body kept as the fallback.
+/// A C# override manifest (see docs/cs-overrides.md): C# bodies that replace module-defined functions,
+/// named by export or by the name section, each tied to the CPU feature it needs, with the translated
+/// body kept as the fallback.
 /// </summary>
 public sealed class CsOverrideManifest
 {
@@ -34,9 +35,13 @@ public sealed class CsOverrideManifest
                 string file = String(b, "file", path);
                 bodies.Add(new CsOverrideBody { Feature = String(b, "feature", path), Code = File.ReadAllText(Path.Combine(dir, file)), File = file });
             }
+            string? export = f.TryGetProperty("export", out var x) && x.ValueKind == JsonValueKind.String ? x.GetString() : null;
+            string? function = f.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.String ? fn.GetString() : null;
+            if ((export is null) == (function is null)) throw new WasmFormatException($"C# overrides {path}: each function needs \"export\" or \"function\", not both");
             functions.Add(new CsOverrideFunction
             {
-                Export = String(f, "export", path),
+                Export = export,
+                Function = function,
                 Params = [.. Array(f, "params", path).Select(p => p.GetString() ?? throw Bad(path, "params"))],
                 Result = f.TryGetProperty("result", out var r) && r.ValueKind != JsonValueKind.Null ? r.GetString() : null,
                 Bodies = bodies,
@@ -59,10 +64,20 @@ public sealed class CsOverrideManifest
     private static WasmFormatException Bad(string path, string name) => new($"C# overrides {path}: missing or invalid \"{name}\"");
 }
 
-/// <summary>One overridden export.</summary>
+/// <summary>One overridden function.</summary>
 public sealed class CsOverrideFunction
 {
-    public required string Export { get; init; }
+    /// <summary>The export that names the function, or null when <see cref="Function"/> does.</summary>
+    public string? Export { get; init; }
+
+    /// <summary>
+    /// The function's name in the module's name section, for a function that is not exported (a
+    /// runtime helper such as <c>__multi3</c>), or null when <see cref="Export"/> names it.
+    /// </summary>
+    public string? Function { get; init; }
+
+    /// <summary>The name the manifest gives the function, for messages.</summary>
+    public string Label => Export ?? Function ?? "";
 
     /// <summary>The parameter types: <c>i32</c>, <c>i64</c>, <c>f32</c> or <c>f64</c>.</summary>
     public IReadOnlyList<string> Params { get; init; } = [];
@@ -123,24 +138,38 @@ internal static class CsOverrides
         }
         foreach (var f in manifest.Functions)
         {
-            var e = m.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == f.Export)
-                ?? throw new WasmFormatException($"C# overrides: no exported function \"{f.Export}\"");
-            if (e.Index < m.ImportedFuncCount) throw new WasmFormatException($"C# overrides: \"{f.Export}\" is an imported function");
-            var t = m.FuncTypeOf(e.Index);
-            var want = new FuncType([.. f.Params.Select(p => Type(p, f.Export))], f.Result is null ? [] : [Type(f.Result, f.Export)]);
+            int index = FunctionIndex(m, f);
+            if (index < m.ImportedFuncCount) throw new WasmFormatException($"C# overrides: \"{f.Label}\" is an imported function");
+            var t = m.FuncTypeOf(index);
+            var want = new FuncType([.. f.Params.Select(p => Type(p, f.Label))], f.Result is null ? [] : [Type(f.Result, f.Label)]);
             if (!t.Equals(want))
-                throw new WasmFormatException($"C# overrides: \"{f.Export}\" is ({string.Join(", ", t.Params.Select(Name))}) -> ({string.Join(", ", t.Results.Select(Name))}), not the manifest's ({string.Join(", ", f.Params)}) -> ({f.Result})");
-            if (f.Bodies.Count == 0) throw new WasmFormatException($"C# overrides: \"{f.Export}\" has no body");
+                throw new WasmFormatException($"C# overrides: \"{f.Label}\" is ({string.Join(", ", t.Params.Select(Name))}) -> ({string.Join(", ", t.Results.Select(Name))}), not the manifest's ({string.Join(", ", f.Params)}) -> ({f.Result})");
+            if (f.Bodies.Count == 0) throw new WasmFormatException($"C# overrides: \"{f.Label}\" has no body");
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var b in f.Bodies)
             {
                 if (!Features.Any(x => x.Name == b.Feature))
-                    throw new WasmFormatException($"C# overrides: \"{f.Export}\": unknown feature \"{b.Feature}\" (one of {string.Join(", ", Features.Select(x => x.Name))})");
-                if (!seen.Add(b.Feature)) throw new WasmFormatException($"C# overrides: \"{f.Export}\": two bodies for \"{b.Feature}\"");
+                    throw new WasmFormatException($"C# overrides: \"{f.Label}\": unknown feature \"{b.Feature}\" (one of {string.Join(", ", Features.Select(x => x.Name))})");
+                if (!seen.Add(b.Feature)) throw new WasmFormatException($"C# overrides: \"{f.Label}\": two bodies for \"{b.Feature}\"");
             }
-            if (!result.TryAdd(e.Index, f)) throw new WasmFormatException($"C# overrides: function {e.Index} is overridden twice (\"{f.Export}\")");
+            if (!result.TryAdd(index, f)) throw new WasmFormatException($"C# overrides: function {index} is overridden twice (\"{f.Label}\")");
         }
         return result;
+    }
+
+    /// <summary>The function an entry names: by export, or by its one name in the name section.</summary>
+    private static int FunctionIndex(Module m, CsOverrideFunction f)
+    {
+        if (f.Export is { } export)
+            return m.Exports.FirstOrDefault(x => x.Kind == ExternalKind.Func && x.Name == export)?.Index
+                ?? throw new WasmFormatException($"C# overrides: no exported function \"{export}\"");
+        var named = m.FunctionNames.Where(kv => kv.Value == f.Function).Select(kv => kv.Key).ToList();
+        return named.Count switch
+        {
+            1 => named[0],
+            0 => throw new WasmFormatException($"C# overrides: no function named \"{f.Function}\" in the name section"),
+            _ => throw new WasmFormatException($"C# overrides: {named.Count} functions are named \"{f.Function}\""),
+        };
     }
 
     private static ValType Type(string s, string export) => s switch
@@ -200,7 +229,7 @@ internal static class CsOverrides
         foreach (var (feature, _) in bodies)
         {
             var b = f.Bodies.First(x => x.Feature == feature);
-            sb.Append("    // ").Append(f.Export).Append(", ").Append(feature).Append(b.File is null ? "" : ": " + b.File).Append('\n');
+            sb.Append("    // ").Append(f.Label).Append(", ").Append(feature).Append(b.File is null ? "" : ": " + b.File).Append('\n');
             sb.Append("    private static ").Append(ret).Append(' ').Append(name).Append("__").Append(feature)
               .Append("(byte* mem, ulong size").Append(ps).Append(")\n    {\n        unchecked\n        {\n");
             foreach (var line in b.Code.Replace("\r\n", "\n").TrimEnd().Split('\n'))
