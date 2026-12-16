@@ -85,3 +85,21 @@ jobs:
           WASM2CS_EXPECT_GUARD_TRAPS: "1"
       - name: Guard traps in a NativeAOT binary and under the JIT
         run: scripts/aot-smoke.sh
+
+  # osx-x64: the unit tests, whose guard tests trap under the JIT (the Mach exception relay on
+  # x86_64). No wabt here: Homebrew has no bottle for the Intel image and builds it from source.
+  macos-intel:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+      - name: Test
+        run: dotnet test Wasm2Cs.slnx -c Release
+        env:
+          WASM2CS_EXPECT_GUARD_TRAPS: "1"
