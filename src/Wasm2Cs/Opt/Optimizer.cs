@@ -27,6 +27,7 @@ internal static class Optimizer
             bool changed = Propagate.Run(ir);
             changed |= Cleanup.DeadStores(ir);
             changed |= Liveness.Run(ir);
+            changed |= Conditions.Run(ir);
             changed |= Cleanup.Flatten(ir, steps);
             if (!changed) break;
         }

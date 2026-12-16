@@ -57,6 +57,19 @@ nothing changes:
   values, and blocks no branch targets (their statements move into the
   enclosing block; loops stay under `--step-budget`, where each takes a
   step).
+- **Kept conditions**: LLVM rotates a loop so that its exit test reads
+  the counter before the counter advances, and keeps the test in a
+  local: `x = i < n; i = i + 1; br_if x`. Kept in a local, the test is a
+  `setcc`, a zero-extension and a `test` before the branch. The branch
+  takes the comparison itself, and when the statements in between write
+  a local the test reads, they run on both edges after the test:
+  `if (i < n) { i = i + 1; goto top; } i = i + 1;`. A `br_if` on a
+  `local.tee` of a comparison is split the same way. The local keeps its
+  value on each edge (`x = 1` and `x = 0`), which the dead-store passes
+  drop when nothing reads it. A Rust LZ77 compressor's match loop
+  (`while ... && l < 258 && a[l] == b[l]`) ran 8% faster (101.1 to
+  92.4 ms, NativeAOT, best of 9); the kernel's shell loops are
+  unchanged within noise.
 - **Local sharing**: the values the tree had to put into locals of their
   own, and the locals of inlined bodies, share locals when their lives
   do not overlap, so a large function stays within the locals the .NET
