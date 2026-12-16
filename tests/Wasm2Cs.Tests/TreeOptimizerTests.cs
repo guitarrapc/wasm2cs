@@ -62,6 +62,13 @@ public sealed class TreeOptimizerTests
     [InlineData(3, false)]
     public void RandomDispatchLoopsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, control: true);
 
+    /// <summary>The same with helpers that always return one constant (their callers' tests of it fold).</summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void RandomConstantReturnsGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, control: true, constant: true);
+
     /// <summary>
     /// Accesses that may leave the memory (addresses up to 128 KiB in a 64 KiB memory), with
     /// --bounds-checks: the optimized build with the checks an earlier access covers left out
@@ -90,9 +97,9 @@ public sealed class TreeOptimizerTests
             }
     }
 
-    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false, bool control = false)
+    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false, bool control = false, bool constant = false)
     {
-        var wasm = new Generator(seed, memory, grow, control).Module();
+        var wasm = new Generator(seed, memory, grow, control, constant: constant).Module();
         // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
         bool checks = memory && seed % 3 == 0;
         // A fifth of the seeds also move blocks and loops of the optimized build into methods of their own.
@@ -247,13 +254,14 @@ public sealed class TreeOptimizerTests
     /// Writes a module of <see cref="Mains"/> exported functions f0.. and <see cref="Helpers"/> leaf
     /// helpers, all (i32, i32, i64, i64) -> i64 with locals 4, 5 (i32) and 6, 7 (i64).
     /// </summary>
-    private sealed class Generator(int seed, bool memory, bool grow = false, bool control = false, bool oob = false)
+    private sealed class Generator(int seed, bool memory, bool grow = false, bool control = false, bool oob = false, bool constant = false)
     {
         private readonly Random _r = new(seed);
         // Draws for memory.grow and memory.size come from their own source, so the rest of a seed's module stays as it was.
         private readonly Random _g = new(seed ^ 0x5BD1E995);
         private readonly Random _c = new(seed ^ 0x27D4EB2F);
         private readonly Random _o = new(seed ^ 0x165667B1);
+        private readonly Random _k = new(seed ^ 0x61C88647);
         private List<byte> _b = [];
         private bool _helper;
         private int _depth;
@@ -268,9 +276,26 @@ public sealed class TreeOptimizerTests
                 _helper = i >= Mains;
                 _b = [];
                 _b.AddRange([0x02, 0x02, 0x7F, 0x02, 0x7E]); // locals: 2 x i32, 2 x i64
+                // Some helpers return one constant whatever happens (as Go's panic functions return 1):
+                // by return, by a branch to the function's label and by falling off its end.
+                long? k = constant && _helper && _k.Next(2) == 0 ? s_consts[_k.Next(s_consts.Length)] : null;
+                if (k is { } c0 && _k.Next(2) == 0)
+                {
+                    Expr(false, 2);
+                    _b.AddRange([0x04, 0x40, 0x42]);
+                    S(_b, c0);
+                    if (_k.Next(2) == 0) _b.Add(0x0F);
+                    else _b.AddRange([0x0C, 0x01]);
+                    _b.Add(0x0B);
+                }
                 int stmts = _r.Next(1, 5);
                 for (int s = 0; s < stmts; s++) Statement();
                 Expr(true, 4);
+                if (k is { } c1)
+                {
+                    _b.AddRange([0x1A, 0x42]);
+                    S(_b, c1);
+                }
                 _b.Add(0x0B);
                 bodies.Add([.. _b]);
             }
