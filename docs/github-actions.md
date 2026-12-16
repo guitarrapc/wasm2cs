@@ -11,6 +11,7 @@ cannot change what runs here.
 |---|---|---|
 | `ci.yml` | push, pull request | Builds and runs the unit tests and the WebAssembly spec tests (with bounds checks, outlined, and on guarded memories), then checks guard traps in a NativeAOT binary (`scripts/aot-smoke.sh`). A `go-smoke` job translates a Go program (`GOOS=wasip1`, the runner's Go) and compares its output in a NativeAOT binary with the native program's (`scripts/go-smoke.sh`), with default options and with bounds checks, step budget and outlining. A macOS job (arm64) runs the unit tests, the spec tests and the smoke (NativeAOT and JIT), and a `macos-intel` job (x64) the unit tests, whose guard tests trap under the JIT; both are skipped while the repository is private |
 | `actions-lock.yml` | push to main, pull request | `gh actions-lock --verify`: fails when `actions.lock` is stale or does not match upstream |
+| `upstream-sync.yml` | every 6 hours, `workflow_dispatch`; pull request changing it, `scripts/upstream-sync.sh` or `docs/comparison/upstream.json` (dry run) | `scripts/upstream-sync.sh`: compares the upstream commits recorded in `docs/comparison/upstream.json` with upstream's branch and, when upstream has moved, opens or updates one issue per upstream labelled `upstream-sync` listing the new commits, tags and changed files (see [Following upstream](#following-upstream)). It uses no actions, so its `actions.lock` entry is empty; it needs only `GITHUB_TOKEN` (`issues: write`) |
 
 ## macOS while the repository is private
 
@@ -23,6 +24,24 @@ scripts/prepare-spectest.sh
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest WASM2CS_EXPECT_GUARD_TRAPS=1 dotnet test Wasm2Cs.slnx -c Release
 scripts/aot-smoke.sh
 ```
+
+## Following upstream
+
+Each repository follows a goccy project: wasm2cs follows
+[goccy/wasm2go](https://github.com/goccy/wasm2go), linuxwasm2cs follows
+[goccy/linuxwasm2go](https://github.com/goccy/linuxwasm2go), and cs-linux
+follows [goccy/go-linux](https://github.com/goccy/go-linux).
+`docs/comparison/upstream.json` records the upstream commit the comparison
+documents were last checked against. `upstream-sync.yml` checks upstream every
+6 hours; when it has new commits, it opens an issue labelled `upstream-sync`
+(or updates the open one in place) that lists them. The issue is the work item:
+port what applies, update the rows in `docs/comparison/` the commits affect,
+then move `commit` in `upstream.json` and "Versions compared" in
+`docs/comparison/README.md` to the reviewed upstream commit in the pull request
+that closes the issue.
+
+To check by hand without touching issues: `scripts/upstream-sync.sh --dry-run`
+(needs `gh` signed in and `jq`).
 
 ## Updating an action
 

@@ -10,6 +10,7 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-dotnet@v6.1.0'
+    '.github/workflows/upstream-sync.yml': []
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
