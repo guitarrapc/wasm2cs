@@ -82,14 +82,14 @@ A prototype that works without it:
 | # | Step | wasm2go | Status |
 |---|---|---|---|
 | 1 | Dead-code elimination | `reachability.go` | ✅ #23 |
-| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (this PR) |
-| 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | 🟡 covered checks left out within straight-line code (#45); size in locals (this PR); loop-entry checks planned |
+| 2 | Guard pages that trap (JIT and NativeAOT, 64-bit Linux and macOS); then on by default | `linearmem_guard.go`, `memoryAccessTrap` | ✅ traps (#24), default (#25), memory64 (#27) |
+| 3 | Cheaper bounds checks where they remain | `emit_memguard.go`, `emit_memloop.go` | 🟡 covered checks left out within straight-line code (#45); size in locals (#46); loop-entry checks planned |
 | 4 | Step budget and `Interrupt()` | `steps.go` | ✅ #26 |
-| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | ✅ MemOpt within straight-line code and threaded dispatch loops; tree passes: leaf inlining, ConstProp/copy propagation, folding, BranchFold, DCE, local sharing (this PR) |
-| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (this PR) |
-| 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (this PR) |
-| 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (#32) and under the JIT (this PR); Windows planned |
-| 9 | Hand-written bodies for hot leaf functions, chosen by CPU feature | `asm-overrides` (`internal/gcasm/asmoverride.go`) | ✅ C# overrides, `--cs-overrides` (this PR) |
+| 5 | Generation-time optimization passes | `internal/ssa/pass`, `lower/inline.go` | ✅ MemOpt within straight-line code and threaded dispatch loops; tree passes: leaf inlining, ConstProp/copy propagation, folding, BranchFold, DCE, local sharing (#52, #54); selects as statements (#56) |
+| 6 | Copy-on-write snapshots and fork; restoring globals from a snapshot; a memory the host reserves up front and fills with an `InstallDataSegments` call | `sharedimage`, `proc_fork` | ✅ save and resume (#29), copy-on-write images and fork (#30), WASI `fork` (#33) |
+| 7 | Large tables: element segments as constant data (wasm2go splits them into functions, 39 `InitElemSeg` for the kernel's ~8,600 entries); then a constant per `--table-calls` slot, the counterpart of `kwslots.go` | linuxwasm2go `InitElemSeg`, `kwslots.go` | ✅ segments (#28); slot constants from `--table-calls` (#31) |
+| 8 | Guard traps on macOS (osx-x64, osx-arm64) and Windows (vectored exception handler) | guard traps on macOS | ✅ macOS in NativeAOT (#32) and under the JIT (#34); Windows, vectored exception handler (#47) |
+| 9 | Hand-written bodies for hot leaf functions, chosen by CPU feature | `asm-overrides` (`internal/gcasm/asmoverride.go`) | ✅ C# overrides, `--cs-overrides` (#53) |
 
 ### 2. Guard pages that trap
 
