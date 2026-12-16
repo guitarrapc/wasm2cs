@@ -48,9 +48,16 @@ public sealed class TreeOptimizerTests
     [InlineData(3114, true)]
     public void RandomFunctionsWithMemoryGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true);
 
-    private static void Compare(int seed, bool stepBudget, bool memory)
+    /// <summary>The same with memory.grow and memory.size too (at most 4 pages; accesses stay in the first).</summary>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(3, true)]
+    [InlineData(6, false)]
+    public void RandomFunctionsThatGrowMemoryGiveTheSameResults(int seed, bool stepBudget) => Compare(seed, stepBudget, memory: true, grow: true);
+
+    private static void Compare(int seed, bool stepBudget, bool memory, bool grow = false)
     {
-        var wasm = new Generator(seed, memory).Module();
+        var wasm = new Generator(seed, memory, grow).Module();
         // Explicit bounds checks for a third of the memory seeds (sizes kept in locals, covered checks left out).
         bool checks = memory && seed % 3 == 0;
         var plain = New(wasm, optimize: false, stepBudget, checks);
@@ -203,9 +210,11 @@ public sealed class TreeOptimizerTests
     /// Writes a module of <see cref="Mains"/> exported functions f0.. and <see cref="Helpers"/> leaf
     /// helpers, all (i32, i32, i64, i64) -> i64 with locals 4, 5 (i32) and 6, 7 (i64).
     /// </summary>
-    private sealed class Generator(int seed, bool memory)
+    private sealed class Generator(int seed, bool memory, bool grow = false)
     {
         private readonly Random _r = new(seed);
+        // Draws for memory.grow and memory.size come from their own source, so the rest of a seed's module stays as it was.
+        private readonly Random _g = new(seed ^ 0x5BD1E995);
         private List<byte> _b = [];
         private bool _helper;
         private int _depth;
@@ -232,7 +241,7 @@ public sealed class TreeOptimizerTests
             U(funcs, Mains + Helpers);
             for (int i = 0; i < Mains + Helpers; i++) funcs.Add(0x00);
             Section(m, 3, funcs);
-            if (memory) Section(m, 5, new List<byte> { 0x01, 0x00, 0x01 }); // one page
+            if (memory) Section(m, 5, grow ? new List<byte> { 0x01, 0x01, 0x01, 0x04 } : new List<byte> { 0x01, 0x00, 0x01 }); // one page (up to 4)
             var exports = new List<byte>();
             U(exports, Mains);
             for (int i = 0; i < Mains; i++)
@@ -293,6 +302,13 @@ public sealed class TreeOptimizerTests
 
         private void Statement()
         {
+            if (grow && _g.Next(6) == 0)
+            {
+                // memory.grow by 0 or 1 page (fails with -1 at the maximum), its result kept or dropped.
+                _b.AddRange([0x41, (byte)_g.Next(2), 0x40, 0x00]);
+                if (_g.Next(2) == 0) _b.Add(0x1A); else _b.AddRange([0x21, 0x04]);
+                return;
+            }
             int k = _r.Next(memory ? 6 : 5);
             if (k == 5)
             {
@@ -396,6 +412,11 @@ public sealed class TreeOptimizerTests
 
         private void Expr(bool i64, int depth)
         {
+            if (grow && !i64 && _g.Next(12) == 0)
+            {
+                _b.AddRange([0x3F, 0x00]); // memory.size
+                return;
+            }
             if (depth <= 0 || _r.Next(5) == 0)
             {
                 if (_r.Next(2) == 0) Const(i64);
