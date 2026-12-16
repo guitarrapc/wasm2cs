@@ -8,7 +8,7 @@ namespace Wasm2Cs.Opt;
 internal static class Optimizer
 {
     /// <summary>The optimized body and locals (beyond the parameters) of a function, or null to keep it.</summary>
-    public static (byte[] Code, ValType[] Locals)? Run(Module m, int funcIndex, Function f, Inliner? inliner, bool steps)
+    public static (byte[] Code, ValType[] Locals)? Run(Module m, int funcIndex, Function f, Inliner? inliner, bool steps, bool boundsChecks = false)
     {
         FuncIr ir;
         try
@@ -30,6 +30,8 @@ internal static class Optimizer
             if (!changed) break;
         }
         Remat.Run(ir);
+        // Explicit checks of memory 0 (32-bit): the ones an earlier access covers are marked.
+        if (boundsChecks && m.TotalMemoryCount > 0 && !m.MemoryOf(0).Is64) Checks.Run(ir);
         Coalesce.Run(ir, ir.Type.Params.Length + f.Locals.Length);
         var code = TreeEncoder.Encode(ir);
         return (code, [.. ir.Locals.Skip(ir.Type.Params.Length)]);

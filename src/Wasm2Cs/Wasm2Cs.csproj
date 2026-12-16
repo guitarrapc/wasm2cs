@@ -2,4 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Wasm2Cs</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Wasm2Cs.Tests" />
+  </ItemGroup>
 </Project>
