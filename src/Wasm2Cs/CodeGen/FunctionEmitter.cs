@@ -650,10 +650,14 @@ internal sealed class FunctionEmitter
         // statement (an `if (...)` or `switch (...)` header, whose `{` follows) has none, and a
         // reread after it would take the place of its body.
         if (_mod.Options.BoundsChecks && _mod.Options.Optimize &&
-            ((MayCall(s) && (s.EndsWith(';') || s.EndsWith('}'))) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
+            ((MayCall(s) && (s.EndsWith(';') || s.EndsWith('}')) && !Leaves(s)) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
             _sb.Append(ReloadMarker).Append('\n');
         _lastLine = s;
     }
+
+    /// <summary>A `return` or `throw` statement: nothing after it runs.</summary>
+    private static bool Leaves(string s) =>
+        s.StartsWith("return", StringComparison.Ordinal) || s.StartsWith("throw ", StringComparison.Ordinal);
 
     /// <summary>Whether a statement may call a function of the module (or grow a memory).</summary>
     private static bool MayCall(string s)
