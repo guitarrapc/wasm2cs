@@ -95,6 +95,23 @@ results is left as it is. Then, while the C# is written:
   conditional move only a `?:` whose value a local takes. In unkernel's
   CPU emulator (the flags of `adds`, `subs` and the like) the frame
   shrank from 0x778 to 0x528 bytes and a shell loop ran 4 to 9% faster.
+- **Selects on data without a branch**: inside a loop the .NET JIT
+  makes no conditional move at all (a loop-carried `cmov` can stall,
+  it reasons), so a `?:` there is a branch. LLVM writes `select` where
+  the native code is branch-free on purpose (`select_unpredictable` in
+  Rust's sorts, sorting networks of min and max), and as branches these
+  mispredict about half the time. A select inside a loop whose
+  condition reads a variable the same loop loaded from memory or got
+  from a call (or computed from one) is written
+  `b ^ ((a ^ b) & -(c ? 1 : 0))`: a `setcc` and four operations, no
+  branch. Selects on counters, bounds and values read before the loop
+  stay `?:`, which the predictor gets right and which costs less than
+  the arithmetic when it does. Rust's `sort_unstable` of a million
+  `u64` and a `String` sort ran 22% faster (2,137 to 1,670 ms for 30
+  rounds, NativeAOT), Go's map insert 13% (68.6 to 59.4 ms) and
+  `encoding/json` 2.5%; a Rust text workload whose float parsing takes
+  the min of lengths it loads ran about 2% slower; the kernel's shell,
+  pipe, find and interpreter loops are unchanged within noise.
 
 - **Memory facts** (wasm2go's MemOpt): within straight-line code, a
   load of bytes that were just loaded or stored, at the same base,
