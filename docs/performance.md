@@ -159,6 +159,26 @@ memory facts and the folding find nothing left in it, but leaf
 inlining makes an interpreted shell loop with `sha256sum` of 32 MiB
 about 5% faster (16.8 s against 17.9 s, NativeAOT, mean of 3).
 
+## SIMD
+
+A `v128` is a `Vector128<byte>`, and each SIMD instruction is a method
+of `Wasm2Cs.Runtime.Simd` that the .NET JIT inlines. Most are one
+`Vector128` operation with wasm's semantics on every platform. The
+others are built from them: `i8x16.shuffle` is one table lookup
+(`pshufb`, `tbl`) when its lanes come from one operand, which the
+generator sees from the constant lanes, and an OR of two otherwise;
+`i8x16.popcnt` looks up each nibble; the saturating, narrowing,
+pairwise, dot-product and float min/max/pmin/pmax instructions and the
+`i32x4` conversions use `Vector128`'s own (or `pavgb`, `pmulhrsw`,
+`pmaddwd`, `urhadd`, `sqrdmulh` where the platform has them, with a
+portable form otherwise). The spec tests pass with hardware intrinsics
+on and off (`DOTNET_EnableHWIntrinsic=0`, `DOTNET_EnableAVX=0`).
+
+A Rust SHA-256 built with `-C target-feature=+simd128` (LLVM vectorizes
+its message schedule with shuffles) ran in 101.8 ms when shuffles went
+lane by lane, and in 15.8 ms with them as above (NativeAOT, best of 5),
+against 16.9 ms for the same program built without SIMD.
+
 ## Build time
 
 See [Large modules](large-modules.md#split-files).

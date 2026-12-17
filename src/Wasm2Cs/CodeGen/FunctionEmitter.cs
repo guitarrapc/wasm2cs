@@ -2378,12 +2378,22 @@ internal sealed class FunctionEmitter
                 return;
             case 13:
                 {
-                    var lanes = r.ReadBytes(16);
+                    byte[] lanes = r.ReadBytes(16).ToArray();
                     foreach (var l in lanes) if (l >= 32) throw new WasmFormatException("invalid lane index");
                     var b = Pop();
                     var a = Pop();
-                    PushPure("Simd.Shuffle(" + a.Expr + ", " + b.Expr + ", 0x" + BitConverter.ToUInt64(lanes[..8]).ToString("X16", CultureInfo.InvariantCulture)
-                        + "UL, 0x" + BitConverter.ToUInt64(lanes[8..]).ToString("X16", CultureInfo.InvariantCulture) + "UL)", ValType.V128, Union(a.Refs, b.Refs));
+                    static string Hex(ReadOnlySpan<byte> l) => "0x" + BitConverter.ToUInt64(l).ToString("X16", CultureInfo.InvariantCulture) + "UL";
+                    // Values on the stack have no effect, so an operand no lane picks can go: a shuffle
+                    // of one vector is one table lookup.
+                    if (lanes.All(l => l < 16))
+                        PushPure("Simd.Shuffle(" + a.Expr + ", " + Hex(lanes[..8]) + ", " + Hex(lanes[8..]) + ")", ValType.V128, a.Refs);
+                    else if (lanes.All(l => l >= 16))
+                    {
+                        var own = lanes.Select(l => (byte)(l - 16)).ToArray();
+                        PushPure("Simd.Shuffle(" + b.Expr + ", " + Hex(own[..8]) + ", " + Hex(own[8..]) + ")", ValType.V128, b.Refs);
+                    }
+                    else
+                        PushPure("Simd.Shuffle(" + a.Expr + ", " + b.Expr + ", " + Hex(lanes[..8]) + ", " + Hex(lanes[8..]) + ")", ValType.V128, Union(a.Refs, b.Refs));
                     return;
                 }
             case >= 21 and <= 34:

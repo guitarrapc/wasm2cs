@@ -1,13 +1,16 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 namespace Wasm2Cs.Runtime;
 
 /// <summary>
 /// The fixed-width SIMD instructions (v128). A v128 value is a <c>Vector128&lt;byte&gt;</c>;
 /// each operation reinterprets it as the lanes it works on. Operations whose .NET counterpart
-/// has the same semantics on every platform use it; the others work lane by lane.
+/// has the same semantics on every platform use it; a few use an instruction of the platform
+/// that has them; the rest work lane by lane.
 /// </summary>
 public static unsafe class Simd
 {
@@ -45,28 +48,24 @@ public static unsafe class Simd
 
     // ---- shuffles, splats, lanes ----
 
+    /// <summary>
+    /// i8x16.shuffle: lane i of the result is lane idx[i] of a:b (32 lanes). Inlined, the indices
+    /// are a constant and each <see cref="Vector128.Shuffle(Vector128{byte}, Vector128{byte})"/>
+    /// is one table lookup (pshufb, tbl); an index past a vector's 16 lanes gives 0 there.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<byte> Shuffle(Vector128<byte> a, Vector128<byte> b, ulong lo, ulong hi)
     {
         var idx = Vector128.Create(lo, hi).AsByte();
-        Vector128<byte> r = default;
-        for (int i = 0; i < 16; i++)
-        {
-            int k = idx.GetElement(i);
-            r = r.WithElement(i, k < 16 ? a.GetElement(k) : b.GetElement(k - 16));
-        }
-        return r;
+        return Vector128.Shuffle(a, idx) | Vector128.Shuffle(b, idx - Vector128.Create((byte)16));
     }
 
-    public static Vector128<byte> Swizzle(Vector128<byte> a, Vector128<byte> s)
-    {
-        Vector128<byte> r = default;
-        for (int i = 0; i < 16; i++)
-        {
-            int k = s.GetElement(i);
-            r = r.WithElement(i, k < 16 ? a.GetElement(k) : (byte)0);
-        }
-        return r;
-    }
+    /// <summary>i8x16.shuffle whose indices all pick lanes of one operand (0..15).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> Shuffle(Vector128<byte> a, ulong lo, ulong hi) => Vector128.Shuffle(a, Vector128.Create(lo, hi).AsByte());
+
+    // An index of 16 or more selects 0, as Vector128.Shuffle does.
+    public static Vector128<byte> Swizzle(Vector128<byte> a, Vector128<byte> s) => Vector128.Shuffle(a, s);
 
     public static Vector128<byte> SplatI8(int x) => Vector128.Create((byte)x);
     public static Vector128<byte> SplatI16(int x) => Vector128.Create((short)x).AsByte();
@@ -172,95 +171,81 @@ public static unsafe class Simd
     public static Vector128<byte> I8Neg(Vector128<byte> a) => (-a.AsSByte()).AsByte();
     public static Vector128<byte> I8Popcnt(Vector128<byte> a)
     {
-        Vector128<byte> r = default;
-        for (int i = 0; i < 16; i++) r = r.WithElement(i, (byte)BitOperations.PopCount(a.GetElement(i)));
-        return r;
+        // The bits set in each nibble, looked up in a table of 16.
+        var nibbles = Vector128.Create((byte)0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4);
+        var low = Vector128.Create((byte)15);
+        return Vector128.Shuffle(nibbles, a & low) + Vector128.Shuffle(nibbles, Vector128.ShiftRightLogical(a, 4) & low);
     }
     public static Vector128<byte> I8Add(Vector128<byte> a, Vector128<byte> b) => a + b;
     public static Vector128<byte> I8Sub(Vector128<byte> a, Vector128<byte> b) => a - b;
-    public static Vector128<byte> I8AddSatS(Vector128<byte> a, Vector128<byte> b) => Lanes8S(a, b, static (x, y) => SatS8(x + y));
-    public static Vector128<byte> I8AddSatU(Vector128<byte> a, Vector128<byte> b) => Lanes8U(a, b, static (x, y) => SatU8(x + y));
-    public static Vector128<byte> I8SubSatS(Vector128<byte> a, Vector128<byte> b) => Lanes8S(a, b, static (x, y) => SatS8(x - y));
-    public static Vector128<byte> I8SubSatU(Vector128<byte> a, Vector128<byte> b) => Lanes8U(a, b, static (x, y) => SatU8(x - y));
+    public static Vector128<byte> I8AddSatS(Vector128<byte> a, Vector128<byte> b) => Vector128.AddSaturate(a.AsSByte(), b.AsSByte()).AsByte();
+    public static Vector128<byte> I8AddSatU(Vector128<byte> a, Vector128<byte> b) => Vector128.AddSaturate(a, b);
+    public static Vector128<byte> I8SubSatS(Vector128<byte> a, Vector128<byte> b) => Vector128.SubtractSaturate(a.AsSByte(), b.AsSByte()).AsByte();
+    public static Vector128<byte> I8SubSatU(Vector128<byte> a, Vector128<byte> b) => Vector128.SubtractSaturate(a, b);
     public static Vector128<byte> I8MinS(Vector128<byte> a, Vector128<byte> b) => Vector128.Min(a.AsSByte(), b.AsSByte()).AsByte();
     public static Vector128<byte> I8MinU(Vector128<byte> a, Vector128<byte> b) => Vector128.Min(a, b);
     public static Vector128<byte> I8MaxS(Vector128<byte> a, Vector128<byte> b) => Vector128.Max(a.AsSByte(), b.AsSByte()).AsByte();
     public static Vector128<byte> I8MaxU(Vector128<byte> a, Vector128<byte> b) => Vector128.Max(a, b);
-    public static Vector128<byte> I8AvgrU(Vector128<byte> a, Vector128<byte> b) => Lanes8U(a, b, static (x, y) => (x + y + 1) >> 1);
+    // (a + b + 1) >> 1 without widening: (a | b) - ((a ^ b) >> 1).
+    public static Vector128<byte> I8AvgrU(Vector128<byte> a, Vector128<byte> b) =>
+        Sse2.IsSupported ? Sse2.Average(a, b) :
+        AdvSimd.IsSupported ? AdvSimd.FusedAddRoundedHalving(a, b) :
+        (a | b) - Vector128.ShiftRightLogical(a ^ b, 1);
     public static Vector128<byte> I8Shl(Vector128<byte> a, int n) => Vector128.ShiftLeft(a, n & 7);
     public static Vector128<byte> I8ShrS(Vector128<byte> a, int n) => Vector128.ShiftRightArithmetic(a.AsSByte(), n & 7).AsByte();
     public static Vector128<byte> I8ShrU(Vector128<byte> a, int n) => Vector128.ShiftRightLogical(a, n & 7);
 
-    public static Vector128<byte> I8NarrowI16S(Vector128<byte> a, Vector128<byte> b)
-    {
-        Vector128<sbyte> r = default;
-        var x = a.AsInt16();
-        var y = b.AsInt16();
-        for (int i = 0; i < 8; i++)
-        {
-            r = r.WithElement(i, (sbyte)Math.Clamp((int)x.GetElement(i), sbyte.MinValue, sbyte.MaxValue));
-            r = r.WithElement(i + 8, (sbyte)Math.Clamp((int)y.GetElement(i), sbyte.MinValue, sbyte.MaxValue));
-        }
-        return r.AsByte();
-    }
+    public static Vector128<byte> I8NarrowI16S(Vector128<byte> a, Vector128<byte> b) => Vector128.NarrowWithSaturation(a.AsInt16(), b.AsInt16()).AsByte();
 
-    public static Vector128<byte> I8NarrowI16U(Vector128<byte> a, Vector128<byte> b)
-    {
-        Vector128<byte> r = default;
-        var x = a.AsInt16();
-        var y = b.AsInt16();
-        for (int i = 0; i < 8; i++)
-        {
-            r = r.WithElement(i, (byte)Math.Clamp((int)x.GetElement(i), 0, 255));
-            r = r.WithElement(i + 8, (byte)Math.Clamp((int)y.GetElement(i), 0, 255));
-        }
-        return r;
-    }
+    // Signed lanes, saturated to 0..255: negative ones become 0, then the narrowing saturates the rest.
+    public static Vector128<byte> I8NarrowI16U(Vector128<byte> a, Vector128<byte> b) =>
+        Vector128.NarrowWithSaturation(Vector128.Max(a.AsInt16(), Vector128<short>.Zero).AsUInt16(), Vector128.Max(b.AsInt16(), Vector128<short>.Zero).AsUInt16());
 
     public static Vector128<byte> I16Abs(Vector128<byte> a) => Vector128.Abs(a.AsInt16()).AsByte();
     public static Vector128<byte> I16Neg(Vector128<byte> a) => (-a.AsInt16()).AsByte();
     public static Vector128<byte> I16Add(Vector128<byte> a, Vector128<byte> b) => (a.AsInt16() + b.AsInt16()).AsByte();
     public static Vector128<byte> I16Sub(Vector128<byte> a, Vector128<byte> b) => (a.AsInt16() - b.AsInt16()).AsByte();
     public static Vector128<byte> I16Mul(Vector128<byte> a, Vector128<byte> b) => (a.AsInt16() * b.AsInt16()).AsByte();
-    public static Vector128<byte> I16AddSatS(Vector128<byte> a, Vector128<byte> b) => Lanes16S(a, b, static (x, y) => SatS16(x + y));
-    public static Vector128<byte> I16AddSatU(Vector128<byte> a, Vector128<byte> b) => Lanes16U(a, b, static (x, y) => SatU16(x + y));
-    public static Vector128<byte> I16SubSatS(Vector128<byte> a, Vector128<byte> b) => Lanes16S(a, b, static (x, y) => SatS16(x - y));
-    public static Vector128<byte> I16SubSatU(Vector128<byte> a, Vector128<byte> b) => Lanes16U(a, b, static (x, y) => SatU16(x - y));
+    public static Vector128<byte> I16AddSatS(Vector128<byte> a, Vector128<byte> b) => Vector128.AddSaturate(a.AsInt16(), b.AsInt16()).AsByte();
+    public static Vector128<byte> I16AddSatU(Vector128<byte> a, Vector128<byte> b) => Vector128.AddSaturate(a.AsUInt16(), b.AsUInt16()).AsByte();
+    public static Vector128<byte> I16SubSatS(Vector128<byte> a, Vector128<byte> b) => Vector128.SubtractSaturate(a.AsInt16(), b.AsInt16()).AsByte();
+    public static Vector128<byte> I16SubSatU(Vector128<byte> a, Vector128<byte> b) => Vector128.SubtractSaturate(a.AsUInt16(), b.AsUInt16()).AsByte();
     public static Vector128<byte> I16MinS(Vector128<byte> a, Vector128<byte> b) => Vector128.Min(a.AsInt16(), b.AsInt16()).AsByte();
     public static Vector128<byte> I16MinU(Vector128<byte> a, Vector128<byte> b) => Vector128.Min(a.AsUInt16(), b.AsUInt16()).AsByte();
     public static Vector128<byte> I16MaxS(Vector128<byte> a, Vector128<byte> b) => Vector128.Max(a.AsInt16(), b.AsInt16()).AsByte();
     public static Vector128<byte> I16MaxU(Vector128<byte> a, Vector128<byte> b) => Vector128.Max(a.AsUInt16(), b.AsUInt16()).AsByte();
-    public static Vector128<byte> I16AvgrU(Vector128<byte> a, Vector128<byte> b) => Lanes16U(a, b, static (x, y) => (x + y + 1) >> 1);
-    public static Vector128<byte> I16Q15MulrSatS(Vector128<byte> a, Vector128<byte> b) => Lanes16S(a, b, static (x, y) => SatS16((x * y + 0x4000) >> 15));
+    public static Vector128<byte> I16AvgrU(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsUInt16();
+        var y = b.AsUInt16();
+        return (Sse2.IsSupported ? Sse2.Average(x, y) :
+            AdvSimd.IsSupported ? AdvSimd.FusedAddRoundedHalving(x, y) :
+            (x | y) - Vector128.ShiftRightLogical(x ^ y, 1)).AsByte();
+    }
+    public static Vector128<byte> I16Q15MulrSatS(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsInt16();
+        var y = b.AsInt16();
+        // sqrdmulh is this instruction.
+        if (AdvSimd.IsSupported) return AdvSimd.MultiplyRoundedDoublingSaturateHigh(x, y).AsByte();
+        // pmulhrsw rounds the same way but gives -32768 for -32768 * -32768, where the result saturates to 32767.
+        if (Ssse3.IsSupported)
+        {
+            var r = Ssse3.MultiplyHighRoundScale(x, y);
+            return (r ^ Vector128.Equals(r, Vector128.Create(short.MinValue))).AsByte();
+        }
+        Vector128<short> s = default;
+        for (int i = 0; i < 8; i++) s = s.WithElement(i, (short)SatS16((x.GetElement(i) * y.GetElement(i) + 0x4000) >> 15));
+        return s.AsByte();
+    }
     public static Vector128<byte> I16Shl(Vector128<byte> a, int n) => Vector128.ShiftLeft(a.AsInt16(), n & 15).AsByte();
     public static Vector128<byte> I16ShrS(Vector128<byte> a, int n) => Vector128.ShiftRightArithmetic(a.AsInt16(), n & 15).AsByte();
     public static Vector128<byte> I16ShrU(Vector128<byte> a, int n) => Vector128.ShiftRightLogical(a.AsUInt16(), n & 15).AsByte();
 
-    public static Vector128<byte> I16NarrowI32S(Vector128<byte> a, Vector128<byte> b)
-    {
-        Vector128<short> r = default;
-        var x = a.AsInt32();
-        var y = b.AsInt32();
-        for (int i = 0; i < 4; i++)
-        {
-            r = r.WithElement(i, (short)Math.Clamp(x.GetElement(i), short.MinValue, short.MaxValue));
-            r = r.WithElement(i + 4, (short)Math.Clamp(y.GetElement(i), short.MinValue, short.MaxValue));
-        }
-        return r.AsByte();
-    }
+    public static Vector128<byte> I16NarrowI32S(Vector128<byte> a, Vector128<byte> b) => Vector128.NarrowWithSaturation(a.AsInt32(), b.AsInt32()).AsByte();
 
-    public static Vector128<byte> I16NarrowI32U(Vector128<byte> a, Vector128<byte> b)
-    {
-        Vector128<ushort> r = default;
-        var x = a.AsInt32();
-        var y = b.AsInt32();
-        for (int i = 0; i < 4; i++)
-        {
-            r = r.WithElement(i, (ushort)Math.Clamp(x.GetElement(i), 0, ushort.MaxValue));
-            r = r.WithElement(i + 4, (ushort)Math.Clamp(y.GetElement(i), 0, ushort.MaxValue));
-        }
-        return r.AsByte();
-    }
+    public static Vector128<byte> I16NarrowI32U(Vector128<byte> a, Vector128<byte> b) =>
+        Vector128.NarrowWithSaturation(Vector128.Max(a.AsInt32(), Vector128<int>.Zero).AsUInt32(), Vector128.Max(b.AsInt32(), Vector128<int>.Zero).AsUInt32()).AsByte();
 
     public static Vector128<byte> I16ExtendLowI8S(Vector128<byte> a) => Vector128.WidenLower(a.AsSByte()).AsByte();
     public static Vector128<byte> I16ExtendHighI8S(Vector128<byte> a) => Vector128.WidenUpper(a.AsSByte()).AsByte();
@@ -271,19 +256,17 @@ public static unsafe class Simd
     public static Vector128<byte> I16ExtmulLowI8U(Vector128<byte> a, Vector128<byte> b) => (Vector128.WidenLower(a) * Vector128.WidenLower(b)).AsByte();
     public static Vector128<byte> I16ExtmulHighI8U(Vector128<byte> a, Vector128<byte> b) => (Vector128.WidenUpper(a) * Vector128.WidenUpper(b)).AsByte();
 
+    // Each 16-bit lane holds the pair: its low byte (sign-extended by shifting up and back) plus its high byte.
     public static Vector128<byte> I16ExtaddPairwiseI8S(Vector128<byte> a)
     {
-        Vector128<short> r = default;
-        var x = a.AsSByte();
-        for (int i = 0; i < 8; i++) r = r.WithElement(i, (short)(x.GetElement(2 * i) + x.GetElement(2 * i + 1)));
-        return r.AsByte();
+        var x = a.AsInt16();
+        return (Vector128.ShiftRightArithmetic(Vector128.ShiftLeft(x, 8), 8) + Vector128.ShiftRightArithmetic(x, 8)).AsByte();
     }
 
     public static Vector128<byte> I16ExtaddPairwiseI8U(Vector128<byte> a)
     {
-        Vector128<short> r = default;
-        for (int i = 0; i < 8; i++) r = r.WithElement(i, (short)(a.GetElement(2 * i) + a.GetElement(2 * i + 1)));
-        return r.AsByte();
+        var x = a.AsUInt16();
+        return ((x & Vector128.Create((ushort)0xFF)) + Vector128.ShiftRightLogical(x, 8)).AsByte();
     }
 
     public static Vector128<byte> I32Abs(Vector128<byte> a) => Vector128.Abs(a.AsInt32()).AsByte();
@@ -309,28 +292,25 @@ public static unsafe class Simd
 
     public static Vector128<byte> I32ExtaddPairwiseI16S(Vector128<byte> a)
     {
-        Vector128<int> r = default;
-        var x = a.AsInt16();
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, x.GetElement(2 * i) + x.GetElement(2 * i + 1));
-        return r.AsByte();
+        var x = a.AsInt32();
+        return (Vector128.ShiftRightArithmetic(Vector128.ShiftLeft(x, 16), 16) + Vector128.ShiftRightArithmetic(x, 16)).AsByte();
     }
 
     public static Vector128<byte> I32ExtaddPairwiseI16U(Vector128<byte> a)
     {
-        Vector128<int> r = default;
-        var x = a.AsUInt16();
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, x.GetElement(2 * i) + x.GetElement(2 * i + 1));
-        return r.AsByte();
+        var x = a.AsUInt32();
+        return ((x & Vector128.Create(0xFFFFu)) + Vector128.ShiftRightLogical(x, 16)).AsByte();
     }
 
     public static Vector128<byte> I32DotI16S(Vector128<byte> a, Vector128<byte> b)
     {
-        Vector128<int> r = default;
-        var x = a.AsInt16();
-        var y = b.AsInt16();
-        for (int i = 0; i < 4; i++)
-            r = r.WithElement(i, unchecked(x.GetElement(2 * i) * y.GetElement(2 * i) + x.GetElement(2 * i + 1) * y.GetElement(2 * i + 1)));
-        return r.AsByte();
+        // pmaddwd is this instruction (its one overflow, -32768 * -32768 twice, wraps as here).
+        if (Sse2.IsSupported) return Sse2.MultiplyAddAdjacent(a.AsInt16(), b.AsInt16()).AsByte();
+        var x = a.AsInt32();
+        var y = b.AsInt32();
+        var even = Vector128.ShiftRightArithmetic(Vector128.ShiftLeft(x, 16), 16) * Vector128.ShiftRightArithmetic(Vector128.ShiftLeft(y, 16), 16);
+        var odd = Vector128.ShiftRightArithmetic(x, 16) * Vector128.ShiftRightArithmetic(y, 16);
+        return (even + odd).AsByte();
     }
 
     public static Vector128<byte> I64Abs(Vector128<byte> a) => Vector128.Abs(a.AsInt64()).AsByte();
@@ -359,10 +339,22 @@ public static unsafe class Simd
     public static Vector128<byte> F32Sub(Vector128<byte> a, Vector128<byte> b) => (a.AsSingle() - b.AsSingle()).AsByte();
     public static Vector128<byte> F32Mul(Vector128<byte> a, Vector128<byte> b) => (a.AsSingle() * b.AsSingle()).AsByte();
     public static Vector128<byte> F32Div(Vector128<byte> a, Vector128<byte> b) => (a.AsSingle() / b.AsSingle()).AsByte();
-    public static Vector128<byte> F32Min(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, W.Min);
-    public static Vector128<byte> F32Max(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, W.Max);
-    public static Vector128<byte> F32Pmin(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, static (x, y) => y < x ? y : x);
-    public static Vector128<byte> F32Pmax(Vector128<byte> a, Vector128<byte> b) => LanesF32(a, b, static (x, y) => x < y ? y : x);
+    // Vector128.Min and Max are IEEE 754 minimum and maximum, as wasm's: a NaN operand gives NaN, and
+    // -0 < +0. Without AVX a signaling NaN comes back as it is: Quiet sets the bit wasm's NaN result has.
+    public static Vector128<byte> F32Min(Vector128<byte> a, Vector128<byte> b) => Quiet(Vector128.Min(a.AsSingle(), b.AsSingle()));
+    public static Vector128<byte> F32Max(Vector128<byte> a, Vector128<byte> b) => Quiet(Vector128.Max(a.AsSingle(), b.AsSingle()));
+    public static Vector128<byte> F32Pmin(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsSingle();
+        var y = b.AsSingle();
+        return Vector128.ConditionalSelect(Vector128.LessThan(y, x), y, x).AsByte();
+    }
+    public static Vector128<byte> F32Pmax(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsSingle();
+        var y = b.AsSingle();
+        return Vector128.ConditionalSelect(Vector128.LessThan(x, y), y, x).AsByte();
+    }
     public static Vector128<byte> F32Ceil(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Ceiling(a.AsSingle()).AsByte() : LanesF32(a, W.Ceil);
     public static Vector128<byte> F32Floor(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Floor(a.AsSingle()).AsByte() : LanesF32(a, W.Floor);
     public static Vector128<byte> F32Trunc(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Truncate(a.AsSingle()).AsByte() : LanesF32(a, W.Trunc);
@@ -375,10 +367,20 @@ public static unsafe class Simd
     public static Vector128<byte> F64Sub(Vector128<byte> a, Vector128<byte> b) => (a.AsDouble() - b.AsDouble()).AsByte();
     public static Vector128<byte> F64Mul(Vector128<byte> a, Vector128<byte> b) => (a.AsDouble() * b.AsDouble()).AsByte();
     public static Vector128<byte> F64Div(Vector128<byte> a, Vector128<byte> b) => (a.AsDouble() / b.AsDouble()).AsByte();
-    public static Vector128<byte> F64Min(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, W.Min);
-    public static Vector128<byte> F64Max(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, W.Max);
-    public static Vector128<byte> F64Pmin(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, static (x, y) => y < x ? y : x);
-    public static Vector128<byte> F64Pmax(Vector128<byte> a, Vector128<byte> b) => LanesF64(a, b, static (x, y) => x < y ? y : x);
+    public static Vector128<byte> F64Min(Vector128<byte> a, Vector128<byte> b) => Quiet(Vector128.Min(a.AsDouble(), b.AsDouble()));
+    public static Vector128<byte> F64Max(Vector128<byte> a, Vector128<byte> b) => Quiet(Vector128.Max(a.AsDouble(), b.AsDouble()));
+    public static Vector128<byte> F64Pmin(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsDouble();
+        var y = b.AsDouble();
+        return Vector128.ConditionalSelect(Vector128.LessThan(y, x), y, x).AsByte();
+    }
+    public static Vector128<byte> F64Pmax(Vector128<byte> a, Vector128<byte> b)
+    {
+        var x = a.AsDouble();
+        var y = b.AsDouble();
+        return Vector128.ConditionalSelect(Vector128.LessThan(x, y), y, x).AsByte();
+    }
     public static Vector128<byte> F64Ceil(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Ceiling(a.AsDouble()).AsByte() : LanesF64(a, W.Ceil);
     public static Vector128<byte> F64Floor(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Floor(a.AsDouble()).AsByte() : LanesF64(a, W.Floor);
     public static Vector128<byte> F64Trunc(Vector128<byte> a) => Vector128.IsHardwareAccelerated ? Vector128.Truncate(a.AsDouble()).AsByte() : LanesF64(a, W.Trunc);
@@ -386,21 +388,10 @@ public static unsafe class Simd
 
     // ---- conversions ----
 
-    public static Vector128<byte> I32TruncSatF32S(Vector128<byte> a)
-    {
-        var x = a.AsSingle();
-        Vector128<int> r = default;
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, SatI32(x.GetElement(i)));
-        return r.AsByte();
-    }
+    // .NET's conversions saturate and take NaN to 0, as wasm's trunc_sat.
+    public static Vector128<byte> I32TruncSatF32S(Vector128<byte> a) => Vector128.ConvertToInt32(a.AsSingle()).AsByte();
 
-    public static Vector128<byte> I32TruncSatF32U(Vector128<byte> a)
-    {
-        var x = a.AsSingle();
-        Vector128<uint> r = default;
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, SatU32(x.GetElement(i)));
-        return r.AsByte();
-    }
+    public static Vector128<byte> I32TruncSatF32U(Vector128<byte> a) => Vector128.ConvertToUInt32(a.AsSingle()).AsByte();
 
     public static Vector128<byte> I32TruncSatF64SZero(Vector128<byte> a)
     {
@@ -414,21 +405,9 @@ public static unsafe class Simd
         return Vector128.Create(SatU32(x.GetElement(0)), SatU32(x.GetElement(1)), 0u, 0u).AsByte();
     }
 
-    public static Vector128<byte> F32ConvertI32S(Vector128<byte> a)
-    {
-        var x = a.AsInt32();
-        Vector128<float> r = default;
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, (float)x.GetElement(i));
-        return r.AsByte();
-    }
+    public static Vector128<byte> F32ConvertI32S(Vector128<byte> a) => Vector128.ConvertToSingle(a.AsInt32()).AsByte();
 
-    public static Vector128<byte> F32ConvertI32U(Vector128<byte> a)
-    {
-        var x = a.AsUInt32();
-        Vector128<float> r = default;
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, (float)x.GetElement(i));
-        return r.AsByte();
-    }
+    public static Vector128<byte> F32ConvertI32U(Vector128<byte> a) => Vector128.ConvertToSingle(a.AsUInt32()).AsByte();
 
     public static Vector128<byte> F64ConvertLowI32S(Vector128<byte> a)
     {
@@ -456,55 +435,16 @@ public static unsafe class Simd
 
     // ---- lane helpers ----
 
-    private static int SatS8(int x) => Math.Clamp(x, sbyte.MinValue, sbyte.MaxValue);
-    private static int SatU8(int x) => Math.Clamp(x, 0, byte.MaxValue);
+    /// <summary>The lanes with a NaN, with its quiet bit set (an arithmetic NaN, as wasm's operations give).</summary>
+    private static Vector128<byte> Quiet(Vector128<float> r) =>
+        (r.AsUInt32() | (~Vector128.Equals(r, r).AsUInt32() & Vector128.Create(0x00400000u))).AsByte();
+
+    private static Vector128<byte> Quiet(Vector128<double> r) =>
+        (r.AsUInt64() | (~Vector128.Equals(r, r).AsUInt64() & Vector128.Create(0x0008000000000000UL))).AsByte();
+
     private static int SatS16(int x) => Math.Clamp(x, short.MinValue, short.MaxValue);
-    private static int SatU16(int x) => Math.Clamp(x, 0, ushort.MaxValue);
     private static int SatI32(double x) => double.IsNaN(x) ? 0 : x <= int.MinValue ? int.MinValue : x >= int.MaxValue ? int.MaxValue : (int)x;
     private static uint SatU32(double x) => double.IsNaN(x) || x <= 0 ? 0 : x >= uint.MaxValue ? uint.MaxValue : (uint)x;
-
-    private static Vector128<byte> Lanes8S(Vector128<byte> a, Vector128<byte> b, Func<int, int, int> f)
-    {
-        var x = a.AsSByte();
-        var y = b.AsSByte();
-        Vector128<sbyte> r = default;
-        for (int i = 0; i < 16; i++) r = r.WithElement(i, unchecked((sbyte)f(x.GetElement(i), y.GetElement(i))));
-        return r.AsByte();
-    }
-
-    private static Vector128<byte> Lanes8U(Vector128<byte> a, Vector128<byte> b, Func<int, int, int> f)
-    {
-        Vector128<byte> r = default;
-        for (int i = 0; i < 16; i++) r = r.WithElement(i, unchecked((byte)f(a.GetElement(i), b.GetElement(i))));
-        return r;
-    }
-
-    private static Vector128<byte> Lanes16S(Vector128<byte> a, Vector128<byte> b, Func<int, int, int> f)
-    {
-        var x = a.AsInt16();
-        var y = b.AsInt16();
-        Vector128<short> r = default;
-        for (int i = 0; i < 8; i++) r = r.WithElement(i, unchecked((short)f(x.GetElement(i), y.GetElement(i))));
-        return r.AsByte();
-    }
-
-    private static Vector128<byte> Lanes16U(Vector128<byte> a, Vector128<byte> b, Func<int, int, int> f)
-    {
-        var x = a.AsUInt16();
-        var y = b.AsUInt16();
-        Vector128<ushort> r = default;
-        for (int i = 0; i < 8; i++) r = r.WithElement(i, unchecked((ushort)f(x.GetElement(i), y.GetElement(i))));
-        return r.AsByte();
-    }
-
-    private static Vector128<byte> LanesF32(Vector128<byte> a, Vector128<byte> b, Func<float, float, float> f)
-    {
-        var x = a.AsSingle();
-        var y = b.AsSingle();
-        Vector128<float> r = default;
-        for (int i = 0; i < 4; i++) r = r.WithElement(i, f(x.GetElement(i), y.GetElement(i)));
-        return r.AsByte();
-    }
 
     private static Vector128<byte> LanesF32(Vector128<byte> a, Func<float, float> f)
     {
@@ -512,13 +452,6 @@ public static unsafe class Simd
         Vector128<float> r = default;
         for (int i = 0; i < 4; i++) r = r.WithElement(i, f(x.GetElement(i)));
         return r.AsByte();
-    }
-
-    private static Vector128<byte> LanesF64(Vector128<byte> a, Vector128<byte> b, Func<double, double, double> f)
-    {
-        var x = a.AsDouble();
-        var y = b.AsDouble();
-        return Vector128.Create(f(x.GetElement(0), y.GetElement(0)), f(x.GetElement(1), y.GetElement(1))).AsByte();
     }
 
     private static Vector128<byte> LanesF64(Vector128<byte> a, Func<double, double> f)
