@@ -126,6 +126,64 @@ public sealed class StepBudgetTests
         Assert.Contains("nope", e.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptChecksStopAnEndlessLoop(bool outline)
+    {
+        var (m, source) = NewChecked(outline);
+        Assert.Contains("InterruptPending", source);
+        Assert.DoesNotContain("__stepsLeft", source);
+        Assert.Null(m.GetType().GetProperty("Steps"));
+        Assert.Null(m.GetType().GetMethod("SetStepLimit"));
+        Assert.Equal(10, Spin(m, 10));
+        var run = Task.Run(() => Assert.Throws<WasmTrap>(() => Forever(m)).Message);
+        Thread.Sleep(50);
+        m.GetType().GetMethod("Interrupt")!.Invoke(m, null);
+        Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "the interrupt was not noticed");
+        Assert.Equal(WasmTrap.Interrupted, run.Result);
+        // Consumed by the stop: the code runs on.
+        Assert.Equal(3, Spin(m, 3));
+    }
+
+    [Fact]
+    public void InterruptChecksStopAtTheNextLoopHeader()
+    {
+        var (m, _) = NewChecked(false);
+        m.GetType().GetMethod("Interrupt")!.Invoke(m, null);
+        Assert.Equal(WasmTrap.Interrupted, Assert.Throws<WasmTrap>(() => Spin(m, 5)).Message);
+        Assert.Equal(5, Spin(m, 5));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptChecksKeepOuterLoopsOnly(bool outerOnly)
+    {
+        var (m, source) = NewChecked(false, s_nested, outerOnly ? ["nest"] : []);
+        Assert.Equal(20, (int)Invoke(m, "nest", 4, 5)!);
+        // The outer loop's check, and the inner loop's unless left out.
+        Assert.Equal(outerOnly ? 1 : 2, source.Split("InterruptPending)").Length - 1);
+    }
+
+    [Fact]
+    public void InterruptChecksAndAStepBudgetDoNotMix()
+    {
+        Assert.Throws<ArgumentException>(() => ModuleEmitter.Translate(Parser.Parse(s_module),
+            new TranslateOptions { Namespace = "S", ClassName = "M", StepBudget = true, InterruptChecks = true }));
+    }
+
+    private static (object Instance, string Source) NewChecked(bool outline, byte[]? module = null, string[]? outerLoopSteps = null)
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(module ?? s_module), new TranslateOptions
+        {
+            Namespace = "S", ClassName = "M", InterruptChecks = true, OutlineThreshold = outline ? 1 : 0, OuterLoopSteps = outerLoopSteps ?? [],
+        });
+        var asm = Harness.CSharpCompiler.Compile("intr_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)));
+        var type = asm.GetType("S.M", throwOnError: true)!;
+        return (Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!, string.Concat(t.Sources.Values));
+    }
+
     private static object New(bool outline, byte[]? module = null, string[]? outerLoopSteps = null)
     {
         var t = ModuleEmitter.Translate(Parser.Parse(module ?? s_module), new TranslateOptions

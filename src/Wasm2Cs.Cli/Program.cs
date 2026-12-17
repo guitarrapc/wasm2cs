@@ -34,8 +34,11 @@ const string Usage = """
                                   (NONE for no export; default: every export)
           --keep-dead-funcs       translate every function, also those nothing reaches
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
+          --interrupt-checks      check for Interrupt at loop headers, without counting steps
+                                  (cheaper; not with --step-budget)
           --outer-loop-steps <f,...>
-                                  with --step-budget, count no step in the loops of these
+                                  with --step-budget (or --interrupt-checks), count no step
+                                  (or check) in the loops of these
                                   functions that are nested in another loop (for loops that
                                   always end, such as an interpreter's loop over a block)
           --no-opt                skip the generation-time optimizations
@@ -85,6 +88,7 @@ try
             case "--cs-overrides": options.CsOverrides = CsOverrideManifest.Load(Next()); break;
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
+            case "--interrupt-checks": options.InterruptChecks = true; break;
             case "--outer-loop-steps": options.OuterLoopSteps = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
             case "--no-opt": options.Optimize = false; break;
             case "--no-inline": options.Inline = false; break;

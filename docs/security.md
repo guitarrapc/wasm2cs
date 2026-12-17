@@ -135,3 +135,16 @@ catch (WasmTrap t) when (t.Message == WasmTrap.StepLimit)
 ```
 
 Calls into host functions take no steps.
+
+**Interrupt only.** When the host needs only `Interrupt()` (no limit, no
+count, no slices), translate with `--interrupt-checks`
+(`TranslateOptions.InterruptChecks`) instead: each loop header reads a
+flag and traps with "interrupted" when the host has set it, and a
+`memory.atomic.wait` ends as with a step budget. Nothing runs at function
+entries or around calls, and no count is kept, so it costs less: on
+unkernel's Linux kernel under cs-linux's block JIT, a fork loop ran 9%
+faster and `find` 10% faster than with `--step-budget`, and the NativeAOT
+binary was 2 MB smaller per kernel. Code without loops (recursion
+included) is not stopped until it reaches one. `--outer-loop-steps`
+leaves out the checks of nested loops in the same way. It cannot be
+combined with `--step-budget`, which notices an interrupt too.

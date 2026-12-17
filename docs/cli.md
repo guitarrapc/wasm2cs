@@ -29,7 +29,8 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `--bounds-checks` | Check every memory access against `memory.size`. By default a wasm32 memory is a guarded `LinearMemory` (a 4 GiB reservation plus a guard) and its accesses carry no check: an out-of-bounds access is a `WasmTrap` on 64-bit Linux, macOS and Windows, and ends the process elsewhere. Use it for 32-bit hosts. See [Security model](security.md#memory-confinement). |
 | `--no-bounds-checks` | The default; accepted for older scripts. |
 | `--step-budget` | Count steps, for `SetStepLimit`, `Steps` and `Interrupt()`. See [Security model](security.md#cpu-limits). |
-| `--outer-loop-steps <f,...>` | With `--step-budget`, count no step in the loops of these functions that are nested in another of their loops: for functions whose inner loops always end, such as an interpreter's loop over the instructions of a block inside its loop over blocks. See [Security model](security.md#cpu-limits). |
+| `--interrupt-checks` | Without counting steps, check for `Interrupt()` at each loop header: cheaper than `--step-budget`, with no `SetStepLimit` or `Steps`. Not with `--step-budget`. See [Security model](security.md#cpu-limits). |
+| `--outer-loop-steps <f,...>` | With `--step-budget` (or `--interrupt-checks`), count no step (or check) in the loops of these functions that are nested in another of their loops: for functions whose inner loops always end, such as an interpreter's loop over the instructions of a block inside its loop over blocks. See [Security model](security.md#cpu-limits). |
 | `--wasi` | Also write `{Class}.Wasi.cs`: `{Class}.WasiImports` for `wasi_snapshot_preview1`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension and `{Class}.WasiThreadsImports` for wasi-threads, all implemented by `Wasm2Cs.Wasi`. See [WASI runtime](wasi.md). |
 
 ## Code generation
