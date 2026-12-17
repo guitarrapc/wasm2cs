@@ -32,6 +32,7 @@ internal static class Optimizer
             if (!changed) break;
         }
         Remat.Run(ir);
+        Idioms.Run(ir, m);
         // Explicit checks of memory 0 (32-bit): the ones an earlier access covers are marked.
         if (boundsChecks && m.TotalMemoryCount > 0 && !m.MemoryOf(0).Is64) Checks.Run(ir);
         Coalesce.Run(ir, ir.Type.Params.Length + f.Locals.Length);
