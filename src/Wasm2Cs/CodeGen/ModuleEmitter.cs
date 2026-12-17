@@ -335,7 +335,7 @@ public sealed class ModuleEmitter
         var result = new TranslationResult();
 
         // Function bodies, in parallel.
-        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys));
+        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys), Options.InlineCalls);
         if (Passes) Returns = new Opt.Returns(m, TableCallSlots.Keys.Concat(Overrides.Keys));
         int n = m.Functions.Count;
         var bodies = new string[n];
