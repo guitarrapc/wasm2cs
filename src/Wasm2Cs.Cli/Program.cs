@@ -34,6 +34,7 @@ const string Usage = """
                                   (NONE for no export; default: every export)
           --keep-dead-funcs       translate every function, also those nothing reaches
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
+          --loop-steps-only       with --step-budget, take steps at loop headers only (cheaper)
           --interrupt-checks      check for Interrupt at loop headers, without counting steps
                                   (cheaper; not with --step-budget)
           --outer-loop-steps <f,...>
@@ -89,6 +90,7 @@ try
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
             case "--interrupt-checks": options.InterruptChecks = true; break;
+            case "--loop-steps-only": options.StepsAtLoopsOnly = true; break;
             case "--outer-loop-steps": options.OuterLoopSteps = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
             case "--no-opt": options.Optimize = false; break;
             case "--no-inline": options.Inline = false; break;

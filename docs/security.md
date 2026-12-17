@@ -136,6 +136,19 @@ catch (WasmTrap t) when (t.Message == WasmTrap.StepLimit)
 
 Calls into host functions take no steps.
 
+**Steps at loops only.** `--loop-steps-only`
+(`TranslateOptions.StepsAtLoopsOnly`, with `--step-budget`) keeps the
+step budget, `Steps`, `SetStepLimit` and the slices, but counts only
+passes of loop headers, in the instance: function entries take no step
+and nothing is synced around calls. Runs stay deterministic (the same
+code counts the same steps), but a count means passes of loops, not
+calls plus passes, and code without loops (recursion included) runs on
+until it reaches one. The functions of `--outer-loop-steps` keep the
+count in a local, as an interpreter's dispatch loop wants. On unkernel's
+SMP kernel under cs-linux's block JIT with 2 CPUs, a fork loop ran 3-4%
+faster, `find` 2-9%, small files 3-8%, the interpreter 6-14%, and the
+NativeAOT binary was 2.4 MB smaller.
+
 **Interrupt only.** When the host needs only `Interrupt()` (no limit, no
 count, no slices), translate with `--interrupt-checks`
 (`TranslateOptions.InterruptChecks`) instead: each loop header reads a

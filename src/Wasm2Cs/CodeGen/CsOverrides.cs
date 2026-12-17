@@ -215,7 +215,7 @@ internal static class CsOverrides
         if (bodies.Count > 0)
         {
             // The step a function without loops takes; the body itself takes none.
-            string step = mod.Options.StepBudget ? "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft); " : "";
+            string step = mod.Options.StepBudget && !mod.Options.StepsAtLoopsOnly ? "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft); " : "";
             string call(string feature) => $"{rv}{name}__{feature}(m.Mem0.Base, m.Mem0.Size{args});{done}";
             foreach (var (feature, test) in bodies)
             {

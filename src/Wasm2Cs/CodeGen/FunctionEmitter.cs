@@ -321,7 +321,13 @@ internal sealed class FunctionEmitter
         }
         string mems = MemoryDeclarations();
         outSb.Append(mems);
-        if (_mod.Options.StepBudget)
+        if (_mod.Options.StepBudget && _mod.Options.StepsAtLoopsOnly)
+        {
+            // No step at the entry: the loop headers take them, in the instance or in a local.
+            if (LocalSteps && _sb.ToString().Contains(StepLine, StringComparison.Ordinal)) outSb.Append("            long __sl = m.__stepsLeft;\n");
+            else if (LocalSteps) DropStepSync();
+        }
+        else if (_mod.Options.StepBudget)
         {
             if (_sb.ToString().Contains(StepLine, StringComparison.Ordinal))
             {
@@ -375,7 +381,14 @@ internal sealed class FunctionEmitter
     private const string InterruptLine = "if (m.__steps.InterruptPending) m.__steps.TakeInterrupt();";
 
     /// <summary>What a loop header runs: a step, an interrupt check, or nothing.</summary>
-    private string? LoopCheck => _mod.Options.StepBudget ? StepLine : _mod.Options.InterruptChecks ? InterruptLine : null;
+    private string? LoopCheck => _mod.Options.StepBudget ? (LocalSteps ? StepLine : InstanceStepLine) : _mod.Options.InterruptChecks ? InterruptLine : null;
+
+    /// <summary>
+    /// The function keeps the steps left in a local (synced around calls): always with a step budget,
+    /// unless steps are taken at loop headers only (<see cref="TranslateOptions.StepsAtLoopsOnly"/>),
+    /// where only the functions of <see cref="TranslateOptions.OuterLoopSteps"/> keep one.
+    /// </summary>
+    private bool LocalSteps => _mod.Options.StepBudget && (!_mod.Options.StepsAtLoopsOnly || _outerLoopSteps);
 
     /// <summary>The step of a function without loops, which keeps no local.</summary>
     private const string InstanceStepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
@@ -631,7 +644,7 @@ internal sealed class FunctionEmitter
                 .Append(copyInSet.Contains(v) ? "f." + v : ModuleEmitter.Zero(t)).Append(";\n");
         }
         _extra.Append("            int rc;\n");
-        if (_mod.Options.StepBudget) _extra.Append("            long __sl = m.__stepsLeft;\n");
+        if (LocalSteps) _extra.Append("            long __sl = m.__stepsLeft;\n");
         _extra.Append(MemsMarker).Append(body).Append("        }\n    }\n");
 
         string code = "rc" + reg.Name[(reg.Name.LastIndexOf('_') + 2)..];
@@ -782,12 +795,12 @@ internal sealed class FunctionEmitter
     private void Line(string s)
     {
         bool reload = false;
-        if (_mod.Options.StepBudget) s = StepSync(s, out reload);
+        if (LocalSteps) s = StepSync(s, out reload);
         if (_mod.Options.Optimize) TrackFacts(s);
         _sb.Append("            ").Append(s).Append('\n');
         if (reload) _sb.Append("            ").Append(StepLoad).Append('\n');
         // At the start of a catch, the steps a callee took before it threw.
-        if (_mod.Options.StepBudget && s == "{" && _lastLine is { } last && last.StartsWith("catch ", StringComparison.Ordinal) && !last.EndsWith('}'))
+        if (LocalSteps && s == "{" && _lastLine is { } last && last.StartsWith("catch ", StringComparison.Ordinal) && !last.EndsWith('}'))
             _sb.Append("            ").Append(StepLoad).Append('\n');
         // After a call (which may grow a memory) and at the start of a catch, the sizes kept in
         // locals are reread. Calls are statements of their own (PushEffect): a line that is not a
@@ -1308,7 +1321,7 @@ internal sealed class FunctionEmitter
                 break;
             case Opt.Inliner.StepOp:
                 // The step of a call the optimizer inlined (not a wasm instruction).
-                if (_mod.Options.StepBudget) Line(StepLine);
+                if (_mod.Options.StepBudget && !_mod.Options.StepsAtLoopsOnly) Line(StepLine);
                 break;
             case 0x02: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Block, ps, rs, ref r); break; }
             case 0x03: { var (ps, rs) = ReadBlockType(ref r); BeginBlock(CtrlKind.Loop, ps, rs, ref r); break; }
