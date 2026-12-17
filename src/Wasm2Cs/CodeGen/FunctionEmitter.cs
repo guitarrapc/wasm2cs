@@ -115,6 +115,8 @@ internal sealed class FunctionEmitter
         public string? DispatchLocal;
         // A loop that takes no step (nested in another, TranslateOptions.OuterLoopSteps).
         public bool NoStep;
+        // Loop: the number of lines written before its start (Select).
+        public int LineStart;
         public Ctrl[] DispatchTargets = [];
         public Ctrl? DispatchDefault;
         public int TryId => int.Parse(Label.AsSpan(1), CultureInfo.InvariantCulture) + 1;
@@ -797,6 +799,8 @@ internal sealed class FunctionEmitter
         bool reload = false;
         if (LocalSteps) s = StepSync(s, out reload);
         if (_mod.Options.Optimize) TrackFacts(s);
+        _lines++;
+        if (_mod.Options.Optimize) TrackData(s);
         _sb.Append("            ").Append(s).Append('\n');
         if (reload) _sb.Append("            ").Append(StepLoad).Append('\n');
         // At the start of a catch, the steps a callee took before it threw.
@@ -1176,6 +1180,7 @@ internal sealed class FunctionEmitter
         if (c.Height < _ctrls[^1].Height) throw new WasmFormatException("type mismatch");
         if (kind == CtrlKind.Loop)
         {
+            c.LineStart = _lines;
             Line(c.Label + ":;");
             c.NoStep = _outerLoopSteps && _ctrls.Exists(x => x.Kind == CtrlKind.Loop);
             if (LoopCheck is { } check && !c.NoStep) Line(check);
@@ -1699,7 +1704,47 @@ internal sealed class FunctionEmitter
         var a = Pop();
         string l = cast == null ? AsValue(a) : cast + AsValue(a);
         string rr = cast == null ? AsValue(b) : cast + AsValue(b);
-        PushPure("(" + l + " " + op + " " + rr + ")", ValType.I32, Union(a.Refs, b.Refs), isBool: true);
+        string e = "(" + l + " " + op + " " + rr + ")";
+        PushPure(e, ValType.I32, Union(a.Refs, b.Refs), isBool: true);
+    }
+
+    /// <summary>
+    /// Variables that hold data, with the line that last wrote them: a value loaded from memory or
+    /// returned by a call, or computed from one. A select inside a loop on data the loop itself
+    /// reads is likely unpredictable (a sorting network's min and max); one on a counter, a bound
+    /// or a value read before the loop is not.
+    /// </summary>
+    private readonly Dictionary<string, int> _data = [];
+    private int _lines;
+
+    private void TrackData(string s)
+    {
+        int eq = s.IndexOf(" = ", StringComparison.Ordinal);
+        if (eq <= 0 || !s.EndsWith(';') || !IsIdentifier(s[..eq])) return;
+        string name = s[..eq];
+        var rhs = s.AsSpan(eq + 3);
+        if (rhs.Contains("*(", StringComparison.Ordinal) || HasCall(rhs) || NamesData(rhs, 0)) _data[name] = _lines;
+        else _data.Remove(name);
+    }
+
+    /// <summary>Whether an expression reads a variable holding data written at or after line <paramref name="since"/>.</summary>
+    private bool NamesData(ReadOnlySpan<char> expr, int since)
+    {
+        if (_data.Count == 0) return false;
+        var lookup = _data.GetAlternateLookup<ReadOnlySpan<char>>();
+        int i = 0;
+        while (i < expr.Length)
+        {
+            if (char.IsLetter(expr[i]) || expr[i] == '_')
+            {
+                int j = i;
+                while (j < expr.Length && IdentChars.Contains(expr[j])) j++;
+                if ((i == 0 || !IdentChars.Contains(expr[i - 1])) && lookup.TryGetValue(expr[i..j], out int line) && line >= since) return true;
+                i = j;
+            }
+            else i++;
+        }
+        return false;
     }
 
     private void DivRem(ValType t, bool signed, bool rem)
@@ -1748,7 +1793,21 @@ internal sealed class FunctionEmitter
         // A statement of its own, not part of a larger expression: .NET's JIT spills every value
         // an expression holds across a ?: into a temporary of the frame, and only turns a ?:
         // that a local takes into a conditional move.
-        PushEffect("(" + AsCond(c) + " ? " + AsValue(a) + " : " + AsValue(b) + ")", a.Type);
+        string cond = AsCond(c), va = AsValue(a), vb = AsValue(b);
+        // Inside a loop the JIT turns no ?: into a conditional move: it branches. A select on data
+        // the loop reads (a sorting network's min and max, a partition's side) mispredicts about
+        // half the time, so it is computed instead: b ^ ((a ^ b) & -(c ? 1 : 0)), where c ? 1 : 0
+        // is a setcc. Selects on counters, bounds and values read before the loop stay ?:, which
+        // the branch predictor gets right.
+        if (_mod.Options.Optimize && a.Type is ValType.I32 or ValType.I64 &&
+            (IsIdentifier(va) || IsLiteral(va)) && (IsIdentifier(vb) || IsLiteral(vb)) &&
+            _ctrls.FindLast(x => x.Kind == CtrlKind.Loop) is { } loop && NamesData(cond, loop.LineStart))
+        {
+            string neg = a.Type == ValType.I32 ? "-(" : "-(long)(";
+            PushEffect("(" + vb + " ^ ((" + va + " ^ " + vb + ") & " + neg + "(" + cond + ") ? 1 : 0)))", a.Type);
+            return;
+        }
+        PushEffect("(" + cond + " ? " + va + " : " + vb + ")", a.Type);
     }
 
     private bool _preChecked;
