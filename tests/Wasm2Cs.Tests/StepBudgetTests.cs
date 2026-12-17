@@ -184,11 +184,53 @@ public sealed class StepBudgetTests
         return (Activator.CreateInstance(type, Activator.CreateInstance(type.GetNestedType("Imports")!))!, string.Concat(t.Sources.Values));
     }
 
-    private static object New(bool outline, byte[]? module = null, string[]? outerLoopSteps = null)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoopStepsOnlyCountLoopPasses(bool outline)
+    {
+        var m = New(outline, loopsOnly: true);
+        // spin(n): n + 1 passes through its loop header; the entries of spin and $leaf take none.
+        Assert.Equal(10, Spin(m, 10));
+        Assert.Equal(11UL, Steps(m));
+        Spin(m, 100_000); // across slices
+        Assert.Equal(11UL + 100_001UL, Steps(m));
+        SetStepLimit(m, 50);
+        Assert.Equal(WasmTrap.StepLimit, Assert.Throws<WasmTrap>(() => Spin(m, 100)).Message);
+        Assert.Equal(11UL + 100_001UL + 50UL, Steps(m));
+        SetStepLimit(m, 1_000);
+        Assert.Equal(WasmTrap.StepLimit, Assert.Throws<WasmTrap>(() => Forever(m)).Message);
+        Assert.Equal(11UL + 100_001UL + 1_050UL, Steps(m));
+    }
+
+    [Fact]
+    public void LoopStepsOnlyNoticeAnInterrupt()
+    {
+        var m = New(false, loopsOnly: true);
+        var run = Task.Run(() => Assert.Throws<WasmTrap>(() => Forever(m)).Message);
+        Thread.Sleep(50);
+        m.GetType().GetMethod("Interrupt")!.Invoke(m, null);
+        Assert.True(run.Wait(TimeSpan.FromSeconds(10)), "the interrupt was not noticed");
+        Assert.Equal(WasmTrap.Interrupted, run.Result);
+    }
+
+    [Theory]
+    // Outer loop: n + 1 passes; inner: n * (m + 1). With the function in OuterLoopSteps it keeps a local count.
+    [InlineData(false, false, 4UL + 1 + 4 * (5 + 1))]
+    [InlineData(true, false, 4UL + 1)]
+    [InlineData(true, true, 4UL + 1)]
+    public void LoopStepsOnlyWithOuterLoopSteps(bool outerOnly, bool outline, ulong steps)
+    {
+        var m = New(outline, s_nested, outerOnly ? ["nest"] : [], loopsOnly: true);
+        Assert.Equal(20, (int)Invoke(m, "nest", 4, 5)!);
+        Assert.Equal(steps, Steps(m));
+    }
+
+    private static object New(bool outline, byte[]? module = null, string[]? outerLoopSteps = null, bool loopsOnly = false)
     {
         var t = ModuleEmitter.Translate(Parser.Parse(module ?? s_module), new TranslateOptions
         {
-            Namespace = "S", ClassName = "M", StepBudget = true, OutlineThreshold = outline ? 1 : 0, OuterLoopSteps = outerLoopSteps ?? [],
+            Namespace = "S", ClassName = "M", StepBudget = true, StepsAtLoopsOnly = loopsOnly, OutlineThreshold = outline ? 1 : 0, OuterLoopSteps = outerLoopSteps ?? [],
         });
         var asm = Harness.CSharpCompiler.Compile("steps_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)));
         var type = asm.GetType("S.M", throwOnError: true)!;

@@ -111,9 +111,11 @@ public sealed class TreeOptimizerTests
         bool checks = memory && seed % 3 == 0;
         // A fifth of the seeds also move blocks and loops of the optimized build into methods of their own.
         int outline = seed % 5 == 1 ? 40 : 0;
-        var plain = New(wasm, optimize: false, stepBudget, checks);
+        // With a step budget, even seeds take steps at loop headers only (both builds).
+        bool loopsOnly = stepBudget && seed % 2 == 0;
+        var plain = New(wasm, optimize: false, stepBudget, checks, loopsOnly: loopsOnly);
         // Without a step budget, odd seeds check for interrupts at the loop headers of the optimized build.
-        var fast = New(wasm, optimize: true, stepBudget, checks, outline, interruptChecks: !stepBudget && seed % 2 == 1);
+        var fast = New(wasm, optimize: true, stepBudget, checks, outline, interruptChecks: !stepBudget && seed % 2 == 1, loopsOnly: loopsOnly);
         var rng = new Random(seed * 7919);
         long[] interesting = [0, 1, -1, 2, 7, 31, 32, 63, 64, int.MinValue, int.MaxValue, uint.MaxValue, long.MinValue, long.MaxValue];
         long Arg() => rng.Next(3) == 0 ? interesting[rng.Next(interesting.Length)] : rng.NextInt64(long.MinValue, long.MaxValue);
@@ -248,9 +250,9 @@ public sealed class TreeOptimizerTests
 
     private static ulong Steps(object m) => (ulong)m.GetType().GetProperty("Steps")!.GetValue(m)!;
 
-    private static object New(byte[] wasm, bool optimize, bool stepBudget, bool boundsChecks = false, int outline = 0, bool elide = true, bool interruptChecks = false)
+    private static object New(byte[] wasm, bool optimize, bool stepBudget, bool boundsChecks = false, int outline = 0, bool elide = true, bool interruptChecks = false, bool loopsOnly = false)
     {
-        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget, InterruptChecks = interruptChecks, BoundsChecks = boundsChecks, OutlineThreshold = outline, ElideCoveredChecks = elide });
+        var t = ModuleEmitter.Translate(Parser.Parse(wasm), new TranslateOptions { Namespace = "T", ClassName = "M", Optimize = optimize, StepBudget = stepBudget, InterruptChecks = interruptChecks, StepsAtLoopsOnly = loopsOnly, BoundsChecks = boundsChecks, OutlineThreshold = outline, ElideCoveredChecks = elide });
         // Optimized IL, as a build of the module would be: the .NET JIT's unoptimized code of some
         // of these functions throws NullReferenceException where it should not (seed 557).
         var asm = Harness.CSharpCompiler.Compile("tree_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)), optimize: true);

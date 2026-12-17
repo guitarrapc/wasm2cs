@@ -98,6 +98,15 @@ public sealed class TranslateOptions
     public bool InterruptChecks { get; set; }
 
     /// <summary>
+    /// With <see cref="StepBudget"/>, take steps at loop headers only (one per pass), counted in the
+    /// instance: no step at function entries and nothing around calls. Cheaper, and still
+    /// deterministic (code that runs on passes a loop header, or recurses until the stack ends).
+    /// The functions of <see cref="OuterLoopSteps"/> keep the count in a local, as interpreters'
+    /// dispatch loops want. Off by default.
+    /// </summary>
+    public bool StepsAtLoopsOnly { get; set; }
+
+    /// <summary>
     /// With <see cref="StepBudget"/> or <see cref="InterruptChecks"/>, functions (by name in the name section, or exported name)
     /// whose loops take a step only when no other loop of the function holds them: a loop nested
     /// in another takes none. For a function whose inner loops always end (an interpreter's loop

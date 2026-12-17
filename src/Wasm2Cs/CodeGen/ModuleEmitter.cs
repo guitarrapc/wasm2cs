@@ -78,6 +78,8 @@ public sealed class ModuleEmitter
         var slots = TableCalls.Apply(module, options.TableCalls);
         foreach (int f in overrides.Keys)
             if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Label}\" is also in the table calls");
+        if (options.StepsAtLoopsOnly && !options.StepBudget)
+            throw new ArgumentException("steps at loops only need a step budget", nameof(options));
         if (options.StepBudget && options.InterruptChecks)
             throw new ArgumentException("a step budget and interrupt checks cannot be combined: the step budget notices an Interrupt too", nameof(options));
         var outer = ResolveNames(module, options.OuterLoopSteps, "outer loop steps");
@@ -333,7 +335,7 @@ public sealed class ModuleEmitter
         var result = new TranslationResult();
 
         // Function bodies, in parallel.
-        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget, TableCallSlots.Keys.Concat(Overrides.Keys));
+        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys));
         if (Passes) Returns = new Opt.Returns(m, TableCallSlots.Keys.Concat(Overrides.Keys));
         int n = m.Functions.Count;
         var bodies = new string[n];
