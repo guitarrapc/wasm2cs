@@ -368,6 +368,15 @@ internal sealed class FunctionEmitter
 
     private const string StepStore = "m.__stepsLeft = __sl;", StepLoad = "__sl = m.__stepsLeft;";
 
+    /// <summary>
+    /// The test of a loop header with interrupt checks (<see cref="TranslateOptions.InterruptChecks"/>):
+    /// a read of a flag, and a trap when the host has interrupted the code.
+    /// </summary>
+    private const string InterruptLine = "if (m.__steps.InterruptPending) m.__steps.TakeInterrupt();";
+
+    /// <summary>What a loop header runs: a step, an interrupt check, or nothing.</summary>
+    private string? LoopCheck => _mod.Options.StepBudget ? StepLine : _mod.Options.InterruptChecks ? InterruptLine : null;
+
     /// <summary>The step of a function without loops, which keeps no local.</summary>
     private const string InstanceStepLine = "if (--m.__stepsLeft < 0) m.__steps.Out(ref m.__stepsLeft);";
 
@@ -785,7 +794,7 @@ internal sealed class FunctionEmitter
         // statement (an `if (...)` or `switch (...)` header, whose `{` follows) has none, and a
         // reread after it would take the place of its body.
         if (_mod.Options.BoundsChecks && _mod.Options.Optimize &&
-            ((MayCall(s) && (s.EndsWith(';') || s.EndsWith('}')) && !Leaves(s)) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
+            ((MayCall(s) && (s.EndsWith(';') || s.EndsWith('}')) && !Leaves(s) && s != InterruptLine) || (s == "{" && _lastLine is { } prev && prev.StartsWith("catch ", StringComparison.Ordinal) && !prev.EndsWith('}'))))
             _sb.Append(ReloadMarker).Append('\n');
         _lastLine = s;
     }
@@ -955,7 +964,7 @@ internal sealed class FunctionEmitter
         {
             // A jump to a dispatch loop with its local just set: straight to where it dispatches.
             var at = _sb.Length;
-            if (_mod.Options.StepBudget && !target.NoStep) Line(StepLine); // the step of the loop it skips
+            if (LoopCheck is { } check && !target.NoStep) Line(check); // the step (or check) of the loop it skips
             Line("goto " + direct.Label + ";");
             string jump = _sb.ToString(at, _sb.Length - at);
             _sb.Length = at;
@@ -1007,7 +1016,7 @@ internal sealed class FunctionEmitter
         while (k > 0 && _ctrls[k].Kind == CtrlKind.Block && !_ctrls[k].Targeted) k--;
         var loop = _ctrls[k];
         if (loop.Kind != CtrlKind.Loop || loop.Dead || loop.Params.Length != 0) return;
-        if (_lastLine != loop.Label + ":;" && !(_lastLine == StepLine && _mod.Options.StepBudget)) return;
+        if (_lastLine != loop.Label + ":;" && !(LoopCheck is { } check && _lastLine == check)) return;
         bool Fits(Ctrl c) => c.Kind == CtrlKind.Block && c.Results.Length == 0 && _ctrls.IndexOf(c) > k;
         var targets = new Ctrl[depths.Length];
         for (int i = 0; i < depths.Length; i++)
@@ -1156,7 +1165,7 @@ internal sealed class FunctionEmitter
         {
             Line(c.Label + ":;");
             c.NoStep = _outerLoopSteps && _ctrls.Exists(x => x.Kind == CtrlKind.Loop);
-            if (_mod.Options.StepBudget && !c.NoStep) Line(StepLine);
+            if (LoopCheck is { } check && !c.NoStep) Line(check);
         }
         else if (kind is CtrlKind.Try or CtrlKind.TryTable)
         {
@@ -2039,7 +2048,7 @@ internal sealed class FunctionEmitter
                     var a = Pop();
                     int size = sub == 0x01 ? 4 : 8;
                     // With a step budget a wait is also where an interrupt is noticed (and it ends the wait).
-                    string budget = _mod.Options.StepBudget ? ", m.__steps" : "";
+                    string budget = _mod.Options.StepBudget || _mod.Options.InterruptChecks ? ", m.__steps" : "";
                     PushEffect($"Atomics.Wait{size * 8}(m.Mem{mem}, {AtomicAddress(mem, a, offset, size)}, {AsValue(expected)}, {AsValue(timeout)}{budget})", ValType.I32);
                     return;
                 }

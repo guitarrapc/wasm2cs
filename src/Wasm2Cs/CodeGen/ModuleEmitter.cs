@@ -78,6 +78,8 @@ public sealed class ModuleEmitter
         var slots = TableCalls.Apply(module, options.TableCalls);
         foreach (int f in overrides.Keys)
             if (slots.ContainsKey(f)) throw new WasmFormatException($"C# overrides: \"{overrides[f].Label}\" is also in the table calls");
+        if (options.StepBudget && options.InterruptChecks)
+            throw new ArgumentException("a step budget and interrupt checks cannot be combined: the step budget notices an Interrupt too", nameof(options));
         var outer = ResolveNames(module, options.OuterLoopSteps, "outer loop steps");
         return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides, OuterLoopStepFuncs = outer }.Run();
     }
@@ -312,6 +314,7 @@ public sealed class ModuleEmitter
         // Reserve member names that the class declares.
         for (int i = 0; i < m.TotalGlobalCount; i++) _memberNames.Add("G" + i);
         if (Options.StepBudget) foreach (var api in (string[])["Steps", "SetStepLimit", "Interrupt"]) _memberNames.Add(api);
+        else if (Options.InterruptChecks) _memberNames.Add("Interrupt");
         for (int i = 0; i < m.TotalMemoryCount; i++) _memberNames.Add("Mem" + i);
         for (int i = 0; i < m.TotalTableCount; i++) _memberNames.Add("Tab" + i);
         for (int i = 0; i < m.Datas.Count; i++) _memberNames.Add("D" + i);
@@ -647,6 +650,13 @@ public sealed class ModuleEmitter
             sb.Append("    public void Interrupt() => __steps.Interrupt();\n\n");
             sb.Append("    /// <summary>The step budget itself, for <see cref=\"StepBudget.SliceEnd\"/>.</summary>\n");
             sb.Append("    public StepBudget StepBudget => __steps;\n\n");
+        }
+        else if (Options.InterruptChecks)
+        {
+            sb.Append("    // ---------------------------------------------------------------- interrupt checks\n\n");
+            sb.Append("    internal readonly StepBudget __steps = new();\n\n");
+            sb.Append("    /// <summary>Has the code trap with \"interrupted\" at the next loop header it reaches (or in a wait). Callable from any thread.</summary>\n");
+            sb.Append("    public void Interrupt() => __steps.Interrupt();\n\n");
         }
         if (Options.Wasi) sb.Append("    /// <summary>The imports the instance was made with, for the instances of more threads (wasi-threads).</summary>\n    internal readonly Imports imports_;\n\n");
 

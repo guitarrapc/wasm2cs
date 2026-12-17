@@ -121,6 +121,16 @@ public sealed class StepBudget
         Interlocked.MemoryBarrier();
     }
 
+    /// <summary>
+    /// Whether an <see cref="Interrupt"/> is pending: what code translated with interrupt checks
+    /// (<c>TranslateOptions.InterruptChecks</c>) tests at its loop headers.
+    /// </summary>
+    public bool InterruptPending => _stop;
+
+    /// <summary>Stops the code with <see cref="WasmTrap.Interrupted"/>, consuming the pending interrupt.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void TakeInterrupt() => ThrowIfInterrupted();
+
     /// <summary>Stops the code with <see cref="WasmTrap.Interrupted"/> when an interrupt is pending (consuming it).</summary>
     internal void ThrowIfInterrupted()
     {

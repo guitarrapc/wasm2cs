@@ -90,7 +90,15 @@ public sealed class TranslateOptions
     public bool StepBudget { get; set; }
 
     /// <summary>
-    /// With <see cref="StepBudget"/>, functions (by name in the name section, or exported name)
+    /// Without counting steps, test at each loop header whether the host has called
+    /// <c>Interrupt</c> (from any thread), and stop the code there with a trap. Cheaper than
+    /// <see cref="StepBudget"/>, which this cannot be combined with: no step limit, no step count,
+    /// nothing at function entries or around calls. Off by default.
+    /// </summary>
+    public bool InterruptChecks { get; set; }
+
+    /// <summary>
+    /// With <see cref="StepBudget"/> or <see cref="InterruptChecks"/>, functions (by name in the name section, or exported name)
     /// whose loops take a step only when no other loop of the function holds them: a loop nested
     /// in another takes none. For a function whose inner loops always end (an interpreter's loop
     /// over the instructions of a block, inside its loop over blocks), whose hottest loop then
