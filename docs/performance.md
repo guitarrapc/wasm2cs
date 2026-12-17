@@ -45,6 +45,21 @@ nothing changes:
   a `return` becomes a branch out of the block. Functions named in
   `--table-calls` stay calls, and with `--step-budget` an inlined call
   still takes its step. `--no-inline` turns it off.
+- **Accessors with a slow path inlined into loops**: inside a loop, a
+  callee that makes calls is inlined too when it is at most 512 bytes,
+  has no loop and has a way through that makes no call (a fast path,
+  such as Lua's `lua_geti`, which calls `luaH_getint` or
+  `luaV_finishget` only when the table lookup misses). Its calls stay
+  calls: an inlined body is not inlined into again. A callee whose every
+  way through calls (a wrapper, or a panic that never returns) or that
+  starts with a `br_table` (Go's functions, whose resume entries skip
+  the calls) is left alone. These draw on a budget of their own: a
+  quarter of the caller's size, at least 8 KiB (a sort loop that reads
+  and writes a table through six such calls needs it) and at most
+  64 KiB. Lua 5.4's `table.sort` of 200,000 numbers: 72 ms to 64 ms (the
+  Go compiler inlines the same calls in wasm2go's output: 56 ms). The C#
+  grows by 7% for Lua and 6% for the Linux kernel (no change in its
+  speed), not at all for Go's wasm. `--no-inline-calls` turns it off.
 - **Constant and copy propagation, folding and branch folding**: facts
   about locals (a constant, or a copy of another local) flow forward
   through blocks, ifs and loops; integer instructions on constants are

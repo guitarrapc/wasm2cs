@@ -42,6 +42,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `--outline` | Outline blocks and loops of functions above this wasm size, in bytes, into methods of their own (0 disables, the default; 16000 suits JIT-only builds). See [Large modules](large-modules.md#outlined-blocks). |
 | `--no-opt` | Skip the generation-time optimizations: the tree passes (inlining, constant and copy propagation, folding, dead code, local sharing), redundant loads, stores forwarded to loads and covered bounds checks within straight-line code, the memory size kept in a local under `--bounds-checks`, and jumps threaded through dispatch loops. See [Performance](performance.md#generation-time-optimization). |
 | `--no-inline` | Keep calls of small leaf functions as calls (the other optimizations stay). |
+| `--no-inline-calls` | Inline only leaf functions, not small functions that make calls on a slow path. See [Performance](performance.md#generation-time-optimization). |
 | `--no-resume-split` | Keep one method per function. By default a function that starts with a dispatch loop on its first parameter and has loops gets a second method for the entries into the middle of it (Go's resumed goroutines). See [Performance](performance.md#resume-entries). |
 | `--entry-exports` | Comma-separated exported functions the class exposes, and the roots of dead-code elimination (`NONE` for none; every export by default). See [Large modules](large-modules.md#dead-code-elimination). |
 | `--keep-dead-funcs` | Translate every function, also those no root reaches. |

@@ -7,7 +7,8 @@ namespace Wasm2Cs.Opt;
 /// body (so no recursion and bounded growth) is spliced into its callers as a block: its parameters
 /// and locals become new locals of the caller, a return becomes a branch to the block. The C#
 /// compiler cannot do this across the generated methods as freely: it inlines small methods only,
-/// and never one that takes the module and a pointer-heavy body like these.
+/// and never one that takes the module and a pointer-heavy body like these. Inside loops, small
+/// callees that call out only on a slow path are inlined too (see <see cref="CallsMax"/>).
 /// </summary>
 internal sealed class Inliner
 {
@@ -30,6 +31,19 @@ internal sealed class Inliner
     /// this size (about a call's own cost) are inlined there; calls inside a loop take the budget.
     /// </summary>
     public const int Tiny = 24;
+    /// <summary>
+    /// The largest callee that makes calls itself and is still inlined (with <c>calls</c>), into
+    /// loops only, when it has no loop and a way through that makes no call: a small accessor whose
+    /// slow path calls out (Lua's lua_geti) runs its fast path in the caller's loop. Its own calls
+    /// stay calls: an inlined body is not inlined into again.
+    /// </summary>
+    public const int CallsMax = 512;
+    /// <summary>
+    /// The bytes of such callees inlined into one caller: a quarter of its size, at least this much
+    /// (a sort loop that reads and writes a table through six of them needs it) and at most
+    /// <see cref="CallerBudget"/>. Apart from the budget of leaves.
+    /// </summary>
+    public const int MinCallsBudget = 8192;
 
     /// <summary>
     /// An opcode that is not wasm, which the optimizer leaves where it inlined a call and the
@@ -39,16 +53,21 @@ internal sealed class Inliner
 
     private readonly Module _m;
     private readonly bool _steps;
+    /// <summary>What is left of the budget for callees that call, in the function being optimized.</summary>
+    [ThreadStatic] private static int t_callsBudget;
     /// <summary>The caller's locals that inlined bodies use, by type (not shared between threads:
     /// see <see cref="Run"/>).</summary>
     [ThreadStatic] private static Dictionary<ValType, List<int>>? t_pool;
     private static Dictionary<ValType, List<int>> _pool => t_pool ??= [];
-    /// <summary>Per defined function: whether it can be inlined (a leaf within the limits).</summary>
+    /// <summary>Per defined function: whether it can be inlined (within the limits).</summary>
     private readonly bool[] _eligible;
+    /// <summary>Per defined function: whether it makes calls (inlined into loops only).</summary>
+    private readonly bool[] _calls;
     private readonly int[] _size;
 
     /// <param name="keep">Functions whose calls stay calls: those a host can redirect (table calls).</param>
-    public Inliner(Module m, bool steps, IEnumerable<int> keep)
+    /// <param name="calls">Also inline small callees that make calls (see <see cref="CallsMax"/>).</param>
+    public Inliner(Module m, bool steps, IEnumerable<int> keep, bool calls = true)
     {
         _m = m;
         _steps = steps;
@@ -56,16 +75,19 @@ internal sealed class Inliner
         _eligible = new bool[n];
         _size = new int[n];
         var sites = new int[n];
-        var leaf = new bool[n];
+        var ok = new bool[n];
+        var noLoop = new bool[n];
+        _calls = new bool[n];
         for (int i = 0; i < n; i++)
         {
             var f = m.Functions[i];
             _size[i] = f.BodyEnd - f.BodyStart;
-            leaf[i] = Scan(m.Bytes.AsSpan(f.BodyStart, f.BodyEnd - f.BodyStart), sites, m.ImportedFuncCount);
+            ok[i] = Scan(m.Bytes.AsSpan(f.BodyStart, f.BodyEnd - f.BodyStart), sites, m.ImportedFuncCount, out _calls[i], out noLoop[i]);
         }
         for (int i = 0; i < n; i++)
         {
-            if (!leaf[i] || _size[i] > MaxBody || (long)_size[i] * sites[i] > MaxProduct) continue;
+            if (!ok[i] || (long)_size[i] * sites[i] > MaxProduct) continue;
+            if (_calls[i] ? !calls || !noLoop[i] || _size[i] > CallsMax : _size[i] > MaxBody) continue;
             var t = m.FuncTypeOf(m.ImportedFuncCount + i);
             if (t.Results.Length > 1) continue;
             _eligible[i] = true;
@@ -75,13 +97,17 @@ internal sealed class Inliner
     }
 
     /// <summary>
-    /// Counts the direct calls of a body into <paramref name="sites"/>; returns whether the body is a
-    /// leaf (no call of any kind, no exception handling: what the tree cannot take is left out too).
+    /// Counts the direct calls of a body into <paramref name="sites"/>; returns whether the body can
+    /// be inlined at all (no tail call, exception handling or SIMD: what the tree cannot take), and
+    /// sets <paramref name="calls"/> when it makes direct or indirect calls and <paramref name="noLoop"/>
+    /// when it has no loop.
     /// </summary>
-    private static bool Scan(ReadOnlySpan<byte> code, int[] sites, int imported)
+    private static bool Scan(ReadOnlySpan<byte> code, int[] sites, int imported, out bool calls, out bool noLoop)
     {
         var r = new WasmReader(code);
-        bool leaf = true;
+        bool ok = true;
+        calls = false;
+        noLoop = true;
         while (!r.AtEnd)
         {
             byte op = r.ReadByte();
@@ -92,13 +118,14 @@ internal sealed class Inliner
                         byte b = r.PeekByte();
                         if (b == 0x40 || (b & 0xC0) == 0x40) r.ReadByte();
                         else r.ReadS33();
+                        if (op == 0x03) noLoop = false;
                         break;
                     }
                 case 0x10:
                     {
                         uint x = r.ReadU32();
                         if (x >= imported && x - imported < sites.Length) sites[x - imported]++;
-                        leaf = false;
+                        calls = true;
                         break;
                     }
                 case 0x06:
@@ -106,13 +133,17 @@ internal sealed class Inliner
                         byte b = r.PeekByte();
                         if (b == 0x40 || (b & 0xC0) == 0x40) r.ReadByte();
                         else r.ReadS33();
-                        leaf = false;
+                        ok = false;
                         break;
                     }
-                case 0x07 or 0x08 or 0x09 or 0x0A or 0x11 or 0x12 or 0x13 or 0x18 or 0x19 or 0xFD:
-                    // Calls, tail calls, exception handling, SIMD: not a leaf (or not one the tree takes).
+                case 0x11:
                     Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);
-                    leaf = false;
+                    calls = true;
+                    break;
+                case 0x07 or 0x08 or 0x09 or 0x0A or 0x12 or 0x13 or 0x18 or 0x19 or 0xFD:
+                    // Tail calls, exception handling, SIMD: not what the tree takes.
+                    Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);
+                    ok = false;
                     break;
                 case 0x14 or 0x15 or 0x1F:
                     // call_ref, return_call_ref, try_table: the rest of the body is not scanned.
@@ -122,7 +153,7 @@ internal sealed class Inliner
                     break;
             }
         }
-        return leaf;
+        return ok;
     }
 
     /// <summary>The bytes inlined into a caller of <paramref name="size"/> bytes.</summary>
@@ -134,6 +165,7 @@ internal sealed class Inliner
         _pool.Clear();
         var own = _m.Functions[f.Index - _m.ImportedFuncCount];
         int budget = Budget(own.BodyEnd - own.BodyStart);
+        t_callsBudget = Math.Min(CallerBudget, Math.Max(MinCallsBudget, (own.BodyEnd - own.BodyStart) / CallerGrowth));
         bool changed = false;
         Visit(f.Body, f, ref budget, ref changed, false);
         return changed;
@@ -165,8 +197,8 @@ internal sealed class Inliner
     {
         if (call.Kind != NodeKind.Call || call.Index < _m.ImportedFuncCount) return null;
         int d = call.Index - _m.ImportedFuncCount;
-        if (!_eligible[d] || _size[d] > budget || call.Index == f.Index) return null;
-        if (!loop && _size[d] > Tiny) return null;
+        if (!_eligible[d] || call.Index == f.Index) return null;
+        if (_calls[d] ? !loop || _size[d] > t_callsBudget : _size[d] > budget || (!loop && _size[d] > Tiny)) return null;
         var fn = _m.Functions[d];
         foreach (var t in fn.Locals)
             if (t is not (ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.FuncRef or ValType.ExternRef)) return null;
@@ -180,9 +212,19 @@ internal sealed class Inliner
             _eligible[d] = false;
             return null;
         }
-        budget -= _size[d];
-        // The callee's locals become locals of the caller. Inlined bodies never nest (callees are
-        // leaves) and their locals live only inside them, so every inlined body shares them.
+        if (_calls[d] && (HasBrTable(callee.Body) || !new CallFree().Through(callee.Body)))
+        {
+            // Every way through it calls (a wrapper, or a panic that never returns), or it starts
+            // with a br_table (Go's functions, whose entries other than the first skip the calls of
+            // a normal run): inlining saves nothing worth its size.
+            _eligible[d] = false;
+            return null;
+        }
+        if (_calls[d]) t_callsBudget -= _size[d];
+        else budget -= _size[d];
+        // The callee's locals become locals of the caller. Inlined bodies never nest (the pass runs once
+        // and does not look into what it spliced: a callee's own calls stay calls), and their locals
+        // live only inside them, so every inlined body shares them.
         // An argument that holds an inlined body runs it while the parameters are being set, so
         // such a call gets locals of its own.
         bool shared = !call.Ops.Any(HasInlined);
@@ -217,6 +259,15 @@ internal sealed class Inliner
         return root;
     }
 
+    private static bool HasBrTable(Node n)
+    {
+        if (n.Kind == NodeKind.BrTable) return true;
+        foreach (var o in n.Ops) if (HasBrTable(o)) return true;
+        if (n.Body != null) foreach (var x in n.Body) if (HasBrTable(x)) return true;
+        if (n.Else != null) foreach (var x in n.Else) if (HasBrTable(x)) return true;
+        return false;
+    }
+
     private static bool HasInlined(Node n)
     {
         if (n.Inlined) return true;
@@ -249,5 +300,68 @@ internal sealed class Inliner
         foreach (var o in n.Ops) Remap(o, map, root);
         if (n.Body != null) foreach (var s in n.Body) Remap(s, map, root);
         if (n.Else != null) foreach (var s in n.Else) Remap(s, map, root);
+    }
+
+    /// <summary>
+    /// Whether a function body has a way from its entry to its end or a return that makes no call:
+    /// the fast path of an accessor that calls out only on its slow path.
+    /// </summary>
+    private sealed class CallFree
+    {
+        /// <summary>Blocks and ifs that a branch reaches without a call.</summary>
+        private readonly HashSet<Node> _reached = [];
+        private bool _returns;
+
+        public bool Through(Node body) => Seq(body.Body!) | _reached.Contains(body) | _returns;
+
+        /// <summary>Whether the statements can run to their end without a call.</summary>
+        private bool Seq(List<Node> list)
+        {
+            foreach (var n in list)
+                if (!Run(n)) return false;
+            return true;
+        }
+
+        /// <summary>Whether <paramref name="n"/> can complete normally without a call.</summary>
+        private bool Run(Node n)
+        {
+            switch (n.Kind)
+            {
+                case NodeKind.Call or NodeKind.CallIndirect or NodeKind.Unreachable:
+                    return false;
+                case NodeKind.Block:
+                    return Seq(n.Body!) | _reached.Contains(n);
+                case NodeKind.Loop:
+                    return Seq(n.Body!);
+                case NodeKind.If:
+                    {
+                        if (!Run(n.Ops[0])) return false;
+                        bool then = Seq(n.Body!);
+                        bool other = n.Else == null || Seq(n.Else);
+                        return then | other | _reached.Contains(n);
+                    }
+                case NodeKind.Br:
+                    if (Ops(n)) _reached.Add(n.Target!);
+                    return false;
+                case NodeKind.BrIf:
+                    if (!Ops(n)) return false;
+                    _reached.Add(n.Target!);
+                    return true;
+                case NodeKind.BrTable:
+                    return false;
+                case NodeKind.Return:
+                    if (Ops(n)) _returns = true;
+                    return false;
+                default:
+                    return Ops(n);
+            }
+        }
+
+        private bool Ops(Node n)
+        {
+            foreach (var o in n.Ops)
+                if (!Run(o)) return false;
+            return true;
+        }
     }
 }

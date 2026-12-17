@@ -136,6 +136,13 @@ public sealed class TranslateOptions
     public bool Inline { get; set; } = true;
 
     /// <summary>
+    /// With <see cref="Inline"/>, also splice into loops small functions that make calls but have a
+    /// way through without one and no loop (an accessor whose slow path calls out); their calls
+    /// stay calls. On by default; costs code size (the Linux kernel's C# grows by about 6%).
+    /// </summary>
+    public bool InlineCalls { get; set; } = true;
+
+    /// <summary>
     /// With <see cref="Optimize"/>, a function that starts with a dispatch loop on its first
     /// parameter (Go's wasm code resumes a function at any of its blocks this way) and has loops
     /// gets two methods: the one calls reach, which takes the entries that start the function from
