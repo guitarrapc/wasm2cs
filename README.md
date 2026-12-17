@@ -22,10 +22,12 @@ flowchart LR
 | Feature | What you get |
 |---|---|
 | **[Sandboxed memory](docs/security.md#memory-confinement)** | Linear memory lives in a guarded address-space reservation. An out-of-bounds access traps and never reaches host memory, with **zero per-access checks** for wasm32, also in a NativeAOT single binary. (64-bit Linux, macOS and Windows, JIT and NativeAOT; `--bounds-checks` checks every access instead) |
-| **[Deterministic CPU limits](docs/security.md#cpu-limits)** | A step budget stops a runaway guest after an exact amount of work; `Interrupt()` stops it from any thread (`--step-budget`). |
 | **[Deny-by-default WASI](docs/wasi.md)** | `Wasm2Cs.Wasi` implements all 46 functions of WASI preview1, wasi-threads, memory64 guests and 74 of the 84 functions of wasm2go's POSIX extension (sockets, host commands, signals, FIFOs, `fork`). The guest starts with no arguments, no environment, no files, no network and no process spawn; each one is a property of `WasiConfig` you set. |
-| **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
+| **[Deterministic CPU limits](docs/security.md#cpu-limits)** | A step budget stops a runaway guest after an exact amount of work; `Interrupt()` stops it from any thread (`--step-budget`). |
+| **[Copy-on-write instances](docs/memory-sharing.md)** | Capture an initialized instance once with `MemoryImage`; every new instance maps it copy-on-write and re-runs nothing (`LinearMemory.Fork()`; Linux, a copy elsewhere). |
 | **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
+| **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
+| **[Native speed, instant start](docs/performance.md)** | No engine compiles the module at start-up, and a call into it is a C# method call. Unkernel's Linux kernel, translated by each, runs a guest shell loop in 2.3 s under NativeAOT against 2.5 s for wasm2go. |
 | **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types. |
 | **[Spec-tested](#development)** | 222 official spec scripts pass on guarded memories, with bounds checks, and with every block and loop outlined. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
@@ -166,11 +168,12 @@ the sources in memory instead.
 | Page | Covers |
 |---|---|
 | [Security model](docs/security.md) | memory confinement, host access, CPU limits |
-| [Large modules](docs/large-modules.md) | split files, dead-code elimination, outlined blocks |
 | [Copy-on-write instances](docs/memory-sharing.md) | memory images, snapshots and forks |
+| [Large modules](docs/large-modules.md) | split files, dead-code elimination, outlined blocks |
 | [WASI runtime](docs/wasi.md) | `WasiConfig` reference |
 | [Performance](docs/performance.md) | benchmarks and their conditions |
 | [Command-line reference](docs/cli.md) | every flag |
+| [C# overrides](docs/cs-overrides.md) | supplying a hand-written C# body for a function |
 | [Comparison with wasm2go](docs/comparison/README.md) | features, implementation and WASI, row by row |
 | [GitHub Actions](docs/github-actions.md) | the workflows, `actions.lock`, and how to update an action |
 
