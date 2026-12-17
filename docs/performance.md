@@ -70,6 +70,16 @@ nothing changes:
   (`while ... && l < 258 && a[l] == b[l]`) ran 8% faster (101.1 to
   92.4 ms, NativeAOT, best of 9); the kernel's shell loops are
   unchanged within noise.
+- **Byte idioms**: wasm has no byte swap, so LLVM writes `bswap` as
+  `rotr(x & 0x00FF00FF, 8) | (rotl(x, 8) & 0x00FF00FF)`; the emitter
+  writes it as `BinaryPrimitives.ReverseEndianness(x)` (one `bswap`, or a
+  `movbe` with the load). An integer read byte by byte, little-endian
+  (`b[p] | b[p+1] << 8 | ...`), is one load of its width. With memarg
+  offsets the bytes cannot wrap and the load replaces them; with
+  `i32.add` addresses (which wrap at 4 GiB) the load runs when
+  `p + lowest <= 2^32 - width` and the bytes are read one by one
+  otherwise, so results and traps stay the same. A Rust SHA-256 ran
+  about 3% faster; the kernel has 374 byte swaps and 6 such loads.
 - **Local sharing**: the values the tree had to put into locals of their
   own, and the locals of inlined bodies, share locals when their lives
   do not overlap, so a large function stays within the locals the .NET

@@ -1293,6 +1293,10 @@ internal sealed class FunctionEmitter
         {
             case 0x00: Line("throw W.Unreachable();"); EnterUnreachable(); break;
             case 0x01: break;
+            case Opt.Idioms.ByteSwap32:
+                // A byte swap the optimizer recognized (not a wasm instruction).
+                Unary(ValType.I32, a => $"System.Buffers.Binary.BinaryPrimitives.ReverseEndianness({a})");
+                break;
             case Opt.Inliner.StepOp:
                 // The step of a call the optimizer inlined (not a wasm instruction).
                 if (_mod.Options.StepBudget) Line(StepLine);
