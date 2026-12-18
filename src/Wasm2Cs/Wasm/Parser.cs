@@ -48,10 +48,10 @@ public static class Parser
                                 // A table with an initial value (function references).
                                 s.ReadByte();
                                 if (s.ReadByte() != 0) throw new WasmFormatException("malformed table type");
-                                var tt = ReadTableType(ref s);
+                                var tt = ReadTableType(m, ref s);
                                 m.Tables.Add(tt with { Init = ReadConstExpr(ref s) });
                             }
-                            else m.Tables.Add(ReadTableType(ref s));
+                            else m.Tables.Add(ReadTableType(m, ref s));
                         }
                         break;
                     }
@@ -66,7 +66,7 @@ public static class Parser
                         uint n = s.ReadU32();
                         for (uint i = 0; i < n; i++)
                         {
-                            var t = new GlobalType(s.ReadValType(), ReadMut(ref s));
+                            var t = new GlobalType(m.ValTypeOf(s.ReadPType()), ReadMut(ref s));
                             m.Globals.Add(new Global { Type = t, Init = ReadConstExpr(ref s) });
                         }
                         break;
@@ -173,15 +173,87 @@ public static class Parser
         uint n = s.ReadU32();
         for (uint i = 0; i < n; i++)
         {
-            byte form = s.ReadByte();
-            if (form != 0x60) throw new WasmFormatException($"unsupported type form 0x{form:x2}");
-            var ps = new ValType[s.ReadU32()];
-            for (int j = 0; j < ps.Length; j++) ps[j] = s.ReadValType();
-            var rs = new ValType[s.ReadU32()];
-            for (int j = 0; j < rs.Length; j++) rs[j] = s.ReadValType();
-            m.Types.Add(new FuncType(ps, rs));
+            if (s.PeekByte() == 0x4E)
+            {
+                // A rec group (GC).
+                s.ReadByte();
+                uint k = s.ReadU32();
+                int start = m.TypeDefs.Count;
+                for (uint j = 0; j < k; j++) m.TypeDefs.Add(ReadSubType(ref s, start, (int)k, rec: true));
+            }
+            else m.TypeDefs.Add(ReadSubType(ref s, m.TypeDefs.Count, 1, rec: false));
+        }
+        // Value types now that every index is known (a rec group refers forward).
+        foreach (var d in m.TypeDefs)
+        {
+            if (d.Super is int sup && sup >= m.TypeDefs.Count) throw new WasmFormatException("unknown type");
+            if (d.Kind == CompKind.Func)
+                m.Types.Add(new FuncType([.. d.Params.Select(m.ValTypeOf)], [.. d.Results.Select(m.ValTypeOf)]));
+            else
+            {
+                foreach (var f in d.Fields) m.ValTypeOf(f.Storage);
+                m.Types.Add(new FuncType([], []));
+            }
         }
     }
+
+    /// <summary>A type of the type section: sub (0x50), sub final (0x4F) or a bare composite type.</summary>
+    private static TypeDef ReadSubType(ref WasmReader s, int groupStart, int groupSize, bool rec)
+    {
+        byte b = s.ReadByte();
+        bool final = true, explicitSub = false;
+        int? super = null;
+        if (b is 0x50 or 0x4F)
+        {
+            explicitSub = true;
+            final = b == 0x4F;
+            uint ns = s.ReadU32();
+            if (ns > 1) throw new WasmFormatException("multiple supertypes");
+            if (ns == 1) super = (int)s.ReadU32();
+            b = s.ReadByte();
+        }
+        TypeDef d;
+        switch (b)
+        {
+            case 0x60:
+                {
+                    var ps = new PType[s.ReadU32()];
+                    for (int j = 0; j < ps.Length; j++) ps[j] = s.ReadPType();
+                    var rs = new PType[s.ReadU32()];
+                    for (int j = 0; j < rs.Length; j++) rs[j] = s.ReadPType();
+                    if (ps.Any(p => p.IsPacked) || rs.Any(p => p.IsPacked)) throw new WasmFormatException("malformed value type");
+                    d = new TypeDef { Kind = CompKind.Func, Params = ps, Results = rs, Super = super, Final = final, GroupStart = groupStart, GroupSize = groupSize };
+                    d.IsGc = !final || super != null || groupSize > 1 || ps.Any(IsGcType) || rs.Any(IsGcType);
+                    break;
+                }
+            case 0x5F:
+                {
+                    var fs = new FieldType[s.ReadU32()];
+                    for (int j = 0; j < fs.Length; j++) fs[j] = ReadFieldType(ref s);
+                    d = new TypeDef { Kind = CompKind.Struct, Fields = fs, Super = super, Final = final, GroupStart = groupStart, GroupSize = groupSize, IsGc = true };
+                    break;
+                }
+            case 0x5E:
+                d = new TypeDef { Kind = CompKind.Array, Fields = [ReadFieldType(ref s)], Super = super, Final = final, GroupStart = groupStart, GroupSize = groupSize, IsGc = true };
+                break;
+            default:
+                throw new WasmFormatException($"malformed type form 0x{b:x2}");
+        }
+        _ = explicitSub;
+        _ = rec;
+        return d;
+    }
+
+    private static FieldType ReadFieldType(ref WasmReader s)
+    {
+        var t = s.ReadPType();
+        byte mut = s.ReadByte();
+        if (mut > 1) throw new WasmFormatException("malformed mutability");
+        return new FieldType(t, mut == 1);
+    }
+
+    /// <summary>Whether a value type needs GC's type identity: anything but numbers and the nullable func, extern and exn references.</summary>
+    private static bool IsGcType(PType p) => p.IsRef && !(p.Nullable && p.AbstractByte is 0x70 or 0x6F or 0x69);
 
     private static void ParseImports(Module m, ref WasmReader s)
     {
@@ -197,13 +269,13 @@ public static class Parser
                     m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Func, TypeIndex = (int)s.ReadU32() });
                     break;
                 case 1:
-                    m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Table, Table = ReadTableType(ref s) });
+                    m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Table, Table = ReadTableType(m, ref s) });
                     break;
                 case 2:
                     m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Memory, Memory = ReadLimits(ref s, memory: true) });
                     break;
                 case 3:
-                    m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Global, Global = new GlobalType(s.ReadValType(), ReadMut(ref s)) });
+                    m.Imports.Add(new Import { Module = mod, Name = name, Kind = ExternalKind.Global, Global = new GlobalType(m.ValTypeOf(s.ReadPType()), ReadMut(ref s)) });
                     break;
                 case 4:
                     if (s.ReadByte() != 0) throw new WasmFormatException("malformed tag attribute");
@@ -215,10 +287,11 @@ public static class Parser
         }
     }
 
-    private static TableType ReadTableType(ref WasmReader s)
+    private static TableType ReadTableType(Module m, ref WasmReader s)
     {
-        var et = s.ReadValType();
-        if (et != ValType.FuncRef && et != ValType.ExternRef) throw new WasmFormatException("malformed reference type");
+        var p = s.ReadPType();
+        if (!p.IsRef) throw new WasmFormatException("malformed reference type");
+        var et = m.ValTypeOf(p);
         return new TableType(et, ReadLimits(ref s, memory: false));
     }
 
@@ -253,6 +326,15 @@ public static class Parser
                 case 0xD0: s.ReadHeapType(); break;
                 case 0xD2: s.ReadU32(); break;
                 case 0x6A: case 0x6B: case 0x6C: case 0x7C: case 0x7D: case 0x7E: break;
+                case 0xFB:
+                    switch (s.ReadU32())
+                    {
+                        case 0: case 1: case 6: case 7: s.ReadU32(); break; // struct.new(_default), array.new(_default)
+                        case 8: s.ReadU32(); s.ReadU32(); break; // array.new_fixed
+                        case 26: case 27: case 28: break; // any.convert_extern, extern.convert_any, ref.i31
+                        default: throw new WasmFormatException("constant expression required");
+                    }
+                    break;
                 case 0xFD:
                     if (s.ReadU32() != 12) throw new WasmFormatException("constant expression required");
                     s.ReadBytes(16);
@@ -284,7 +366,7 @@ public static class Parser
             ValType et = ValType.FuncRef;
             if (passiveOrDecl || explicitTable)
             {
-                if (usesExprs) et = s.ReadValType();
+                if (usesExprs) et = m.ValTypeOf(s.ReadPType());
                 else if (s.ReadByte() != 0) throw new WasmFormatException("malformed element kind");
             }
             uint count = s.ReadU32();

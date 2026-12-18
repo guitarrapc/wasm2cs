@@ -839,7 +839,7 @@ internal sealed class FunctionEmitter
         ValType.I64 => "j",
         ValType.F32 => "f",
         ValType.F64 => "d",
-        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef => "r",
+        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef or ValType.AnyRef => "r",
         ValType.V128 => "v",
         _ => throw new NotSupportedException($"value type {t} is not supported"),
     };
@@ -934,7 +934,7 @@ internal sealed class FunctionEmitter
     {
         byte b = r.PeekByte();
         if (b == 0x40) { r.ReadByte(); return ([], []); }
-        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 or 0x63 or 0x64) return ([], [r.ReadValType()]);
+        if (b is 0x63 or 0x64 || (b & 0xC0) == 0x40) return ([], [r.ReadValType()]);
         long idx = r.ReadS33();
         if (idx < 0 || idx >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[(int)idx];
@@ -1597,6 +1597,13 @@ internal sealed class FunctionEmitter
 
             case 0xFC: Prefixed(ref r); break;
             case 0xFD: SimdInstr(ref r); break;
+            case 0xFB: GcInstr(ref r); break;
+            case 0xD3:
+                {
+                    var b = Pop(); var a = Pop();
+                    PushPure($"Gc.Eq({a.Expr}, {b.Expr})", ValType.I32, Union(a.Refs, b.Refs), isBool: true);
+                    break;
+                }
             case 0xFE: AtomicInstr(ref r); break;
             case 0x12: ReturnCall((int)r.ReadU32()); break;
             case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
@@ -2808,7 +2815,7 @@ internal sealed class FunctionEmitter
         _tailCalls = true;
         var idx = Pop();
         string store = StoreTailArgs(t);
-        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {_mod.TypeIdField(t)}); " + store
+        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {_mod.TypeIdFieldOf(typeIndex)}); " + store
             + "TailCall.Fn = ce.TailFn; TailCall.Instance = ce.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
         TailReturn();
     }
@@ -2862,8 +2869,17 @@ internal sealed class FunctionEmitter
     }
 
     /// <summary>br_on_null (the reference dropped on the branch) and br_on_non_null (the reference the branch's last value).</summary>
-    private void BranchOnNull(uint depth, bool onNull)
+    private void BranchOnNull(uint depth, bool onNull) =>
+        BranchOnRef(depth, s => onNull ? s + " is null" : s + " is not null", keepOnBranch: !onNull, keepOnFall: onNull);
+
+    /// <summary>
+    /// A branch on a test of the reference on top: <paramref name="test"/> makes the condition
+    /// from the reference's temp; the reference stays the branch's last value and the value after
+    /// it as asked.
+    /// </summary>
+    private void BranchOnRef(uint depth, Func<string, string> test, bool keepOnBranch, bool keepOnFall)
     {
+        bool onNull = !keepOnBranch;
         var a = Pop();
         // Read twice (the test, then the value kept or passed on): into its temp first.
         int at = _stack.Count;
@@ -2878,7 +2894,7 @@ internal sealed class FunctionEmitter
         if (!onNull) _stack.Add(v);
         string code = BranchCode(t);
         if (!onNull) _stack.RemoveAt(_stack.Count - 1);
-        string cond = onNull ? slot + " is null" : slot + " is not null";
+        string cond = test(slot);
         int lines = 0;
         foreach (char ch in code) if (ch == '\n') lines++;
         if (lines == 1)
@@ -2890,8 +2906,311 @@ internal sealed class FunctionEmitter
             foreach (var l in code.Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
             Line("}");
         }
-        if (onNull) _stack.Add(v);
+        if (keepOnFall) _stack.Add(v);
     }
+
+    // ------------------------------------------------------------------ GC
+
+    private TypeDef GcType(int t, CompKind kind)
+    {
+        if ((uint)t >= (uint)_m.TypeDefs.Count) throw new WasmFormatException("unknown type");
+        var d = _m.TypeDefs[t];
+        if (d.Kind != kind) throw new WasmFormatException($"type {t} is not a {kind.ToString().ToLowerInvariant()} type");
+        return d;
+    }
+
+    /// <summary>The C# expression of ref.test's heap type: its kind (Gc.Any...) and canonical type id.</summary>
+    private (string Kind, string TypeId) HeapKind(long h)
+    {
+        if (h >= 0)
+        {
+            int t = (int)h;
+            if (t >= _m.TypeDefs.Count) throw new WasmFormatException("unknown type");
+            string kind = _m.TypeDefs[t].Kind switch { CompKind.Struct => "Gc.DefinedStruct", CompKind.Array => "Gc.DefinedArray", _ => "Gc.DefinedFunc" };
+            return (kind, _mod.TypeIdFieldOf(t));
+        }
+        string k = (h & 0x7F) switch
+        {
+            0x6E => "Gc.Any", 0x6D => "Gc.EqKind", 0x6C => "Gc.I31Kind", 0x6B => "Gc.Struct", 0x6A => "Gc.Array",
+            0x71 or 0x73 or 0x72 or 0x74 => "Gc.None",
+            0x70 => "Gc.Func", 0x6F => "Gc.Extern", 0x69 => "Gc.Exn",
+            var b => throw new WasmFormatException($"malformed heap type 0x{b:x2}"),
+        };
+        return (k, "0");
+    }
+
+    internal static string StorageCs(PType p) => p.Code switch
+    {
+        0x78 => "byte", 0x77 => "short", 0x7F => "int", 0x7E => "long", 0x7D => "float", 0x7C => "double", 0x7B => "Vector128<byte>",
+        _ => "object?",
+    };
+
+    /// <summary>A value as an array element of storage <paramref name="p"/>.</summary>
+    internal static string ToStorage(PType p, string v) => p.Code switch
+    {
+        0x78 => $"unchecked((byte)({v}))", 0x77 => $"unchecked((short)({v}))", _ => v,
+    };
+
+    /// <summary>An element of storage <paramref name="p"/> as a value (packed: sign- or zero-extended).</summary>
+    private static string FromStorage(PType p, string x, bool signed) => p.Code switch
+    {
+        0x78 => signed ? $"(int)(sbyte){x}" : $"(int){x}",
+        0x77 => signed ? $"(int){x}" : $"(int)(ushort){x}",
+        _ => x,
+    };
+
+    /// <summary>Where each field of a struct type lives: 'n' (N, numbers as bits), 'r' (R) or 'v' (V), and its slot.</summary>
+    internal static (char Kind, int Slot)[] Layout(TypeDef d, out int nn, out int nr, out int nv)
+    {
+        var l = new (char, int)[d.Fields.Length];
+        nn = nr = nv = 0;
+        for (int i = 0; i < l.Length; i++)
+        {
+            var p = d.Fields[i].Storage;
+            l[i] = p.IsRef ? ('r', nr++) : p.Code == 0x7B ? ('v', nv++) : ('n', nn++);
+        }
+        return l;
+    }
+
+    internal static string ToBits(PType p, string v) => p.Code switch
+    {
+        0x7E => v,
+        0x7D => $"(long)BitConverter.SingleToInt32Bits({v})",
+        0x7C => $"BitConverter.DoubleToInt64Bits({v})",
+        _ => $"(long)({v})",
+    };
+
+    private static string FromBits(PType p, string x, bool signed) => p.Code switch
+    {
+        0x7E => x,
+        0x7D => $"BitConverter.Int32BitsToSingle((int){x})",
+        0x7C => $"BitConverter.Int64BitsToDouble({x})",
+        0x78 => signed ? $"(int)(sbyte){x}" : $"(int)(byte){x}",
+        0x77 => signed ? $"(int)(short){x}" : $"(int)(ushort){x}",
+        _ => $"(int){x}",
+    };
+
+    private string NewStruct(TypeDef d, int t, string[]? vals) => NewStructCs(_mod, d, t, vals);
+
+    internal static string NewStructCs(ModuleEmitter mod, TypeDef d, int t, string[]? vals)
+    {
+        var lay = Layout(d, out int nn, out int nr, out int nv);
+        string Arr(char kind, string cs, int count)
+        {
+            if (count == 0) return "null";
+            if (vals == null) return $"new {cs}[{count}]";
+            var items = new List<string>();
+            for (int i = 0; i < lay.Length; i++)
+                if (lay[i].Kind == kind) items.Add(kind == 'n' ? ToBits(d.Fields[i].Storage, vals[i]) : vals[i]);
+            return $"new {cs}[] {{ {string.Join(", ", items)} }}";
+        }
+        return $"new GcStruct({mod.TypeIdFieldOf(t)}, {Arr('n', "long", nn)}, {Arr('r', "object?", nr)}, {Arr('v', "Vector128<byte>", nv)})";
+    }
+
+    private void GcInstr(ref WasmReader r)
+    {
+        uint sub = r.ReadU32();
+        switch (sub)
+        {
+            case 0: // struct.new
+            case 1: // struct.new_default
+                {
+                    int t = (int)r.ReadU32();
+                    var d = GcType(t, CompKind.Struct);
+                    string[]? vals = null;
+                    if (sub == 0)
+                    {
+                        vals = new string[d.Fields.Length];
+                        for (int i = vals.Length - 1; i >= 0; i--) vals[i] = AsValue(Pop());
+                    }
+                    PushEffect(NewStruct(d, t, vals), ValType.AnyRef);
+                    break;
+                }
+            case 2: case 3: case 4: // struct.get, get_s, get_u
+                {
+                    int t = (int)r.ReadU32();
+                    int f = (int)r.ReadU32();
+                    var d = GcType(t, CompKind.Struct);
+                    if ((uint)f >= (uint)d.Fields.Length) throw new WasmFormatException("unknown field");
+                    var lay = Layout(d, out _, out _, out _);
+                    var o = Pop();
+                    var p = d.Fields[f].Storage;
+                    string at = $"Gc.S({o.Expr}).{char.ToUpperInvariant(lay[f].Kind)}![{lay[f].Slot}]";
+                    PushEffect(lay[f].Kind == 'n' ? FromBits(p, at, sub != 4) : at, _m.ValTypeOf(p));
+                    break;
+                }
+            case 5: // struct.set
+                {
+                    int t = (int)r.ReadU32();
+                    int f = (int)r.ReadU32();
+                    var d = GcType(t, CompKind.Struct);
+                    if ((uint)f >= (uint)d.Fields.Length) throw new WasmFormatException("unknown field");
+                    var lay = Layout(d, out _, out _, out _);
+                    var v = Pop(); var o = Pop();
+                    var p = d.Fields[f].Storage;
+                    string val = lay[f].Kind == 'n' ? ToBits(p, AsValue(v)) : AsValue(v);
+                    Line($"Gc.S({o.Expr}).{char.ToUpperInvariant(lay[f].Kind)}![{lay[f].Slot}] = {val};");
+                    break;
+                }
+            case 6: // array.new
+                {
+                    int t = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var n = Pop(); var v = Pop();
+                    PushEffect($"Gc.New<{StorageCs(p)}>({_mod.TypeIdFieldOf(t)}, {ToStorage(p, AsValue(v))}, {AsValue(n)})", ValType.AnyRef);
+                    break;
+                }
+            case 7: // array.new_default
+                {
+                    int t = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var n = Pop();
+                    PushEffect($"Gc.NewDefault<{StorageCs(p)}>({_mod.TypeIdFieldOf(t)}, {AsValue(n)})", ValType.AnyRef);
+                    break;
+                }
+            case 8: // array.new_fixed
+                {
+                    int t = (int)r.ReadU32();
+                    int k = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var vals = new string[k];
+                    for (int i = k - 1; i >= 0; i--) vals[i] = ToStorage(p, AsValue(Pop()));
+                    string cs = StorageCs(p);
+                    PushEffect($"new GcArray<{cs}>({_mod.TypeIdFieldOf(t)}, new {cs}[] {{ {string.Join(", ", vals)} }})", ValType.AnyRef);
+                    break;
+                }
+            case 9: // array.new_data
+                {
+                    int t = (int)r.ReadU32();
+                    int seg = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var n = Pop(); var s = Pop();
+                    PushEffect($"Gc.NewData<{StorageCs(p)}>({_mod.TypeIdFieldOf(t)}, m.D{seg}, {AsValue(s)}, {AsValue(n)}, {StorageSize(p)})", ValType.AnyRef);
+                    break;
+                }
+            case 10: // array.new_elem
+                {
+                    int t = (int)r.ReadU32();
+                    int seg = (int)r.ReadU32();
+                    GcType(t, CompKind.Array);
+                    var n = Pop(); var s = Pop();
+                    PushEffect($"Gc.NewElem({_mod.TypeIdFieldOf(t)}, m.E{seg}, {AsValue(s)}, {AsValue(n)})", ValType.AnyRef);
+                    break;
+                }
+            case 11: case 12: case 13: // array.get, get_s, get_u
+                {
+                    int t = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var i = Pop(); var o = Pop();
+                    PushEffect(FromStorage(p, $"Gc.Get<{StorageCs(p)}>({o.Expr}, {AsValue(i)})", sub != 13), _m.ValTypeOf(p));
+                    break;
+                }
+            case 14: // array.set
+                {
+                    int t = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var v = Pop(); var i = Pop(); var o = Pop();
+                    Line($"Gc.Set<{StorageCs(p)}>({o.Expr}, {AsValue(i)}, {ToStorage(p, AsValue(v))});");
+                    break;
+                }
+            case 15: // array.len
+                {
+                    var o = Pop();
+                    PushEffect($"Gc.Len({o.Expr})", ValType.I32);
+                    break;
+                }
+            case 16: // array.fill
+                {
+                    int t = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var n = Pop(); var v = Pop(); var i = Pop(); var o = Pop();
+                    Line($"Gc.Fill<{StorageCs(p)}>({o.Expr}, {AsValue(i)}, {ToStorage(p, AsValue(v))}, {AsValue(n)});");
+                    break;
+                }
+            case 17: // array.copy
+                {
+                    int t1 = (int)r.ReadU32();
+                    int t2 = (int)r.ReadU32();
+                    var p = GcType(t1, CompKind.Array).Fields[0].Storage;
+                    GcType(t2, CompKind.Array);
+                    var n = Pop(); var si = Pop(); var src = Pop(); var di = Pop(); var dst = Pop();
+                    Line($"Gc.Copy<{StorageCs(p)}>({dst.Expr}, {AsValue(di)}, {src.Expr}, {AsValue(si)}, {AsValue(n)});");
+                    break;
+                }
+            case 18: // array.init_data
+                {
+                    int t = (int)r.ReadU32();
+                    int seg = (int)r.ReadU32();
+                    var p = GcType(t, CompKind.Array).Fields[0].Storage;
+                    var n = Pop(); var s = Pop(); var d = Pop(); var o = Pop();
+                    Line($"Gc.InitData<{StorageCs(p)}>({o.Expr}, {AsValue(d)}, m.D{seg}, {AsValue(s)}, {AsValue(n)}, {StorageSize(p)});");
+                    break;
+                }
+            case 19: // array.init_elem
+                {
+                    int t = (int)r.ReadU32();
+                    int seg = (int)r.ReadU32();
+                    GcType(t, CompKind.Array);
+                    var n = Pop(); var s = Pop(); var d = Pop(); var o = Pop();
+                    Line($"Gc.InitElem({o.Expr}, {AsValue(d)}, m.E{seg}, {AsValue(s)}, {AsValue(n)});");
+                    break;
+                }
+            case 20: case 21: // ref.test (ref ht), (ref null ht)
+                {
+                    var (kind, id) = HeapKind(r.ReadS33());
+                    var o = Pop();
+                    PushPure($"Gc.Test({o.Expr}, {kind}, {id}, {(sub == 21 ? "true" : "false")})", ValType.I32, o.Refs, isBool: true);
+                    break;
+                }
+            case 22: case 23: // ref.cast (ref ht), (ref null ht)
+                {
+                    long h = r.ReadS33();
+                    var (kind, id) = HeapKind(h);
+                    var o = Pop();
+                    PushEffect($"Gc.Cast({o.Expr}, {kind}, {id}, {(sub == 23 ? "true" : "false")})", o.Type);
+                    break;
+                }
+            case 24: case 25: // br_on_cast, br_on_cast_fail
+                {
+                    byte flags = r.ReadByte();
+                    uint label = r.ReadU32();
+                    r.ReadS33();
+                    var (kind, id) = HeapKind(r.ReadS33());
+                    string nullable = (flags & 2) != 0 ? "true" : "false";
+                    bool onFail = sub == 25;
+                    BranchOnRef(label, s => (onFail ? "!" : "") + $"Gc.Test({s}, {kind}, {id}, {nullable})", keepOnBranch: true, keepOnFall: true);
+                    break;
+                }
+            case 26: // any.convert_extern: the same object
+                {
+                    var o = Pop();
+                    PushPure(o.Expr, ValType.AnyRef, o.Refs);
+                    break;
+                }
+            case 27: // extern.convert_any
+                {
+                    var o = Pop();
+                    PushPure(o.Expr, ValType.ExternRef, o.Refs);
+                    break;
+                }
+            case 28: // ref.i31
+                {
+                    var v = Pop();
+                    PushEffect($"Gc.RefI31({AsValue(v)})", ValType.AnyRef);
+                    break;
+                }
+            case 29: { var o = Pop(); PushEffect($"Gc.I31GetS({o.Expr})", ValType.I32); break; }
+            case 30: { var o = Pop(); PushEffect($"Gc.I31GetU({o.Expr})", ValType.I32); break; }
+            default:
+                throw new WasmFormatException($"function {_funcIndex}: illegal opcode 0xfb {sub}");
+        }
+    }
+
+    private static int StorageSize(PType p) => p.Code switch
+    {
+        0x78 => 1, 0x77 => 2, 0x7F or 0x7D => 4, 0x7E or 0x7C => 8, 0x7B => 16,
+        _ => throw new WasmFormatException("type mismatch: array.new_data needs a number or vector element type"),
+    };
 
     /// <summary>call_ref: a call through a function reference of type <paramref name="typeIndex"/> (null traps; the type is the validator's).</summary>
     private void CallRef(int typeIndex)
@@ -2963,7 +3282,7 @@ internal sealed class FunctionEmitter
         var idx = Pop();
         string args = Args(t.Params.Length);
         string fp = ModuleEmitter.FunctionPointerType(t, "object");
-        string typeId = _mod.TypeIdField(t);
+        string typeId = _mod.TypeIdFieldOf(typeIndex);
         string call = $"(({fp})ce.Fn)(ce.Instance{args})";
         string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {typeId}); ";
         if (t.Results.Length == 0)
@@ -3165,6 +3484,18 @@ internal sealed class FunctionEmitter
             case 0xFD:
                 SkipSimdImmediates(ref r);
                 break;
+            case 0xFB:
+                {
+                    uint sub = r.ReadU32();
+                    switch (sub)
+                    {
+                        case 0: case 1: case 6: case 7: case 11: case 12: case 13: case 14: case 16: r.ReadU32(); break;
+                        case 2: case 3: case 4: case 5: case 8: case 9: case 10: case 17: case 18: case 19: r.ReadU32(); r.ReadU32(); break;
+                        case 20: case 21: case 22: case 23: r.ReadS33(); break;
+                        case 24: case 25: r.ReadByte(); r.ReadU32(); r.ReadS33(); r.ReadS33(); break;
+                    }
+                    break;
+                }
             case 0xFE:
                 SkipAtomicImmediates(ref r);
                 break;

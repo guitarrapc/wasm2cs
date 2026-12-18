@@ -26,12 +26,17 @@ public sealed class TranslationResult
 
 public sealed record ImportedValue(string Module, string Name, ExternalKind Kind, string Property, ValType? GlobalType);
 
-public sealed record ImportedFunction(string Module, string Name, string Interface, string Property, string Method, FuncType Type);
+/// <param name="TypeKey">What <c>TypeRegistry.Get</c> takes for the import's type: its signature, or the canonical form of a type written with GC's encodings.</param>
+public sealed record ImportedFunction(string Module, string Name, string Interface, string Property, string Method, FuncType Type, string TypeKey);
 
 /// <summary>Translates a whole module into a C# partial class.</summary>
 public sealed class ModuleEmitter
 {
     private readonly ConcurrentDictionary<FuncType, string> _typeIds = new();
+    /// <summary>GC type ids: canonical form -> (field, supertype's field or null, order of declaration).</summary>
+    private readonly ConcurrentDictionary<string, (string Field, string? Super, int Order)> _gcTypeIds = new();
+    private readonly ConcurrentDictionary<int, string> _canon = new();
+    private int _gcOrder;
     private readonly ConcurrentDictionary<int, bool> _refs = new();
 
     /// <summary>Function indices per MakeRef method (see the function references).</summary>
@@ -207,6 +212,82 @@ public sealed class ModuleEmitter
 
     public string TypeIdField(FuncType t) => _typeIds.GetOrAdd(t, _ => "T" + Signature(t));
 
+    /// <summary>
+    /// The field (or constant) with the canonical id of type <paramref name="typeIndex"/>: a plain
+    /// function type's signature id, or, for a type written with GC's encodings, the id of its
+    /// canonical form, registered with its supertype.
+    /// </summary>
+    public string TypeIdFieldOf(int typeIndex)
+    {
+        var m = Module;
+        if ((uint)typeIndex >= (uint)m.TypeDefs.Count) throw new WasmFormatException("unknown type");
+        var d = m.TypeDefs[typeIndex];
+        if (!d.IsGc) return TypeIdField(m.Types[typeIndex]);
+        lock (_gcTypeIds)
+        {
+            string canon = Canon(typeIndex);
+            if (_gcTypeIds.TryGetValue(canon, out var have)) return have.Field;
+            string? super = d.Super is int s ? TypeIdFieldOf(s) : null;
+            var entry = ("TG" + typeIndex.ToString(CultureInfo.InvariantCulture), super, _gcOrder++);
+            _gcTypeIds[canon] = entry;
+            return entry.Item1;
+        }
+    }
+
+    /// <summary>
+    /// The canonical form of a type: its rec group written out (types of the group by their
+    /// position in it, types outside by their own canonical form) and its position in the group.
+    /// Two types are the same type exactly when their forms are equal.
+    /// </summary>
+    public string Canon(int typeIndex)
+    {
+        if (_canon.TryGetValue(typeIndex, out var c)) return c;
+        var m = Module;
+        var d = m.TypeDefs[typeIndex];
+        var sb = new StringBuilder("rec(");
+        for (int j = d.GroupStart; j < d.GroupStart + d.GroupSize; j++)
+        {
+            var t = m.TypeDefs[j];
+            if (j > d.GroupStart) sb.Append(';');
+            sb.Append(t.Final ? 'F' : 'S');
+            if (t.Super is int s) sb.Append('^').Append(CanonRef(s, d));
+            switch (t.Kind)
+            {
+                case CompKind.Func:
+                    sb.Append("func(");
+                    foreach (var p in t.Params) sb.Append(CanonType(p, d)).Append(',');
+                    sb.Append("->");
+                    foreach (var p in t.Results) sb.Append(CanonType(p, d)).Append(',');
+                    sb.Append(')');
+                    break;
+                case CompKind.Struct:
+                    sb.Append("struct(");
+                    foreach (var f in t.Fields) sb.Append(f.Mutable ? "m" : "").Append(CanonType(f.Storage, d)).Append(',');
+                    sb.Append(')');
+                    break;
+                case CompKind.Array:
+                    sb.Append("array(").Append(t.Fields[0].Mutable ? "m" : "").Append(CanonType(t.Fields[0].Storage, d)).Append(')');
+                    break;
+            }
+        }
+        sb.Append(")#").Append(typeIndex - d.GroupStart);
+        c = sb.ToString();
+        _canon[typeIndex] = c;
+        return c;
+    }
+
+    private string CanonRef(int t, TypeDef within) =>
+        t >= within.GroupStart && t < within.GroupStart + within.GroupSize
+            ? "@" + (t - within.GroupStart).ToString(CultureInfo.InvariantCulture)
+            : "<" + Canon(t) + ">";
+
+    private string CanonType(PType p, TypeDef within)
+    {
+        if (!p.IsRef) return p.Code.ToString("x2", CultureInfo.InvariantCulture);
+        string n = p.Nullable ? "n" : "r";
+        return p.Heap < 0 ? n + p.AbstractByte.ToString("x2", CultureInfo.InvariantCulture) : n + CanonRef((int)p.Heap, within);
+    }
+
     public static string Signature(FuncType t)
     {
         var sb = new StringBuilder();
@@ -247,6 +328,7 @@ public sealed class ModuleEmitter
         ValType.FuncRef => 'r',
         ValType.ExternRef => 'x',
         ValType.ExnRef => 'e',
+        ValType.AnyRef => 'a',
         _ => '?',
     };
 
@@ -256,7 +338,7 @@ public sealed class ModuleEmitter
         ValType.I64 => "long",
         ValType.F32 => "float",
         ValType.F64 => "double",
-        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef => "object?",
+        ValType.FuncRef or ValType.ExternRef or ValType.ExnRef or ValType.AnyRef => "object?",
         ValType.V128 => "Vector128<byte>",
         _ => throw new NotSupportedException($"value type {t} is not supported"),
     };
@@ -544,6 +626,52 @@ public sealed class ModuleEmitter
                         break;
                     }
                 case 0xD0: r.ReadHeapType(); stack.Push("null"); break;
+                case 0xFB:
+                    {
+                        uint sub = r.ReadU32();
+                        switch (sub)
+                        {
+                            case 0: case 1:
+                                {
+                                    int t = (int)r.ReadU32();
+                                    var d = Module.TypeDefs[t];
+                                    string[]? vals = null;
+                                    if (sub == 0)
+                                    {
+                                        vals = new string[d.Fields.Length];
+                                        for (int i = vals.Length - 1; i >= 0; i--) vals[i] = stack.Pop();
+                                    }
+                                    stack.Push(FunctionEmitter.NewStructCs(this, d, t, vals));
+                                    break;
+                                }
+                            case 6: case 7:
+                                {
+                                    int t = (int)r.ReadU32();
+                                    var p = Module.TypeDefs[t].Fields[0].Storage;
+                                    string n = stack.Pop();
+                                    string cs = FunctionEmitter.StorageCs(p);
+                                    stack.Push(sub == 6
+                                        ? $"Gc.New<{cs}>({TypeIdFieldOf(t)}, {FunctionEmitter.ToStorage(p, stack.Pop())}, {n})"
+                                        : $"Gc.NewDefault<{cs}>({TypeIdFieldOf(t)}, {n})");
+                                    break;
+                                }
+                            case 8:
+                                {
+                                    int t = (int)r.ReadU32();
+                                    int k = (int)r.ReadU32();
+                                    var p = Module.TypeDefs[t].Fields[0].Storage;
+                                    var vals = new string[k];
+                                    for (int i = k - 1; i >= 0; i--) vals[i] = FunctionEmitter.ToStorage(p, stack.Pop());
+                                    string cs = FunctionEmitter.StorageCs(p);
+                                    stack.Push($"new GcArray<{cs}>({TypeIdFieldOf(t)}, new {cs}[] {{ {string.Join(", ", vals)} }})");
+                                    break;
+                                }
+                            case 26: case 27: break; // the same object
+                            case 28: stack.Push($"Gc.RefI31({stack.Pop()})"); break;
+                            default: throw new NotSupportedException($"constant expression opcode 0xfb {sub}");
+                        }
+                        break;
+                    }
                 case 0xD2: stack.Push("this.Ref(" + r.ReadU32().ToString(CultureInfo.InvariantCulture) + ")"); break;
                 case 0x6A: case 0x7C: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} + {b})"); break; }
                 case 0x6B: case 0x7D: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} - {b})"); break; }
@@ -579,7 +707,9 @@ public sealed class ModuleEmitter
             string method = Sanitize(imp.Name);
             while (g.Funcs.Any(x => x.Method == method)) method += "_";
             g.Funcs.Add((f, method));
-            result.ImportedFunctions.Add(new ImportedFunction(imp.Module, imp.Name, g.Interface, g.Property, method, m.FuncTypeOf(f)));
+            int fti = m.FuncTypeIndexOf(f);
+            result.ImportedFunctions.Add(new ImportedFunction(imp.Module, imp.Name, g.Interface, g.Property, method, m.FuncTypeOf(f),
+                m.TypeDefs[fti].IsGc ? Canon(fti) : Signature(m.Types[fti])));
         }
 
         sb.Append("    // ---------------------------------------------------------------- imports\n\n");
@@ -912,7 +1042,7 @@ public sealed class ModuleEmitter
                 string fp = FunctionPointerType(t, C);
                 string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
                 string tail = TailFuncs.ContainsKey(f) ? $", (nint)({fp})&{TailEntry(f)}" : "";
-                sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncRef(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
+                sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncRef(f)}, this, {TypeIdFieldOf(m.FuncTypeIndexOf(f))}, \"{Escape(name)}\"{tail});\n");
             }
             sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
             sb.Append("        }\n    }\n\n");
@@ -1030,6 +1160,9 @@ public sealed class ModuleEmitter
             sb.Append(TypeIdCode(Signature(t)) is int id and not 0
                 ? $"    internal const int {field} = {id}; // TypeRegistry.Get(\"{Signature(t)}\")\n"
                 : $"    internal static readonly int {field} = TypeRegistry.Get(\"{Signature(t)}\");\n");
+        // GC types: a supertype's field before its subtypes' (static fields initialize in order).
+        foreach (var (canon, e) in _gcTypeIds.OrderBy(kv => kv.Value.Order))
+            sb.Append($"    internal static readonly int {e.Field} = TypeRegistry.Define(\"{Escape(canon)}\", {e.Super ?? "0"});\n");
 
         sb.Append("}\n");
         return sb.ToString();

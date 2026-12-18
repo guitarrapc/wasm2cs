@@ -216,7 +216,8 @@ public sealed class SpecRunner
             foreach (var f in g)
             {
                 var fr = ResolveFunc(f.Module, f.Name);
-                if (fr.TypeId != TypeRegistry.Get(ModuleEmitter.Signature(f.Type)))
+                int want = TypeRegistry.Get(f.TypeKey);
+                if (fr.TypeId != want && !TypeRegistry.IsSubtype(fr.TypeId, want))
                     throw new LinkException($"incompatible import type for {f.Module}.{f.Name}");
                 adapterType.GetField("F_" + f.Method.TrimStart('@'))!.SetValue(adapter, fr);
             }
@@ -509,7 +510,9 @@ public sealed class SpecRunner
     {
         string type = v.GetProperty("type").GetString()!;
         if (type == "v128") return ParseV128(v);
-        if (type == "refnull") return null; // wasm-tools: a null reference of any type
+        if (type is "refnull" or "nullref" or "nullfuncref" or "nullexternref" or "nullexnref") return null; // wasm-tools: a null reference
+        if (type == "anyref" && v.TryGetProperty("value", out var av))
+            return av.GetString() == "null" ? null : new ExternRef(long.Parse(av.GetString()!, CultureInfo.InvariantCulture)); // ref.host
         string s = v.GetProperty("value").GetString()!;
         return type switch
         {
@@ -528,7 +531,23 @@ public sealed class SpecRunner
     {
         string type = expected.GetProperty("type").GetString()!;
         if (type == "v128") return actual is Vector128<byte> vec && MatchesV128(expected, vec);
-        if (type == "refnull") return actual is null;
+        if (type is "refnull" or "nullref" or "nullfuncref" or "nullexternref" or "nullexnref") return actual is null;
+        if (!expected.TryGetProperty("value", out _))
+        {
+            switch (type)
+            {
+                case "eqref": return actual is I31 or GcStruct or GcArray;
+                case "i31ref": return actual is I31;
+                case "structref": return actual is GcStruct;
+                case "arrayref": return actual is GcArray;
+                case "anyref": return actual is not null;
+            }
+        }
+        else if (type is "anyref" or "eqref")
+        {
+            string sv = expected.GetProperty("value").GetString()!;
+            return sv == "null" ? actual is null : actual is ExternRef h && h.Id == long.Parse(sv, CultureInfo.InvariantCulture);
+        }
         if (!expected.TryGetProperty("value", out var vv))
         {
             // Reference types without a value: any non-null reference.

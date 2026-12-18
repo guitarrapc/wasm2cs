@@ -168,9 +168,10 @@ public ref struct WasmReader
         byte b = ReadByte();
         return b switch
         {
-            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 => (ValType)b,
-            // (ref null ht) and (ref ht) of function references: kept as the representation of the
-            // heap type, since nullability and the function type change nothing the code does.
+            0x7F or 0x7E or 0x7D or 0x7C or 0x7B => (ValType)b,
+            0x70 or 0x6F or 0x69 or 0x6E or 0x6D or 0x6C or 0x6B or 0x6A or 0x71 or 0x73 or 0x72 or 0x74 => AbstractValType(b),
+            // (ref null ht) and (ref ht): kept as the representation of the heap type, since
+            // nullability and the exact type change nothing the code holds.
             0x63 or 0x64 => ReadHeapType(),
             _ => throw new WasmFormatException($"unsupported value type 0x{b:x2}"),
         };
@@ -185,15 +186,34 @@ public ref struct WasmReader
     public ValType ReadHeapType()
     {
         long h = ReadS33();
-        if (h >= 0) return ValType.FuncRef; // a type index: only function types exist without GC
-        return (byte)(h & 0x7F) switch
+        // A type index: function and GC references are both held as objects, so which one does
+        // not matter in code (the parser resolves it where it does, with Module.ValTypeOf).
+        if (h >= 0) return ValType.FuncRef;
+        return AbstractValType((byte)(h & 0x7F));
+    }
+
+    /// <summary>Reads a value or storage type as written (see <see cref="PType"/>).</summary>
+    public PType ReadPType()
+    {
+        byte b = ReadByte();
+        return b switch
         {
-            0x70 or 0x73 => ValType.FuncRef,
-            0x6F or 0x72 => ValType.ExternRef,
-            0x69 or 0x74 => ValType.ExnRef,
-            var b => throw new NotSupportedException($"heap type 0x{b:x2} (GC) is not supported"),
+            0x63 or 0x64 => new PType(b, ReadS33()),
+            0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x78 or 0x77 => new PType(b),
+            0x70 or 0x6F or 0x69 or 0x6E or 0x6D or 0x6C or 0x6B or 0x6A or 0x71 or 0x73 or 0x72 or 0x74 => PType.FromByte(b),
+            _ => throw new WasmFormatException($"unsupported value type 0x{b:x2}"),
         };
     }
+
+    /// <summary>The value type of an abstract heap type's references.</summary>
+    public static ValType AbstractValType(byte b) => b switch
+    {
+        0x70 or 0x73 => ValType.FuncRef,
+        0x6F or 0x72 => ValType.ExternRef,
+        0x69 or 0x74 => ValType.ExnRef,
+        0x6E or 0x6D or 0x6C or 0x6B or 0x6A or 0x71 => ValType.AnyRef,
+        _ => throw new WasmFormatException($"malformed heap type 0x{b:x2}"),
+    };
 
     /// <summary>Skips a block type: empty, a value type (one byte, or a reference type with its heap type) or a type index.</summary>
     public void SkipBlockType()

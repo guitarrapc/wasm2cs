@@ -12,6 +12,56 @@ public enum ValType : byte
     ExternRef = 0x6F,
     /// <summary>A caught exception (exception handling with exnref).</summary>
     ExnRef = 0x69,
+    /// <summary>A reference of GC's any hierarchy (any, eq, i31, struct, array, none and their defined types).</summary>
+    AnyRef = 0x6E,
+}
+
+/// <summary>
+/// A value or storage type as written: a number type's byte, a packed type (0x78 i8, 0x77 i16), or
+/// a reference (0x63 nullable, 0x64 not) to a heap type: a type index (0 or more) or an abstract
+/// heap type's byte as a negative s33 (func -0x10, extern -0x11, any -0x12, eq -0x13, i31 -0x14,
+/// struct -0x15, array -0x16, nofunc -0x0D, noextern -0x0E, none -0x0F, exn -0x17, noexn -0x0C).
+/// </summary>
+public readonly record struct PType(byte Code, long Heap = 0)
+{
+    public bool IsRef => Code is 0x63 or 0x64;
+    public bool Nullable => Code == 0x63;
+    public bool IsPacked => Code is 0x78 or 0x77;
+
+    /// <summary>The reference type a one-byte shorthand stands for (funcref is (ref null func)).</summary>
+    public static PType FromByte(byte b) => b switch
+    {
+        0x70 or 0x6F or 0x69 or 0x6E or 0x6D or 0x6C or 0x6B or 0x6A or 0x71 or 0x73 or 0x72 or 0x74 => new PType(0x63, (sbyte)(b | 0x80)),
+        _ => new PType(b),
+    };
+
+    /// <summary>The abstract heap type's byte (0x70 func, ...), or -1 for a type index.</summary>
+    public int AbstractByte => Heap < 0 ? (int)(Heap & 0x7F) : -1;
+}
+
+public enum CompKind : byte { Func, Struct, Array }
+
+/// <summary>A field of a struct, or an array's element.</summary>
+public readonly record struct FieldType(PType Storage, bool Mutable);
+
+/// <summary>
+/// A type of the type section as written (GC: rec groups, subtypes, struct and array types).
+/// <see cref="Module.Types"/> keeps the function types' value types for code generation; this keeps
+/// what type identity and casts need.
+/// </summary>
+public sealed class TypeDef
+{
+    public required CompKind Kind { get; init; }
+    public PType[] Params { get; init; } = [];
+    public PType[] Results { get; init; } = [];
+    public FieldType[] Fields { get; init; } = [];
+    public int? Super { get; init; }
+    public bool Final { get; init; } = true;
+    /// <summary>The first type of its rec group, and the group's size.</summary>
+    public int GroupStart { get; init; }
+    public int GroupSize { get; init; } = 1;
+    /// <summary>Written with the GC encodings (rec, sub, struct, array, a typed reference, a GC heap type).</summary>
+    public bool IsGc { get; set; }
 }
 
 public enum ExternalKind : byte
@@ -128,7 +178,23 @@ public sealed class CustomSection
 public sealed class Module
 {
     public required byte[] Bytes { get; init; }
+    /// <summary>Function types by type index; a struct or array type has an empty one (see <see cref="TypeDefs"/>).</summary>
     public List<FuncType> Types { get; } = [];
+    public List<TypeDef> TypeDefs { get; } = [];
+    /// <summary>Whether any type uses GC's encodings: type identity then comes from <see cref="TypeDefs"/>.</summary>
+    public bool HasGcTypes => TypeDefs.Any(t => t.IsGc);
+
+    /// <summary>The value type that holds references of a written type (number types as they are).</summary>
+    public ValType ValTypeOf(PType p)
+    {
+        if (!p.IsRef) return p.IsPacked ? ValType.I32 : (ValType)p.Code;
+        if (p.Heap >= 0)
+        {
+            if (p.Heap >= TypeDefs.Count) throw new WasmFormatException("unknown type");
+            return TypeDefs[(int)p.Heap].Kind == CompKind.Func ? ValType.FuncRef : ValType.AnyRef;
+        }
+        return WasmReader.AbstractValType((byte)(p.Heap & 0x7F));
+    }
     public List<Import> Imports { get; } = [];
     public List<Function> Functions { get; } = [];
     public List<TableType> Tables { get; } = [];

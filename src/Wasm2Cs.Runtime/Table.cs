@@ -22,6 +22,26 @@ public static class TypeRegistry
     public static int Get(string signature) =>
         Encode(signature) is int id and not 0 ? id : s_ids.GetOrAdd(signature, _ => -Interlocked.Increment(ref s_next));
 
+    private static readonly ConcurrentDictionary<int, int[]> s_supers = new();
+
+    /// <summary>
+    /// The id of a GC type (its canonical form: rec group, position, supertype and structure, as
+    /// wasm2cs writes it), with its declared supertype's id (0: none), so that
+    /// <see cref="IsSubtype"/> knows the chain. Equal canonical forms get the same id in every
+    /// module, as iso-recursive type equivalence asks.
+    /// </summary>
+    public static int Define(string canonical, int superId)
+    {
+        int id = Get(canonical);
+        if (superId != 0)
+            s_supers.TryAdd(id, s_supers.TryGetValue(superId, out var up) ? [superId, .. up] : [superId]);
+        return id;
+    }
+
+    /// <summary>Whether type <paramref name="sub"/> is <paramref name="super"/> or one of its declared subtypes.</summary>
+    public static bool IsSubtype(int sub, int super) =>
+        sub == super || s_supers.TryGetValue(sub, out var up) && System.Array.IndexOf(up, super) >= 0;
+
     /// <summary>
     /// The fixed id of a signature, or 0 if it has none: bit 30, then the number of results (2
     /// bits) and of parameters (4 bits), then 3 bits per type. wasm2cs computes the same.
@@ -96,7 +116,7 @@ public sealed class Table
     {
         if (index >= _size) Throw(WasmTrap.UndefinedElement);
         ref var e = ref _entries[index];
-        if (e.TypeId != typeId) Mismatch(e);
+        if (e.TypeId != typeId && !TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
         return ref e;
     }
 
