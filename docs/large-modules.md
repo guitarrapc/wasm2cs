@@ -65,10 +65,13 @@ internal static partial class F_12
 - csc on unkernel's SMP kernel (4 cores, without analyzers and
   generators): 101 s with one class, 56 s with nested classes. Its peak
   memory grows by about 0.2 GB, as more methods are in flight at once.
-- NativeAOT now writes debug information for the functions (it wrote
-  none for the methods of a class this large): the `.dbg` file of a
-  binary with both kernels grows from 22 MB to 36 MB, and ILC's peak
-  memory from about 1.4 GB to 1.9 GB.
+- ILC takes more memory: for cs-linux with both kernels (linux-x64), its
+  peak grows from about 1.3 GB to 1.6 GB, at the same 27 s.
+- Compiled from IL-only assemblies, NativeAOT also writes debug
+  information for the functions, which it wrote none of for a class this
+  large: the `.dbg` file grows from 22 MB to 36 MB and ILC's peak to
+  1.9 GB. From the ReadyToRun images LinuxWasm2Cs ships for linux-x64 it
+  writes none either way.
 - `--nested-class-size 0` keeps every function in the module's class.
 - Small modules (less code than one nested class) are unchanged.
 
