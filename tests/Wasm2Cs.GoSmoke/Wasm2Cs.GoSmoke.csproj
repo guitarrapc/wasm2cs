@@ -16,4 +16,5 @@
     <ProjectReference Include="../../src/Wasm2Cs.Wasi/Wasm2Cs.Wasi.csproj" />
   </ItemGroup>
   <Import Project="../../src/Wasm2Cs.Runtime/Wasm2Cs.Runtime.Aot.targets" />
+  <Import Project="../../src/Wasm2Cs.Runtime/Wasm2Cs.Generated.targets" />
 </Project>

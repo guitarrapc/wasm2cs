@@ -256,6 +256,32 @@ public static unsafe class W
         data.CopyTo(new Span<byte>(mem.Base + dst, data.Length));
     }
 
+    /// <summary>
+    /// Writes a run of active data segments at instantiation, in order: their bytes follow one
+    /// another in <paramref name="data"/>, and <paramref name="dstLen"/> holds each one's address
+    /// and length. One call in place of a statement per segment keeps the constructor small.
+    /// </summary>
+    public static void InitActiveRun(LinearMemory mem, ReadOnlySpan<byte> data, ReadOnlySpan<uint> dstLen)
+    {
+        for (int i = 0; i + 1 < dstLen.Length; i += 2)
+        {
+            int n = (int)dstLen[i + 1];
+            InitActive(mem, dstLen[i], data[..n]);
+            data = data[n..];
+        }
+    }
+
+    /// <summary><see cref="InitActiveRun"/> for a 64-bit memory.</summary>
+    public static void InitActiveRun64(LinearMemory mem, ReadOnlySpan<byte> data, ReadOnlySpan<ulong> dstLen)
+    {
+        for (int i = 0; i + 1 < dstLen.Length; i += 2)
+        {
+            int n = (int)dstLen[i + 1];
+            InitActive(mem, dstLen[i], data[..n]);
+            data = data[n..];
+        }
+    }
+
     // ---- tables ----
 
     public static void TableInitActive(Table t, uint dst, object?[] items)
