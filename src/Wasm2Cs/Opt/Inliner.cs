@@ -141,7 +141,7 @@ internal sealed class Inliner
                     Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);
                     ok = false;
                     break;
-                case 0x14 or 0x15 or 0x1F or 0xD4 or 0xD5 or 0xD6:
+                case 0x14 or 0x15 or 0x1F or 0xD3 or 0xD4 or 0xD5 or 0xD6 or 0xFB:
                     // call_ref, return_call_ref, try_table, ref.as_non_null, br_on_null, br_on_non_null: the rest of the body is not scanned.
                     return false;
                 default:

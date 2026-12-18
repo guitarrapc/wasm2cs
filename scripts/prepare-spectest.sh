@@ -15,7 +15,7 @@ out="${1:-$root/.cache/spectest}"
 cache="$root/.cache"
 wabt_ver="1.0.37"
 spec_tag="wg-2.0"
-# wasm-tools converts the proposals wabt cannot parse (function references)
+# wasm-tools converts the proposals wabt cannot parse (function references, GC)
 wasm_tools_ver="1.264.0"
 # third_party/testsuite of wabt 1.0.37
 testsuite_rev="cbc54d77065e5202bcb69e0d1c53ceccc29a7984"
@@ -93,12 +93,14 @@ done
 for wast in "$proposals"/extended-const/*.wast; do
   convert extended-const "$wast" --enable-extended-const
 done
-# wast2json (wabt 1.0.37) cannot parse typed references: wasm-tools writes the same JSON.
-for wast in "$proposals"/function-references/*.wast; do
-  name="function-references.$(basename "$wast" .wast)"
-  mkdir -p "$out/$name"
-  "$wasm_tools" json-from-wast "$wast" -o "$out/$name/$name.json" --wasm-dir "$out/$name"
-  n=$((n + 1))
+# wast2json (wabt 1.0.37) cannot parse typed references or GC: wasm-tools writes the same JSON.
+for proposal in function-references gc; do
+  for wast in "$proposals/$proposal"/*.wast; do
+    name="$proposal.$(basename "$wast" .wast)"
+    mkdir -p "$out/$name"
+    "$wasm_tools" json-from-wast "$wast" -o "$out/$name/$name.json" --wasm-dir "$out/$name"
+    n=$((n + 1))
+  done
 done
 for wast in "$proposals"/tail-call/*.wast; do
   convert tail-call "$wast" --enable-tail-call
