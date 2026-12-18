@@ -23,6 +23,10 @@ const string Usage = """
           --internal              make the generated types internal
           --no-names              do not use the name section for method names
           --max-file-size <MiB>   approximate size of each generated file (default: 4)
+          --nested-class-size <KiB>
+                                  wasm code per nested class of functions, which Roslyn
+                                  compiles in parallel (default: 64; 0 keeps all functions in
+                                  the module's class)
           --outline <bytes>       outline blocks and loops of functions above this wasm size
                                   (default: 0, off; 16000 suits JIT-only builds)
           --table-calls <f,...>   put these functions in table 0 past its entries, in order,
@@ -109,6 +113,7 @@ try
                 }
             case "--keep-dead-funcs": options.KeepDeadFunctions = true; break;
             case "--max-file-size": options.MaxFileChars = int.Parse(Next()) << 20; break;
+            case "--nested-class-size": options.NestedClassBytes = int.Parse(Next()) << 10; break;
             case "-h" or "--help": Console.WriteLine(Usage); return 0;
             default: throw new ArgumentException($"unknown argument {args[i]}");
         }

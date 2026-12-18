@@ -41,6 +41,16 @@ public sealed class TranslateOptions
     /// <summary>Approximate size in characters of each generated source file of function bodies.</summary>
     public int MaxFileChars { get; set; } = 4 << 20;
 
+    /// <summary>
+    /// Bytes of wasm code per nested class of function bodies. Roslyn compiles the methods of one
+    /// type one after another and only different types in parallel, so a module whose functions
+    /// are all members of one class builds on one core. When the module's code is larger than
+    /// this, its functions go into nested static classes (<c>F_0</c>, <c>F_1</c>, ...) of about
+    /// this much code each, in function order, and calls between them name the class. 0 keeps
+    /// every function in the module's class.
+    /// </summary>
+    public int NestedClassBytes { get; set; } = 64 << 10;
+
     /// <summary>Use names from the name section in method names.</summary>
     public bool UseNames { get; set; } = true;
 

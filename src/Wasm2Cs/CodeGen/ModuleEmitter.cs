@@ -133,6 +133,39 @@ public sealed class ModuleEmitter
 
     public string FuncName(int idx) => _funcNames[idx];
 
+    /// <summary>The nested class of each defined function (see <see cref="TranslateOptions.NestedClassBytes"/>), or null when they are all members of the module's class.</summary>
+    private int[]? _nestedClass;
+
+    /// <summary>The nested class of function bodies <paramref name="part"/>.</summary>
+    internal static string NestedClassName(int part) => "F_" + part.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// How code anywhere in the module's class names function <paramref name="idx"/>: with its
+    /// nested class when functions are split into nested classes.
+    /// </summary>
+    public string FuncRef(int idx) =>
+        _nestedClass is { } parts && idx >= Module.ImportedFuncCount
+            ? NestedClassName(parts[idx - Module.ImportedFuncCount]) + "." + _funcNames[idx]
+            : _funcNames[idx];
+
+    /// <summary>Puts the defined functions, in order, into nested classes of about <see cref="TranslateOptions.NestedClassBytes"/> of wasm code each.</summary>
+    private void AssignNestedClasses()
+    {
+        var fs = Module.Functions;
+        long size = Options.NestedClassBytes, total = 0;
+        foreach (var f in fs) total += f.BodyEnd - f.BodyStart;
+        if (size <= 0 || total <= size) return;
+        var parts = new int[fs.Count];
+        long acc = 0;
+        for (int i = 0; i < fs.Count; i++)
+        {
+            parts[i] = (int)(acc / size);
+            acc += fs[i].BodyEnd - fs[i].BodyStart;
+        }
+        for (int p = 0; p <= parts[^1]; p++) _memberNames.Add(NestedClassName(p));
+        _nestedClass = parts;
+    }
+
     /// <summary>Functions that make tail calls: their body method is named with <see cref="TailBodySuffix"/>.</summary>
     internal ConcurrentDictionary<int, bool> TailFuncs { get; } = new();
 
@@ -149,7 +182,7 @@ public sealed class ModuleEmitter
         return "TT_" + sig;
     }
 
-    private string TailEntry(int f) => FuncName(f) + (TailFuncs.ContainsKey(f) ? TailBodySuffix : "");
+    private string TailEntry(int f) => FuncRef(f) + (TailFuncs.ContainsKey(f) ? TailBodySuffix : "");
 
     public string GlobalRef(int idx)
     {
@@ -333,6 +366,7 @@ public sealed class ModuleEmitter
         foreach (var x in EntryExports) NeedRef(x.Index);
 
         var result = new TranslationResult();
+        AssignNestedClasses();
 
         // Function bodies, in parallel.
         if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys), Options.InlineCalls);
@@ -376,11 +410,13 @@ public sealed class ModuleEmitter
                 x => TailEntry(int.Parse(x.Groups[1].Value, CultureInfo.InvariantCulture)));
         }
 
-        int file = 0;
+        int file = 0, open = -1;
         var cur = new StringBuilder();
         void Flush()
         {
             if (cur.Length == 0) return;
+            if (open >= 0) cur.Append("}\n");
+            open = -1;
             result.Sources[$"{ClassName}.Functions{file.ToString(CultureInfo.InvariantCulture)}.cs"] = FileHeader() + cur + "}\n";
             file++;
             cur.Clear();
@@ -389,13 +425,20 @@ public sealed class ModuleEmitter
         {
             if (bodies[i].Length == 0) continue;
             if (cur.Length > 0 && cur.Length + bodies[i].Length > Options.MaxFileChars) Flush();
+            if (_nestedClass is { } parts && parts[i] != open)
+            {
+                // The bodies keep the indentation of members of the module's class.
+                if (open >= 0) cur.Append("}\n\n");
+                open = parts[i];
+                cur.Append("internal static partial class ").Append(NestedClassName(open)).Append("\n{\n");
+            }
             cur.Append(bodies[i]).Append('\n');
             bodies[i] = null!;
         }
         Flush();
 
         result.Sources[$"{ClassName}.cs"] = MainFile(result);
-        if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m, FuncName, result.ImportedFunctions) is { } wasi)
+        if (Options.Wasi && WasiBinding.Emit(FileHeader(), ClassName, m, FuncRef, result.ImportedFunctions) is { } wasi)
             result.Sources[$"{ClassName}.Wasi.cs"] = wasi;
         return result;
     }
@@ -775,7 +818,7 @@ public sealed class ModuleEmitter
             sb.Append("        }\n");
         }
         if (m.Start is int start)
-            sb.Append($"        if (init != InstanceInit.Resume) {FuncName(start)}(this);\n");
+            sb.Append($"        if (init != InstanceInit.Resume) {FuncRef(start)}(this);\n");
         sb.Append("    }\n\n");
         if (CanFork)
         {
@@ -866,7 +909,7 @@ public sealed class ModuleEmitter
                 string fp = FunctionPointerType(t, C);
                 string name = m.FunctionNames.TryGetValue(f, out var nm) ? nm : (f < m.ImportedFuncCount ? m.FuncImports[f].Module + "." + m.FuncImports[f].Name : "f" + f);
                 string tail = TailFuncs.ContainsKey(f) ? $", (nint)({fp})&{TailEntry(f)}" : "";
-                sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncName(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
+                sb.Append($"            case {f}: return new FuncRef((nint)({fp})&{FuncRef(f)}, this, {TypeIdField(t)}, \"{Escape(name)}\"{tail});\n");
             }
             sb.Append("            default: throw new InvalidOperationException(\"function \" + index + \" has no reference\");\n");
             sb.Append("        }\n    }\n\n");
@@ -926,7 +969,7 @@ public sealed class ModuleEmitter
                         var t = m.FuncTypeOf(x.Index);
                         sb.Append("    public ").Append(ReturnType(t.Results)).Append(' ').Append(member).Append('(');
                         sb.Append(string.Join(", ", t.Params.Select((p, i) => CsType(p) + " p" + i)));
-                        var call = new StringBuilder(FuncName(x.Index)).Append("(this");
+                        var call = new StringBuilder(FuncRef(x.Index)).Append("(this");
                         for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
                         call.Append(')');
                         if (Options.BoundsChecks)
