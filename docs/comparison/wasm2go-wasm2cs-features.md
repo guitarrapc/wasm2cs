@@ -51,7 +51,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
 | Bounds-checked memory access | no check off 64-bit Linux/macOS (Go heap) | ✅ with `--bounds-checks` (each access checked by `W.Ea` / `W.Ea64`, or `W.EaS` against a size kept in a local for a memory that is not shared, unless an earlier check of the same address in straight-line code covers it) |
-| Guard pages instead of bounds checks | ✅ by default on 64-bit Linux/macOS; faults become traps | ✅ by default; faults become traps on 64-bit Linux and macOS (JIT and NativeAOT), and end the process on Windows (accesses stay confined to the reservation) |
+| Guard pages instead of bounds checks | ✅ by default on 64-bit Linux/macOS; faults become traps | ✅ by default; faults become traps on 64-bit Linux and macOS (a native helper, JIT and NativeAOT) and on Windows x64 and arm64 (a vectored exception handler, no helper library). Without the helper a fault ends the process, and accesses stay confined to the reservation |
 | Trap type | a string panic and `memoryOutOfBounds` | the `WasmTrap` exception (with the spec's trap message) |
 | Ordering of plain loads and stores across threads on arm64 | ❌ (plain Go loads and stores) | ✅ with `--ordered-memory`: acquire loads and release stores on arm64 hosts (a misaligned access next to a full barrier), plain accesses elsewhere. For shared-memory code without `atomic.fence` that assumes x86-like ordering, such as a multi-CPU Linux kernel |
 
