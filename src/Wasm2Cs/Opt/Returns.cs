@@ -69,9 +69,7 @@ internal sealed class Returns
             {
                 case 0x02 or 0x03 or 0x04:
                     {
-                        byte b = r.PeekByte();
-                        if (b == 0x40 || (b & 0xC0) == 0x40) r.ReadByte();
-                        else r.ReadS33();
+                        r.SkipBlockType();
                         depth++;
                         break;
                     }
@@ -118,8 +116,8 @@ internal sealed class Returns
                 case 0x42:
                     push = (ulong)r.ReadS64();
                     break;
-                case 0x06 or 0x07 or 0x08 or 0x09 or 0x0A or 0x12 or 0x13 or 0x14 or 0x15 or 0x18 or 0x19 or 0x1F:
-                    // Exception handling, tail calls, call_ref: left alone.
+                case 0x06 or 0x07 or 0x08 or 0x09 or 0x0A or 0x12 or 0x13 or 0x14 or 0x15 or 0x18 or 0x19 or 0x1F or 0xD5 or 0xD6:
+                    // Exception handling, tail calls, call_ref, br_on_null, br_on_non_null: left alone.
                     return null;
                 default:
                     Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);

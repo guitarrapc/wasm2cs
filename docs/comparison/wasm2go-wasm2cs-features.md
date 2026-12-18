@@ -23,7 +23,8 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | exception handling (exnref / try_table) | ❌ | ✅ | `try_table`, `throw_ref`, `exnref`, tag import/export, and the legacy `try`/`catch`/`delegate`. wasm2cs passes the 12 spec tests |
 | tail calls | ❌ | ✅ | wasm2cs runs them on a trampoline, and `return_call_indirect` does not grow the stack even across modules |
 | extended constant expressions | ❌ | ✅ | `i32`/`i64` `add`, `sub`, `mul` and `global.get` of any earlier immutable global in global initializers and segment offsets. wasm2cs passes the 3 spec tests |
-| GC / function references | ❌ | ❌ | |
+| function references | ❌ | ✅ | typed references `(ref null $t)` / `(ref $t)`, `call_ref`, `return_call_ref`, `ref.as_non_null`, `br_on_null`, `br_on_non_null`, tables with an initial value. A typed reference is held as a funcref (or externref): nullability and the function type are the validator's, so a non-null type is not checked again at a call or a link. wasm2cs passes the 26 spec tests |
+| GC | ❌ | ❌ | |
 
 ## Input, output and API
 
@@ -71,7 +72,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Official spec tests | ❌ (about 119 hand-written WAT fixtures) | ✅ all of WebAssembly 2.0 (`wg-2.0`, 90 scripts) and SIMD (58), and the proposals (multi-memory 48, memory64 8, tail-call 2, threads 4, exception handling 12, extended const 3) pass. The same tests run on the outlined translation (with `--ordered-memory`) and on guarded memories without bounds checks too; the SIMD ones also with hardware intrinsics turned off (the portable fallbacks) |
+| Official spec tests | ❌ (about 119 hand-written WAT fixtures) | ✅ all of WebAssembly 2.0 (`wg-2.0`, 90 scripts) and SIMD (58), and the proposals (multi-memory 48, memory64 8, tail-call 2, threads 4, exception handling 12, extended const 3, function references 26) pass. The same tests run on the outlined translation (with `--ordered-memory`) and on guarded memories without bounds checks too; the SIMD ones also with hardware intrinsics turned off (the portable fallbacks) |
 | Go programs (`GOOS=wasip1`) | ❌ a Go 1.24 program stops translation (`ssa: function 82: br_if 3: out of range`, wasm2go 540e546) | ✅ `scripts/go-smoke.sh` runs a Go program (sort, JSON, flate, maps, goroutines, stack growth, panics, math/big, regexp) in CI and compares its output with native Go's, with default options and with bounds checks, step budget and outlining |
 | Rust programs (`wasm32-wasip1`) | ― | ✅ `scripts/rust-smoke.sh` runs a Rust program in CI the same way (default options; bounds checks, step budget and outlining) |
 | Random differential tests of the optimizer | ❌ | ✅ generated modules (loads and stores, `memory.grow`, globals, dispatch loops, helpers with slow-path calls) give the same results with and without the passes, `--bounds-checks`, `--outline` and a step budget |

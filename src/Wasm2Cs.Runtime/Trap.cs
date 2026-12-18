@@ -12,6 +12,7 @@ public sealed class WasmTrap : Exception
     public const string UndefinedElement = "undefined element";
     public const string UninitializedElement = "uninitialized element";
     public const string IndirectCallTypeMismatch = "indirect call type mismatch";
+    public const string NullFunctionReference = "null function reference";
     public const string IntegerDivideByZero = "integer divide by zero";
     public const string IntegerOverflow = "integer overflow";
     public const string InvalidConversion = "invalid conversion to integer";

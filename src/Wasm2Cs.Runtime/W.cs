@@ -17,6 +17,16 @@ public static unsafe class W
     [DoesNotReturn]
     public static T Trap<T>(string message) => throw new WasmTrap(message);
 
+    // ---- function references ----
+
+    /// <summary>The function call_ref calls: traps on null.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static FuncRef CallRef(object? r) => r as FuncRef ?? throw new WasmTrap(WasmTrap.NullFunctionReference);
+
+    /// <summary>ref.as_non_null: traps on null.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object NonNull(object? r) => r ?? throw new WasmTrap(WasmTrap.NullReference);
+
     // ---- integer arithmetic ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

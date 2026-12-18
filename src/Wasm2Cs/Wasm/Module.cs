@@ -42,7 +42,8 @@ public sealed record FuncType(ValType[] Params, ValType[] Results)
 
 public sealed record Limits(ulong Min, ulong? Max, bool Shared = false, bool Is64 = false);
 
-public sealed record TableType(ValType ElemType, Limits Limits);
+/// <param name="Init">A defined table's initial value for every element (function references' table form 0x40 0x00), or null.</param>
+public sealed record TableType(ValType ElemType, Limits Limits, ConstExpr? Init = null);
 
 public sealed record GlobalType(ValType Type, bool Mutable);
 
