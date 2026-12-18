@@ -41,7 +41,18 @@ public static class Parser
                 case 4:
                     {
                         uint n = s.ReadU32();
-                        for (uint i = 0; i < n; i++) m.Tables.Add(ReadTableType(ref s));
+                        for (uint i = 0; i < n; i++)
+                        {
+                            if (s.PeekByte() == 0x40)
+                            {
+                                // A table with an initial value (function references).
+                                s.ReadByte();
+                                if (s.ReadByte() != 0) throw new WasmFormatException("malformed table type");
+                                var tt = ReadTableType(ref s);
+                                m.Tables.Add(tt with { Init = ReadConstExpr(ref s) });
+                            }
+                            else m.Tables.Add(ReadTableType(ref s));
+                        }
                         break;
                     }
                 case 5:
@@ -239,7 +250,7 @@ public static class Parser
                 case 0x43: s.ReadBytes(4); break;
                 case 0x44: s.ReadBytes(8); break;
                 case 0x23: s.ReadU32(); break;
-                case 0xD0: s.ReadByte(); break;
+                case 0xD0: s.ReadHeapType(); break;
                 case 0xD2: s.ReadU32(); break;
                 case 0x6A: case 0x6B: case 0x6C: case 0x7C: case 0x7D: case 0x7E: break;
                 case 0xFD:

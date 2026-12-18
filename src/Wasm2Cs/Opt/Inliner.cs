@@ -115,9 +115,7 @@ internal sealed class Inliner
             {
                 case 0x02 or 0x03 or 0x04:
                     {
-                        byte b = r.PeekByte();
-                        if (b == 0x40 || (b & 0xC0) == 0x40) r.ReadByte();
-                        else r.ReadS33();
+                        r.SkipBlockType();
                         if (op == 0x03) noLoop = false;
                         break;
                     }
@@ -130,9 +128,7 @@ internal sealed class Inliner
                     }
                 case 0x06:
                     {
-                        byte b = r.PeekByte();
-                        if (b == 0x40 || (b & 0xC0) == 0x40) r.ReadByte();
-                        else r.ReadS33();
+                        r.SkipBlockType();
                         ok = false;
                         break;
                     }
@@ -145,8 +141,8 @@ internal sealed class Inliner
                     Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);
                     ok = false;
                     break;
-                case 0x14 or 0x15 or 0x1F:
-                    // call_ref, return_call_ref, try_table: the rest of the body is not scanned.
+                case 0x14 or 0x15 or 0x1F or 0xD4 or 0xD5 or 0xD6:
+                    // call_ref, return_call_ref, try_table, ref.as_non_null, br_on_null, br_on_non_null: the rest of the body is not scanned.
                     return false;
                 default:
                     Wasm2Cs.CodeGen.FunctionEmitter.SkipImmediates(op, ref r);

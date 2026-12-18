@@ -103,6 +103,7 @@ internal sealed class TreeBuilder
         byte b = r.PeekByte();
         if (b == 0x40) { r.ReadByte(); return null; }
         if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x70 or 0x6F) { r.ReadByte(); return (ValType)b; }
+        if (b is 0x63 or 0x64) throw new UnsupportedException("typed reference block type");
         if ((b & 0xC0) == 0x40) throw new UnsupportedException($"block type 0x{b:x2}");
         long idx = r.ReadS33();
         if (idx < 0 || idx >= _m.Types.Count) throw new WasmFormatException("unknown type");
@@ -328,7 +329,7 @@ internal sealed class TreeBuilder
                     Push(new Node { Kind = NodeKind.Numeric, Op = op, Ops = PopN(arity), Type = type });
                     break;
                 }
-            case 0xD0: { var t = r.ReadValType(); Push(Other(start, ref r, 0, t)); break; }
+            case 0xD0: { var t = r.ReadHeapType(); Push(Other(start, ref r, 0, t)); break; }
             case 0xD1: Push(Other(start, ref r, 1, ValType.I32)); break;
             case 0xD2: { r.ReadU32(); Push(Other(start, ref r, 0, ValType.FuncRef)); break; }
             case 0xFC: Prefixed(start, ref r); break;
@@ -438,8 +439,6 @@ internal sealed class TreeBuilder
 
     private static void ReadBlockTypeAny(ref WasmReader r)
     {
-        byte b = r.PeekByte();
-        if (b == 0x40 || b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69) r.ReadByte();
-        else r.ReadS33();
+        r.SkipBlockType();
     }
 }

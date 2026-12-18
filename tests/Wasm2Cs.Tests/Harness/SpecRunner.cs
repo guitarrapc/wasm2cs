@@ -464,7 +464,7 @@ public sealed class SpecRunner
         {
             ulong x = lanes[i].StartsWith("nan", StringComparison.Ordinal)
                 ? (lane == "f32" ? 0x7FC00000UL : 0x7FF8000000000000UL)
-                : ulong.Parse(lanes[i], CultureInfo.InvariantCulture);
+                : U64(lanes[i]);
             for (int b = 0; b < size; b++) bytes[i * size + b] = (byte)(x >> (8 * b));
         }
         return Vector128.Create(bytes);
@@ -490,7 +490,7 @@ public sealed class SpecRunner
             }
             else
             {
-                ulong want = ulong.Parse(e, CultureInfo.InvariantCulture);
+                ulong want = U64(e);
                 ulong mask = size == 8 ? ulong.MaxValue : (1UL << (8 * size)) - 1;
                 if ((got & mask) != (want & mask)) return false;
             }
@@ -498,17 +498,22 @@ public sealed class SpecRunner
         return true;
     }
 
+    // wast2json writes integers unsigned, wasm-tools signed.
+    private static uint U32(string s) => s.StartsWith('-') ? unchecked((uint)int.Parse(s, CultureInfo.InvariantCulture)) : uint.Parse(s, CultureInfo.InvariantCulture);
+    private static ulong U64(string s) => s.StartsWith('-') ? unchecked((ulong)long.Parse(s, CultureInfo.InvariantCulture)) : ulong.Parse(s, CultureInfo.InvariantCulture);
+
     private static object? ParseValue(JsonElement v)
     {
         string type = v.GetProperty("type").GetString()!;
         if (type == "v128") return ParseV128(v);
+        if (type == "refnull") return null; // wasm-tools: a null reference of any type
         string s = v.GetProperty("value").GetString()!;
         return type switch
         {
-            "i32" => unchecked((int)uint.Parse(s, CultureInfo.InvariantCulture)),
-            "i64" => unchecked((long)ulong.Parse(s, CultureInfo.InvariantCulture)),
-            "f32" => BitConverter.UInt32BitsToSingle(uint.Parse(s, CultureInfo.InvariantCulture)),
-            "f64" => BitConverter.UInt64BitsToDouble(ulong.Parse(s, CultureInfo.InvariantCulture)),
+            "i32" => unchecked((int)U32(s)),
+            "i64" => unchecked((long)U64(s)),
+            "f32" => BitConverter.UInt32BitsToSingle(U32(s)),
+            "f64" => BitConverter.UInt64BitsToDouble(U64(s)),
             "externref" => s == "null" ? null : new ExternRef(long.Parse(s, CultureInfo.InvariantCulture)),
             "funcref" => s == "null" ? null : throw new SkipException(),
             "exnref" => s == "null" ? null : throw new SkipException(),
@@ -520,6 +525,7 @@ public sealed class SpecRunner
     {
         string type = expected.GetProperty("type").GetString()!;
         if (type == "v128") return actual is Vector128<byte> vec && MatchesV128(expected, vec);
+        if (type == "refnull") return actual is null;
         if (!expected.TryGetProperty("value", out var vv))
         {
             // Reference types without a value: any non-null reference.
@@ -528,15 +534,15 @@ public sealed class SpecRunner
         string s = vv.GetString()!;
         switch (type)
         {
-            case "i32": return actual is int i && i == unchecked((int)uint.Parse(s, CultureInfo.InvariantCulture));
-            case "i64": return actual is long l && l == unchecked((long)ulong.Parse(s, CultureInfo.InvariantCulture));
+            case "i32": return actual is int i && i == unchecked((int)U32(s));
+            case "i64": return actual is long l && l == unchecked((long)U64(s));
             case "f32":
                 {
                     if (actual is not float f) return false;
                     uint bits = BitConverter.SingleToUInt32Bits(f);
                     if (s == "nan:canonical") return (bits & 0x7FFFFFFF) == 0x7FC00000;
                     if (s == "nan:arithmetic") return float.IsNaN(f) && (bits & 0x00400000) != 0;
-                    return bits == uint.Parse(s, CultureInfo.InvariantCulture);
+                    return bits == U32(s);
                 }
             case "f64":
                 {
@@ -544,7 +550,7 @@ public sealed class SpecRunner
                     ulong bits = BitConverter.DoubleToUInt64Bits(d);
                     if (s == "nan:canonical") return (bits & 0x7FFFFFFFFFFFFFFF) == 0x7FF8000000000000;
                     if (s == "nan:arithmetic") return double.IsNaN(d) && (bits & 0x0008000000000000) != 0;
-                    return bits == ulong.Parse(s, CultureInfo.InvariantCulture);
+                    return bits == U64(s);
                 }
             case "externref":
                 return s == "null" ? actual is null : actual is ExternRef e && e.Id == long.Parse(s, CultureInfo.InvariantCulture);

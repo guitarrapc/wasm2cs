@@ -330,6 +330,7 @@ public sealed class ModuleEmitter
             else foreach (var x in e.Exprs!) ScanConstRefs(x);
         }
         foreach (var g in m.Globals) ScanConstRefs(g.Init);
+        foreach (var t in m.Tables) if (t.Init != null) ScanConstRefs(t.Init);
         foreach (var x in EntryExports) NeedRef(x.Index);
 
         var result = new TranslationResult();
@@ -499,7 +500,7 @@ public sealed class ModuleEmitter
                         stack.Push(GlobalRef(g).Replace("m.", "this."));
                         break;
                     }
-                case 0xD0: r.ReadByte(); stack.Push("null"); break;
+                case 0xD0: r.ReadHeapType(); stack.Push("null"); break;
                 case 0xD2: stack.Push("this.Ref(" + r.ReadU32().ToString(CultureInfo.InvariantCulture) + ")"); break;
                 case 0x6A: case 0x7C: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} + {b})"); break; }
                 case 0x6B: case 0x7D: { var b = stack.Pop(); var a = stack.Pop(); stack.Push($"unchecked({a} - {b})"); break; }
@@ -720,6 +721,8 @@ public sealed class ModuleEmitter
         {
             var t = m.Tables[i];
             sb.Append($"        Tab{m.ImportedTableCount + i} = new Table({t.Limits.Min}U, {(t.Limits.Max.HasValue ? t.Limits.Max + "U" : "null")}, {(t.ElemType == ValType.FuncRef).ToString().ToLowerInvariant()});\n");
+            if (t.Init != null && t.Limits.Min > 0)
+                sb.Append($"        Tab{m.ImportedTableCount + i}.Fill(0, {ConstExprCs(t.Init, t.ElemType)}, {t.Limits.Min}U);\n");
         }
         for (int i = 0; i < m.Globals.Count; i++)
         {

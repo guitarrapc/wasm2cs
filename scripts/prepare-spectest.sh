@@ -15,6 +15,8 @@ out="${1:-$root/.cache/spectest}"
 cache="$root/.cache"
 wabt_ver="1.0.37"
 spec_tag="wg-2.0"
+# wasm-tools converts the proposals wabt cannot parse (function references)
+wasm_tools_ver="1.264.0"
 # third_party/testsuite of wabt 1.0.37
 testsuite_rev="cbc54d77065e5202bcb69e0d1c53ceccc29a7984"
 
@@ -28,6 +30,24 @@ if [ -z "$wast2json" ]; then
       | tar -xz -C "$cache"
   fi
   wast2json="$cache/wabt-$wabt_ver/bin/wast2json"
+fi
+
+wasm_tools="$(command -v wasm-tools || true)"
+if [ -z "$wasm_tools" ]; then
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) wt_target=x86_64-linux ;;
+    Linux-aarch64) wt_target=aarch64-linux ;;
+    Darwin-arm64) wt_target=aarch64-macos ;;
+    Darwin-x86_64) wt_target=x86_64-macos ;;
+    *) echo "no wasm-tools release for $(uname -s)-$(uname -m): install wasm-tools (cargo install wasm-tools)" >&2; exit 1 ;;
+  esac
+  wt_dir="$cache/wasm-tools-$wasm_tools_ver-$wt_target"
+  if [ ! -x "$wt_dir/wasm-tools" ]; then
+    echo "downloading wasm-tools $wasm_tools_ver"
+    curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$wasm_tools_ver/wasm-tools-$wasm_tools_ver-$wt_target.tar.gz" \
+      | tar -xz -C "$cache"
+  fi
+  wasm_tools="$wt_dir/wasm-tools"
 fi
 
 if [ ! -d "$cache/spec-$spec_tag" ]; then
@@ -72,6 +92,13 @@ for t in address64 align64 endianness64 float_memory64 load64 memory_grow64 memo
 done
 for wast in "$proposals"/extended-const/*.wast; do
   convert extended-const "$wast" --enable-extended-const
+done
+# wast2json (wabt 1.0.37) cannot parse typed references: wasm-tools writes the same JSON.
+for wast in "$proposals"/function-references/*.wast; do
+  name="function-references.$(basename "$wast" .wast)"
+  mkdir -p "$out/$name"
+  "$wasm_tools" json-from-wast "$wast" -o "$out/$name/$name.json" --wasm-dir "$out/$name"
+  n=$((n + 1))
 done
 for wast in "$proposals"/tail-call/*.wast; do
   convert tail-call "$wast" --enable-tail-call

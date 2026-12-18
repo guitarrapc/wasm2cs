@@ -169,7 +169,38 @@ public ref struct WasmReader
         return b switch
         {
             0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 => (ValType)b,
+            // (ref null ht) and (ref ht) of function references: kept as the representation of the
+            // heap type, since nullability and the function type change nothing the code does.
+            0x63 or 0x64 => ReadHeapType(),
             _ => throw new WasmFormatException($"unsupported value type 0x{b:x2}"),
         };
+    }
+
+    /// <summary>
+    /// A heap type (ref.null's immediate, and the heap type of a reference type), as the value
+    /// type that holds its references: functions, a function type index and nofunc are
+    /// <see cref="ValType.FuncRef"/>, extern and noextern <see cref="ValType.ExternRef"/>, exn and
+    /// noexn <see cref="ValType.ExnRef"/>.
+    /// </summary>
+    public ValType ReadHeapType()
+    {
+        long h = ReadS33();
+        if (h >= 0) return ValType.FuncRef; // a type index: only function types exist without GC
+        return (byte)(h & 0x7F) switch
+        {
+            0x70 or 0x73 => ValType.FuncRef,
+            0x6F or 0x72 => ValType.ExternRef,
+            0x69 or 0x74 => ValType.ExnRef,
+            var b => throw new NotSupportedException($"heap type 0x{b:x2} (GC) is not supported"),
+        };
+    }
+
+    /// <summary>Skips a block type: empty, a value type (one byte, or a reference type with its heap type) or a type index.</summary>
+    public void SkipBlockType()
+    {
+        byte b = PeekByte();
+        if (b is 0x63 or 0x64) { ReadByte(); ReadS33(); }
+        else if (b == 0x40 || (b & 0xC0) == 0x40) ReadByte();
+        else ReadS33();
     }
 }

@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: .cache
-          key: spectest-wg-2.0-testsuite-cbc54d7-wabt-1.0.37
+          key: spectest-wg-2.0-testsuite-cbc54d7-wabt-1.0.37-wasm-tools-1.264.0
       - name: Prepare spec tests
         run: scripts/prepare-spectest.sh
       - name: Test

@@ -28,7 +28,7 @@ flowchart LR
 | **[Builds at any size](docs/large-modules.md)** | Output is split into files of about 4 MiB, and large blocks and loops can be outlined into methods of their own (`--outline`) to stay under the JIT's size limits. Functions nothing reaches are left out. A Linux kernel of 15,395 functions (about 53 MB of C#) compiles as one assembly. |
 | **Plain C#, precompiled** | Each wasm function is a static method. `dotnet publish` compiles it ahead of time with ReadyToRun, or into one binary with NativeAOT. |
 | **[Native speed, instant start](docs/performance.md)** | No engine compiles the module at start-up, and a call into it is a C# method call. Unkernel's Linux kernel, translated by each, runs a guest shell loop in 2.3 s under NativeAOT against 2.5 s for wasm2go. |
-| **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types, extended constant expressions. |
+| **[Modern WebAssembly](docs/comparison/wasm2go-wasm2cs-features.md)** | SIMD, threads and atomics, exception handling (current and legacy), tail calls, multi-memory, memory64, bulk memory, reference types, extended constant expressions, function references. |
 | **[Spec-tested](#development)** | 222 official spec scripts pass on guarded memories, with bounds checks, and with every block and loop outlined. |
 | **Replaceable calls** | `--table-calls` routes direct calls to the functions you name through table slots, so a host can put its own code in front of them. |
 | **Few dependencies** | Generated code references only `Wasm2Cs.Runtime`, plus `Wasm2Cs.Wasi` when translated with `--wasi`. |
@@ -77,7 +77,7 @@ it with the other wasm-to-Go translator.
 | Exception handling | legacy `try`/`catch` | ✅ legacy and `try_table`/`exnref` |
 | Threads and atomics | ✅ | ✅ |
 | memory64 | ✅ | ✅ one compare with the reservation's limit; the guard covers offset and width |
-| Multi-value, multi-memory, reference types, tail calls, extended const | ❌ | ✅ |
+| Multi-value, multi-memory, reference types, function references, tail calls, extended const | ❌ | ✅ |
 | Official spec test suite | ❌ hand-written fixtures | ✅ |
 | Library API | ✅ `transpile` package | ✅ `Translator` |
 
@@ -180,7 +180,7 @@ the sources in memory instead.
 ## Development
 
 ```sh
-scripts/prepare-spectest.sh                                  # fetch and convert the spec tests into .cache/spectest
+scripts/prepare-spectest.sh                                  # fetch and convert the spec tests into .cache/spectest (wabt, wasm-tools)
 WASM2CS_SPECTEST_DIR=$PWD/.cache/spectest dotnet test Wasm2Cs.slnx   # run every test
 scripts/build-wasi-fixture.sh                                # rebuild the WASI test guests (tests/Wasm2Cs.Tests/Fixtures/wasi)
 scripts/aot-smoke.sh                                         # guard traps in a NativeAOT single binary and under the JIT

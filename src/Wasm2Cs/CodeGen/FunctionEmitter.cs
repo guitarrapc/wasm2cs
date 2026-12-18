@@ -716,8 +716,7 @@ internal sealed class FunctionEmitter
                 {
                     case 0x02: case 0x03: case 0x04:
                         {
-                            byte b = r.PeekByte();
-                            if (b == 0x40 || b >= 0x6F) r.ReadByte(); else r.ReadS33();
+                            r.SkipBlockType();
                             open.Add(new Node(at, op));
                             break;
                         }
@@ -935,7 +934,7 @@ internal sealed class FunctionEmitter
     {
         byte b = r.PeekByte();
         if (b == 0x40) { r.ReadByte(); return ([], []); }
-        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69) { r.ReadByte(); return ([], [(ValType)b]); }
+        if (b is 0x7F or 0x7E or 0x7D or 0x7C or 0x7B or 0x70 or 0x6F or 0x69 or 0x63 or 0x64) return ([], [r.ReadValType()]);
         long idx = r.ReadS33();
         if (idx < 0 || idx >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[(int)idx];
@@ -1585,7 +1584,7 @@ internal sealed class FunctionEmitter
             case 0xC4: Unary(ValType.I64, a => $"(long)(int){a}"); break;
 
             // Reference types.
-            case 0xD0: { var t = r.ReadValType(); PushPure("null", t, [], isConst: true); break; }
+            case 0xD0: { var t = r.ReadHeapType(); PushPure("null", t, [], isConst: true); break; }
             case 0xD1: { var a = Pop(); PushPure("(" + a.Expr + " is null)", ValType.I32, a.Refs, isBool: true); break; }
             case 0xD2:
                 {
@@ -1601,6 +1600,18 @@ internal sealed class FunctionEmitter
             case 0xFE: AtomicInstr(ref r); break;
             case 0x12: ReturnCall((int)r.ReadU32()); break;
             case 0x13: ReturnCallIndirect((int)r.ReadU32(), (int)r.ReadU32()); break;
+
+            // Function references.
+            case 0x14: CallRef((int)r.ReadU32()); break;
+            case 0x15: ReturnCallRef((int)r.ReadU32()); break;
+            case 0xD4:
+                {
+                    var a = Pop();
+                    PushEffect("W.NonNull(" + a.Expr + ")", a.Type);
+                    break;
+                }
+            case 0xD5: BranchOnNull(r.ReadU32(), onNull: true); break;
+            case 0xD6: BranchOnNull(r.ReadU32(), onNull: false); break;
             default:
                 throw new WasmFormatException($"function {_funcIndex}: illegal opcode 0x{op:x2}");
         }
@@ -2850,6 +2861,101 @@ internal sealed class FunctionEmitter
         }
     }
 
+    /// <summary>br_on_null (the reference dropped on the branch) and br_on_non_null (the reference the branch's last value).</summary>
+    private void BranchOnNull(uint depth, bool onNull)
+    {
+        var a = Pop();
+        // Read twice (the test, then the value kept or passed on): into its temp first.
+        int at = _stack.Count;
+        string slot = UseTemp(at, a.Type);
+        if (a.Expr != slot)
+        {
+            BeforeWrite(slot, at);
+            Line(slot + " = " + a.Expr + ";");
+        }
+        var v = new Val(slot, a.Type, [slot]);
+        var t = Target(depth);
+        if (!onNull) _stack.Add(v);
+        string code = BranchCode(t);
+        if (!onNull) _stack.RemoveAt(_stack.Count - 1);
+        string cond = onNull ? slot + " is null" : slot + " is not null";
+        int lines = 0;
+        foreach (char ch in code) if (ch == '\n') lines++;
+        if (lines == 1)
+            Line("if (" + cond + ") " + code.TrimStart().TrimEnd('\n'));
+        else
+        {
+            Line("if (" + cond + ")");
+            Line("{");
+            foreach (var l in code.Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+            Line("}");
+        }
+        if (onNull) _stack.Add(v);
+    }
+
+    /// <summary>call_ref: a call through a function reference of type <paramref name="typeIndex"/> (null traps; the type is the validator's).</summary>
+    private void CallRef(int typeIndex)
+    {
+        if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
+        var t = _m.Types[typeIndex];
+        var fr = Pop();
+        string args = Args(t.Params.Length);
+        string fp = ModuleEmitter.FunctionPointerType(t, "object");
+        string call = $"(({fp})cr.Fn)(cr.Instance{args})";
+        string prefix = $"var cr = W.CallRef({fr.Expr}); ";
+        EmitBracedCall(prefix, call, t.Results);
+    }
+
+    private void ReturnCallRef(int typeIndex)
+    {
+        if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
+        var t = _m.Types[typeIndex];
+        CheckTailResults(t);
+        _tailCalls = true;
+        var fr = Pop();
+        // The reference first: the arguments' stores below may reuse its temp.
+        int at = _stack.Count;
+        string slot = UseTemp(at, ValType.FuncRef);
+        if (fr.Expr != slot)
+        {
+            BeforeWrite(slot, at);
+            Line(slot + " = " + fr.Expr + ";");
+        }
+        string store = StoreTailArgs(t);
+        Line($"{{ var cr = W.CallRef({slot}); " + store
+            + "TailCall.Fn = cr.TailFn; TailCall.Instance = cr.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
+        TailReturn();
+    }
+
+    /// <summary>A call written as <c>{ prefix call; }</c>, its results into the temps of the next depths.</summary>
+    private void EmitBracedCall(string prefix, string call, ValType[] results)
+    {
+        if (results.Length == 0)
+        {
+            Line("{ " + prefix + call + "; }");
+        }
+        else if (results.Length == 1)
+        {
+            int depth = _stack.Count;
+            string slot = UseTemp(depth, results[0]);
+            BeforeWrite(slot, depth);
+            Line("{ " + prefix + slot + " = " + call + "; }");
+            _stack.Add(new Val(slot, results[0], [slot]));
+        }
+        else
+        {
+            int depth = _stack.Count;
+            var slots = new string[results.Length];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = UseTemp(depth + i, results[i]);
+                BeforeWrite(slots[i], depth);
+            }
+            Line("{ " + prefix + "(" + string.Join(", ", slots) + ") = " + call + "; }");
+            for (int i = 0; i < slots.Length; i++) _stack.Add(new Val(slots[i], results[i], [slots[i]]));
+        }
+    }
+
     private void CallIndirect(int typeIndex, int table)
     {
         if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
@@ -3024,7 +3130,7 @@ internal sealed class FunctionEmitter
         {
             case 0x07: case 0x08: case 0x09: case 0x18:
             case 0x0C: case 0x0D: case 0x10: case 0x12: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
-            case 0xD2: case 0x3F: case 0x40:
+            case 0xD2: case 0x3F: case 0x40: case 0x14: case 0x15: case 0xD5: case 0xD6:
                 r.ReadU32(); break;
             case 0x0E:
                 {
@@ -3045,7 +3151,7 @@ internal sealed class FunctionEmitter
             case 0x42: r.ReadS64(); break;
             case 0x43: r.ReadBytes(4); break;
             case 0x44: r.ReadBytes(8); break;
-            case 0xD0: r.ReadByte(); break;
+            case 0xD0: r.ReadHeapType(); break;
             case 0xFC:
                 {
                     uint sub = r.ReadU32();
