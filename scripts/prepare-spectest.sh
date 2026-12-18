@@ -70,6 +70,9 @@ done
 for t in address64 align64 endianness64 float_memory64 load64 memory_grow64 memory_redundancy64 memory_trap64; do
   convert memory64 "$proposals/wasm-3.0/$t.wast" --enable-memory64
 done
+for wast in "$proposals"/extended-const/*.wast; do
+  convert extended-const "$wast" --enable-extended-const
+done
 for wast in "$proposals"/tail-call/*.wast; do
   convert tail-call "$wast" --enable-tail-call
 done
