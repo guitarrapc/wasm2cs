@@ -37,7 +37,8 @@ public sealed class SpecTests(ITestOutputHelper output)
     public void Run(string name) => RunScript(name, outline: false);
 
     /// <summary>The same scripts with every block and loop outlined into a method of its own,
-    /// counting steps, and plain loads and stores through <c>Ordered</c>.</summary>
+    /// counting steps, plain loads and stores through <c>Ordered</c>, and every function in a
+    /// nested class of its own.</summary>
     [Theory]
     [MemberData(nameof(Scripts))]
     public void RunOutlined(string name) => RunScript(name, outline: true);
@@ -65,7 +66,7 @@ public sealed class SpecTests(ITestOutputHelper output)
             output.WriteLine("WASM2CS_SPECTEST_DIR is not set: spec tests skipped");
             return;
         }
-        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")) { OutlineThreshold = outline ? 1 : 0, StepBudget = outline, OrderedMemory = outline, BoundsChecks = boundsChecks }.Run();
+        var result = new SpecRunner(Path.Combine(dir, name, name + ".json")) { OutlineThreshold = outline ? 1 : 0, StepBudget = outline, OrderedMemory = outline, NestedClassBytes = outline ? 1 : new Wasm2Cs.CodeGen.TranslateOptions().NestedClassBytes, BoundsChecks = boundsChecks }.Run();
         output.WriteLine($"{name}: {result}");
         foreach (var u in result.Unsupported) output.WriteLine("unsupported: " + u);
         foreach (var f in result.Failures) output.WriteLine(f);

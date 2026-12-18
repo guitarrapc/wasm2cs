@@ -59,6 +59,9 @@ public sealed class SpecRunner
     /// <summary>Plain loads and stores through <c>Ordered</c> (<see cref="TranslateOptions.OrderedMemory"/>).</summary>
     public bool OrderedMemory { get; init; }
 
+    /// <summary>Wasm code per nested class of functions (<see cref="TranslateOptions.NestedClassBytes"/>; 1 gives every function a class of its own).</summary>
+    public int NestedClassBytes { get; init; } = new TranslateOptions().NestedClassBytes;
+
     public SpecRunner(string jsonPath)
     {
         _dir = Path.GetDirectoryName(jsonPath)!;
@@ -115,7 +118,7 @@ public sealed class SpecRunner
             try
             {
                 var module = Parser.Parse(File.ReadAllBytes(Path.Combine(_dir, file)));
-                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = BoundsChecks, StepBudget = StepBudget, OrderedMemory = OrderedMemory, OutlineThreshold = OutlineThreshold });
+                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = BoundsChecks, StepBudget = StepBudget, OrderedMemory = OrderedMemory, OutlineThreshold = OutlineThreshold, NestedClassBytes = NestedClassBytes });
                 foreach (var (name, src) in c.Translation.Sources) sources.Add((c.ClassName + "/" + name, src));
                 sources.Add((c.ClassName + "/Adapters.cs", Adapters(c)));
             }

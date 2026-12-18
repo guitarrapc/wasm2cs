@@ -2833,7 +2833,7 @@ internal sealed class FunctionEmitter
             return;
         }
         var t = _m.FuncTypeOf(f);
-        string call = _mod.FuncName(f) + "(m" + Args(t.Params.Length) + ")";
+        string call = _mod.FuncRef(f) + "(m" + Args(t.Params.Length) + ")";
         EmitCallResult(call, t.Results);
     }
 
