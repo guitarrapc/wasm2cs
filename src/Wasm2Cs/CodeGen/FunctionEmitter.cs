@@ -826,7 +826,7 @@ internal sealed class FunctionEmitter
         if (s.Length > 0 && s[0] == '\u0001') return false;
         if (!s.Contains('(')) return false;
         string t = s.Replace("W.EaS(", "(").Replace("W.Ea64S(", "(").Replace("W.Ea(", "(").Replace("W.Ea64(", "(")
-            .Replace("W.Ea64G(", "(").Replace("unchecked(", "(");
+            .Replace("W.Ea64G(", "(").Replace("unchecked(", "(").Replace("Ordered.Load(", "(").Replace("Ordered.Store(", "(");
         return HasCall(t);
     }
 
@@ -1888,7 +1888,9 @@ internal sealed class FunctionEmitter
             else PushPure(known, result, [], isConst: true);
             return;
         }
-        string expr = "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size);
+        string expr = _mod.Options.OrderedMemory
+            ? "Ordered.Load((" + ptrType + "*)" + Address(mem, baseExpr, offset, size) + ")"
+            : "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size);
         if (cast != null) expr = cast + expr;
         _accessExpr = _mod.Options.Optimize && IsPureCode(baseExpr) ? " = " + expr + ";" : null;
         PushEffect(expr, result);
@@ -1905,7 +1907,9 @@ internal sealed class FunctionEmitter
         string val = AsValue(v);
         if (cast != null) val = cast + val;
         string baseExpr = AsValue(a);
-        string line = "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size) + " = " + val + ";";
+        string line = _mod.Options.OrderedMemory
+            ? "Ordered.Store((" + ptrType + "*)" + Address(mem, baseExpr, offset, size) + ", " + val + ");"
+            : "*(" + ptrType + "*)" + Address(mem, baseExpr, offset, size) + " = " + val + ";";
         if (_mod.Options.Optimize) _store = (mem, baseExpr, offset, size);
         Line(line);
         // A full-width store of a value at hand: a load of the same width finds the value.

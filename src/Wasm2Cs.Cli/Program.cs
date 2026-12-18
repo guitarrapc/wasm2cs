@@ -34,6 +34,8 @@ const string Usage = """
                                   (NONE for no export; default: every export)
           --keep-dead-funcs       translate every function, also those nothing reaches
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
+          --ordered-memory        plain loads and stores as acquire loads and release stores on
+                                  arm64 hosts (x86-like ordering for threads sharing a memory)
           --loop-steps-only       with --step-budget, take steps at loop headers only (cheaper)
           --interrupt-checks      check for Interrupt at loop headers, without counting steps
                                   (cheaper; not with --step-budget)
@@ -91,6 +93,7 @@ try
             case "--cs-overrides": options.CsOverrides = CsOverrideManifest.Load(Next()); break;
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
+            case "--ordered-memory": options.OrderedMemory = true; break;
             case "--interrupt-checks": options.InterruptChecks = true; break;
             case "--loop-steps-only": options.StepsAtLoopsOnly = true; break;
             case "--outer-loop-steps": options.OuterLoopSteps = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
