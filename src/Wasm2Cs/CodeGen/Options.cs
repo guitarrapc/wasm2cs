@@ -90,6 +90,15 @@ public sealed class TranslateOptions
     public bool StepBudget { get; set; }
 
     /// <summary>
+    /// Plain loads and stores (not only the atomic ones) as acquire loads and release stores where
+    /// the host's memory model is weaker than x86's (arm64), through <c>Ordered</c>: code that
+    /// shares a memory between threads and orders its accesses the way x86 does (such as a kernel
+    /// whose barriers are compiler barriers only) then runs on those hosts as on x86. On x86 the
+    /// accesses stay plain. Off by default.
+    /// </summary>
+    public bool OrderedMemory { get; set; }
+
+    /// <summary>
     /// Without counting steps, test at each loop header whether the host has called
     /// <c>Interrupt</c> (from any thread), and stop the code there with a trap. Cheaper than
     /// <see cref="StepBudget"/>, which this cannot be combined with: no step limit, no step count,

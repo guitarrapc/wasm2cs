@@ -56,6 +56,9 @@ public sealed class SpecRunner
     /// <summary>Count steps (<see cref="TranslateOptions.StepBudget"/>), with no limit.</summary>
     public bool StepBudget { get; init; }
 
+    /// <summary>Plain loads and stores through <c>Ordered</c> (<see cref="TranslateOptions.OrderedMemory"/>).</summary>
+    public bool OrderedMemory { get; init; }
+
     public SpecRunner(string jsonPath)
     {
         _dir = Path.GetDirectoryName(jsonPath)!;
@@ -112,7 +115,7 @@ public sealed class SpecRunner
             try
             {
                 var module = Parser.Parse(File.ReadAllBytes(Path.Combine(_dir, file)));
-                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = BoundsChecks, StepBudget = StepBudget, OutlineThreshold = OutlineThreshold });
+                c.Translation = ModuleEmitter.Translate(module, new TranslateOptions { Namespace = "Spec", ClassName = c.ClassName, BoundsChecks = BoundsChecks, StepBudget = StepBudget, OrderedMemory = OrderedMemory, OutlineThreshold = OutlineThreshold });
                 foreach (var (name, src) in c.Translation.Sources) sources.Add((c.ClassName + "/" + name, src));
                 sources.Add((c.ClassName + "/Adapters.cs", Adapters(c)));
             }
