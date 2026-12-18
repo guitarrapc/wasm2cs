@@ -3009,12 +3009,13 @@ internal sealed class FunctionEmitter
                 {
                     int seg = (int)r.ReadU32();
                     int mem = (int)r.ReadU32();
+                    _mod.NeedData(seg);
                     _memsUsed.Add(mem);
                     var n = Pop(); var s = Pop(); var d = Pop();
                     Line($"W.Init(m.Mem{mem}, {AddrCast(mem)}{AsValue(d)}, m.D{seg}, (uint){AsValue(s)}, (uint){AsValue(n)});");
                     break;
                 }
-            case 9: { int seg = (int)r.ReadU32(); Line($"m.D{seg} = default;"); break; }
+            case 9: { int seg = (int)r.ReadU32(); _mod.NeedData(seg); Line($"m.D{seg} = default;"); break; }
             case 10:
                 {
                     int dm = (int)r.ReadU32();

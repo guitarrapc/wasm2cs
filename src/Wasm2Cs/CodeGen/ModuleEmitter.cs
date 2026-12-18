@@ -205,6 +205,18 @@ public sealed class ModuleEmitter
 
     public void NeedRef(int f) => _refs.TryAdd(f, true);
 
+    private readonly ConcurrentDictionary<int, bool> _dataUsed = new();
+
+    /// <summary>Notes that function code names data segment <paramref name="seg"/> (<c>memory.init</c>, <c>data.drop</c>).</summary>
+    public void NeedData(int seg) => _dataUsed.TryAdd(seg, true);
+
+    /// <summary>
+    /// Whether the class has a field for data segment <paramref name="i"/>: a passive segment, or
+    /// one that code names. An active segment is dropped once written, so only <c>memory.init</c>
+    /// and <c>data.drop</c> read its (empty) field: Go's tens of thousands of segments need none.
+    /// </summary>
+    private bool HasDataField(int i) => Module.Datas[i].Mode != SegmentMode.Active || _dataUsed.ContainsKey(i);
+
     public string TypeIdField(FuncType t) => _typeIds.GetOrAdd(t, _ => "T" + Signature(t));
 
     public static string Signature(FuncType t)
@@ -680,7 +692,7 @@ public sealed class ModuleEmitter
             else sb.Append($"    internal {CsType(gt.Type)} G{i};\n");
         }
         for (int i = 0; i < m.TotalTagCount; i++) sb.Append($"    internal readonly Tag Tag{i};\n");
-        for (int i = 0; i < m.Datas.Count; i++) sb.Append($"    internal ReadOnlyMemory<byte> D{i};\n");
+        for (int i = 0; i < m.Datas.Count; i++) if (HasDataField(i)) sb.Append($"    internal ReadOnlyMemory<byte> D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
         if (Options.StepBudget)
@@ -806,18 +818,24 @@ public sealed class ModuleEmitter
         {
             var d = m.Datas[i];
             string span = $"data.AsSpan({segOffsets[i]}, {d.DataLength})";
-            if (d.Mode == SegmentMode.Active)
+            if (ActiveRun(i, d.Memory) is int end)
+            {
+                sb.Append("        if (init == InstanceInit.Full) ");
+                AppendActiveRun(sb, $"Mem{d.Memory}", i, end, segOffsets);
+                i = end - 1;
+            }
+            else if (d.Mode == SegmentMode.Active)
                 sb.Append("        if (init == InstanceInit.Full) ").Append(m.MemoryOf(d.Memory).Is64
                     ? $"W.InitActive(Mem{d.Memory}, unchecked((ulong)({ConstExprCs(d.Offset!, ValType.I64)})), {span});\n"
                     : $"W.InitActive(Mem{d.Memory}, unchecked((uint)({ConstExprCs(d.Offset!, ValType.I32)})), {span});\n");
             else
                 sb.Append($"        D{i} = data.AsMemory({segOffsets[i]}, {d.DataLength});\n");
         }
-        if (CanFork && m.Datas.Count > 0)
+        if (CanFork && Enumerable.Range(0, m.Datas.Count).Any(HasDataField))
         {
             // A fork has the data segments its parent has not dropped.
             sb.Append("        if (forkOf != null)\n        {\n");
-            for (int i = 0; i < m.Datas.Count; i++) sb.Append($"            D{i} = forkOf.D{i};\n");
+            for (int i = 0; i < m.Datas.Count; i++) if (HasDataField(i)) sb.Append($"            D{i} = forkOf.D{i};\n");
             sb.Append("        }\n");
         }
         if (m.Start is int start)
@@ -1146,10 +1164,78 @@ public sealed class ModuleEmitter
         if (segs.Count > 0)
         {
             sb.Append("        byte[] data = __Data();\n");
-            foreach (var (i, off) in segs)
-                sb.Append($"        W.InitActive(memory, {off}, data.AsSpan({segOffsets[i]}, {m.Datas[i].DataLength}));\n");
+            for (int s = 0; s < segs.Count; s++)
+            {
+                int i = segs[s].Index;
+                // A run of consecutive segments of memory 0 (no passive segment, nor one of
+                // another memory, between them).
+                if (ActiveRun(i, 0) is int end && segs.Count - s >= end - i && segs[s + end - i - 1].Index == end - 1)
+                {
+                    sb.Append("        ");
+                    AppendActiveRun(sb, "memory", i, end, segOffsets);
+                    s += end - i - 1;
+                }
+                else
+                    sb.Append($"        W.InitActive(memory, {segs[s].Offset}, data.AsSpan({segOffsets[i]}, {m.Datas[i].DataLength}));\n");
+            }
         }
         sb.Append("    }\n\n");
+    }
+
+    /// <summary>Fewest consecutive active segments that are written by one <c>W.InitActiveRun</c> call.</summary>
+    internal const int ActiveRunMin = 4;
+
+    /// <summary>
+    /// The end (exclusive) of the run of active data segments with constant addresses into
+    /// <paramref name="memory"/> that starts at segment <paramref name="start"/>, when it holds at
+    /// least <see cref="ActiveRunMin"/> segments. Go's linker writes a segment per symbol: tens of
+    /// thousands of statements made one constructor of megabytes of IL that NativeAOT compiled in
+    /// half a minute and gigabytes of memory.
+    /// </summary>
+    private int? ActiveRun(int start, int memory)
+    {
+        var m = Module;
+        int end = start;
+        while (end < m.Datas.Count && m.Datas[end] is { Mode: SegmentMode.Active } d && d.Memory == memory
+               && ConstOffset(d.Offset!, m.MemoryOf(memory).Is64) != null)
+            end++;
+        return end - start >= ActiveRunMin ? end : null;
+    }
+
+    /// <summary>The address of an active data segment when it is a constant (<c>i32.const</c> or <c>i64.const</c> alone).</summary>
+    private static ulong? ConstOffset(ConstExpr e, bool is64)
+    {
+        var r = new WasmReader(e.Code);
+        ulong v;
+        switch (r.ReadByte())
+        {
+            case 0x41 when !is64: v = (uint)r.ReadS32(); break;
+            case 0x42 when is64: v = (ulong)r.ReadS64(); break;
+            default: return null;
+        }
+        return r.Position < e.Code.Length && r.ReadByte() == 0x0B && r.Position == e.Code.Length ? v : null;
+    }
+
+    /// <summary>
+    /// <c>W.InitActiveRun(memory, bytes, [address, length, ...]);</c> for segments
+    /// [<paramref name="start"/>, <paramref name="end"/>): their bytes follow one another in the blob.
+    /// </summary>
+    private void AppendActiveRun(StringBuilder sb, string memory, int start, int end, int[] segOffsets)
+    {
+        var m = Module;
+        bool is64 = m.MemoryOf(m.Datas[start].Memory).Is64;
+        int last = end - 1;
+        int total = segOffsets[last] + m.Datas[last].DataLength - segOffsets[start];
+        sb.Append(is64 ? "W.InitActiveRun64(" : "W.InitActiveRun(").Append(memory)
+          .Append($", data.AsSpan({segOffsets[start]}, {total}), [");
+        for (int i = start; i < end; i++)
+        {
+            sb.Append(i == start ? "\n            " : (i - start) % 8 == 0 ? ",\n            " : ", ");
+            ulong off = ConstOffset(m.Datas[i].Offset!, is64)!.Value;
+            sb.Append(off.ToString(CultureInfo.InvariantCulture)).Append(", ")
+              .Append(m.Datas[i].DataLength.ToString(CultureInfo.InvariantCulture));
+        }
+        sb.Append("]);\n");
     }
 
     private string ElemItems(ElemSegment e)
