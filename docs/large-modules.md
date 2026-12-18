@@ -13,7 +13,8 @@ output so that the module builds, and so that it runs at full speed.
 | Unused code is still compiled | [drops unreachable functions](#dead-code-elimination) |
 | Data segments bloat the source | stores them in an embedded resource (`--data resource`) |
 | A table of thousands of functions makes a huge constructor | [stores element segments as constant data](#element-segments) |
-| Roslyn's analyzers double csc's memory on generated code | nothing: [turn them off in the project](#compiling) |
+| Roslyn compiles the methods of one class one after another | [puts the functions into nested classes](#nested-classes) |
+| Roslyn's analyzers and the SDK's source generators double csc's memory on generated code | nothing: [turn them off in the project](#compiling) |
 
 ## Split files
 
@@ -31,16 +32,60 @@ Output is one class split across partial files (pass `-o`):
 - Every part is in the same assembly, so calls between them are plain
   static method calls.
 - `--max-file-size` sets the size of a part (4 MiB by default).
-- unkernel's Linux kernel, 15,395 functions, is about 63 MB of C# that
-  Roslyn compiles in about 80 seconds ([without analyzers](#compiling)).
+- unkernel's Linux kernel, 15,657 functions, is about 60 MB of C# that
+  Roslyn compiles in about 55 seconds on 4 cores
+  ([nested classes](#nested-classes), [without analyzers and
+  generators](#compiling)).
+
+## Nested classes
+
+Roslyn compiles the methods of one type one after another, and only
+different types in parallel. With every function a member of one class,
+csc compiled unkernel's kernel on about one core. When the module has
+more code than `--nested-class-size` (64 KiB of wasm by default), the
+functions go into nested static classes of about that much code each:
+
+```csharp
+public sealed unsafe partial class Kernel
+{
+internal static partial class F_12
+{
+    internal static int F3970_block_write_full_folio(Kernel m, long l0, long l1, long l2)
+    ...
+        F_31.F1988_folio_unlock(m, l0);
+```
+
+- The classes follow function order, so a part file holds a few of them;
+  a class can continue in the next file.
+- A call names the callee's class. A nested class sees the private
+  members of the module's class, and the methods stay `static`, so the
+  native code is the same (NativeAOT emitted the same 32.3 MB of code
+  for unkernel's kernels).
+- csc on unkernel's SMP kernel (4 cores, without analyzers and
+  generators): 101 s with one class, 56 s with nested classes. Its peak
+  memory grows by about 0.2 GB, as more methods are in flight at once.
+- NativeAOT now writes debug information for the functions (it wrote
+  none for the methods of a class this large): the `.dbg` file of a
+  binary with both kernels grows from 22 MB to 36 MB, and ILC's peak
+  memory from about 1.4 GB to 1.9 GB.
+- `--nested-class-size 0` keeps every function in the module's class.
+- Small modules (less code than one nested class) are unchanged.
 
 ## Compiling
 
-Turn Roslyn's analyzers off in the project that compiles the generated
-code:
+Turn Roslyn's analyzers and the SDK's source generators off in the
+project that compiles the generated code:
 
 ```xml
-<RunAnalyzers>false</RunAnalyzers>
+<PropertyGroup>
+  <RunAnalyzers>false</RunAnalyzers>
+</PropertyGroup>
+<!-- RunAnalyzers=false keeps the source generators. -->
+<Target Name="RemoveSourceGenerators" BeforeTargets="CoreCompile">
+  <ItemGroup>
+    <Analyzer Remove="@(Analyzer)" />
+  </ItemGroup>
+</Target>
 ```
 
 - csc keeps an operation tree (`IOperation`) of each method for the
@@ -49,6 +94,14 @@ code:
 - unkernel's Linux kernel, csc out of process on 4 cores: 6.1 GB and
   101 s with analyzers, 3.7 GB and 79 s without. Its SMP kernel: 6.8 GB
   and 115 s, 4.0 GB and 87 s.
+- The SDK passes its source generators (LibraryImport, JSON, Regex,
+  logging, ...) to csc even with `RunAnalyzers` off. The generated code
+  uses none of them, but they walk its syntax and keep it alive:
+  unkernel's SMP kernel with nested classes and no analyzers took
+  4.2 GB and 94 s with them, 2.6 GB and 56 s without (UP kernel:
+  3.5 GB and 78 s, 2.2 GB and 53 s).
+- What is left is mostly the syntax trees: csc keeps every node it
+  binds, about 1.4 GB for the SMP kernel's 71 MB of C#.
 - The assembly is the same. A NativeAOT publish still reports trim and
   AOT warnings.
 - Keep hand-written code in another project if it should be analyzed.

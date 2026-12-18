@@ -40,6 +40,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | Flag | Description |
 |---|---|
 | `--max-file-size` | Approximate size of each generated file, in MiB (default: 4). See [Large modules](large-modules.md#split-files). |
+| `--nested-class-size` | Wasm code per nested class of functions, in KiB, which Roslyn compiles in parallel (default: 64; 0 keeps every function in the module's class). See [Large modules](large-modules.md#nested-classes). |
 | `--outline` | Outline blocks and loops of functions above this wasm size, in bytes, into methods of their own (0 disables, the default; 16000 suits JIT-only builds). See [Large modules](large-modules.md#outlined-blocks). |
 | `--no-opt` | Skip the generation-time optimizations: the tree passes (inlining, constant and copy propagation, folding, dead code, local sharing), redundant loads, stores forwarded to loads and covered bounds checks within straight-line code, the memory size kept in a local under `--bounds-checks`, and jumps threaded through dispatch loops. See [Performance](performance.md#generation-time-optimization). |
 | `--no-inline` | Keep calls of small leaf functions as calls (the other optimizations stay). |
