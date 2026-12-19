@@ -31,6 +31,9 @@ const string Usage = """
                                   (default: 0, off; 16000 suits JIT-only builds)
           --table-calls <f,...>   put these functions in table 0 past its entries, in order,
                                   and make direct calls to them through those entries
+          --gate <f>=<condition>  run function f only while the C# condition holds, else trap
+                                  (repeatable; false keeps only the trap, and drops what only
+                                  f reaches)
           --cs-overrides <file>   replace exported functions with the C# bodies a manifest
                                   lists, chosen by CPU feature (see docs/cs-overrides.md)
           --entry-exports <e,...> expose only these exported functions, and keep only the
@@ -59,6 +62,7 @@ const string Usage = """
 
 string? input = null, output = null;
 var options = new TranslateOptions();
+var gates = new Dictionary<string, string>(StringComparer.Ordinal);
 var customs = new List<(string Name, string File)>();
 try
 {
@@ -94,6 +98,14 @@ try
             case "--no-names": options.UseNames = false; break;
             case "--outline": options.OutlineThreshold = int.Parse(Next()); break;
             case "--table-calls": options.TableCalls = Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); break;
+            case "--gate":
+                {
+                    string g = Next();
+                    int eq = g.IndexOf('=');
+                    if (eq <= 0 || eq == g.Length - 1) throw new ArgumentException("--gate takes <function>=<condition>");
+                    gates[g[..eq]] = g[(eq + 1)..];
+                    break;
+                }
             case "--cs-overrides": options.CsOverrides = CsOverrideManifest.Load(Next()); break;
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
@@ -119,6 +131,7 @@ try
         }
     }
     if (input == null || output == null) throw new ArgumentException("-i and -o are required");
+    options.Gates = gates;
 }
 catch (ArgumentException e)
 {

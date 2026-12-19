@@ -72,6 +72,34 @@ public sealed class DeadCodeTests
     }
 
     [Fact]
+    public void FalseGateKeepsOnlyTheTrap()
+    {
+        var (t, type) = Build(new TranslateOptions { Gates = new Dictionary<string, string> { ["main"] = "false" } });
+        // $helper, which only $main called, goes too.
+        Assert.Equal(3, t.DeadFunctions);
+        Assert.Equal([0, 4, 5, 6, 7, 8], Functions(type));
+        var inst = New(type);
+        var e = Assert.Throws<TargetInvocationException>(() => Call(inst, "main"));
+        Assert.Equal(WasmTrap.Unreachable, Assert.IsType<WasmTrap>(e.InnerException).Message);
+        Assert.Equal(5, Call(inst, "other"));
+    }
+
+    [Fact]
+    public void GateRunsTheBodyWhileItsConditionHolds()
+    {
+        var (_, open) = Build(new TranslateOptions { Gates = new Dictionary<string, string> { ["main"] = "System.Environment.ProcessorCount > 0" } });
+        Assert.Equal([0, 1, 4, 5, 6, 7, 8], Functions(open));
+        Assert.Equal(1, Call(New(open), "main"));
+        var (_, shut) = Build(new TranslateOptions { Gates = new Dictionary<string, string> { ["main"] = "System.Environment.ProcessorCount < 0" } });
+        var e = Assert.Throws<TargetInvocationException>(() => Call(New(shut), "main"));
+        Assert.Equal(WasmTrap.Unreachable, Assert.IsType<WasmTrap>(e.InnerException).Message);
+    }
+
+    [Fact]
+    public void GateOnAnUnknownFunctionIsRefused() =>
+        Assert.Throws<WasmFormatException>(() => ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Gates = new Dictionary<string, string> { ["nope"] = "false" } }));
+
+    [Fact]
     public void UnknownEntryExportIsRefused() =>
         Assert.Throws<WasmFormatException>(() => ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { EntryExports = ["nope"] }));
 
