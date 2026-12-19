@@ -116,8 +116,19 @@ public sealed class Table
     {
         if (index >= _size) Throw(WasmTrap.UndefinedElement);
         ref var e = ref _entries[index];
-        if (e.TypeId != typeId && !TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
+        if (e.TypeId != typeId) NotExactly(e, typeId);
         return ref e;
+    }
+
+    /// <summary>
+    /// The entry's type is not the one called: a declared subtype passes, anything else traps. Out of
+    /// line, so that each call_indirect site keeps only the compare of the ids (inlined, the subtype
+    /// lookup grew a translated Linux kernel's machine code by 5%).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void NotExactly(in TableEntry e, int typeId)
+    {
+        if (!TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
     }
 
     private static void Mismatch(in TableEntry e)

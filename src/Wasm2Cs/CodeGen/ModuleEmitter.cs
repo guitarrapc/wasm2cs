@@ -88,7 +88,18 @@ public sealed class ModuleEmitter
         if (options.StepBudget && options.InterruptChecks)
             throw new ArgumentException("a step budget and interrupt checks cannot be combined: the step budget notices an Interrupt too", nameof(options));
         var outer = ResolveNames(module, options.OuterLoopSteps, "outer loop steps");
-        return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides, OuterLoopStepFuncs = outer }.Run();
+        var gates = new Dictionary<int, string>();
+        foreach (var (name, condition) in options.Gates)
+        {
+            if (string.IsNullOrWhiteSpace(condition)) throw new ArgumentException($"gates: {name} has no condition", nameof(options));
+            foreach (int f in ResolveNames(module, [name], "gates"))
+            {
+                if (overrides.ContainsKey(f)) throw new WasmFormatException($"gates: {name} also has a C# override");
+                if (slots.ContainsKey(f)) throw new WasmFormatException($"gates: {name} is also in the table calls");
+                gates[f] = condition.Trim();
+            }
+        }
+        return new ModuleEmitter(module, options) { TableCallSlots = slots, Overrides = overrides, OuterLoopStepFuncs = outer, Gates = gates }.Run();
     }
 
     /// <summary>The functions <paramref name="names"/> name (in the name section, or exports), by index.</summary>
@@ -107,6 +118,9 @@ public sealed class ModuleEmitter
         }
         return set;
     }
+
+    /// <summary>The functions that run only while their condition holds (<see cref="TranslateOptions.Gates"/>), by index.</summary>
+    internal IReadOnlyDictionary<int, string> Gates { get; private init; } = new Dictionary<int, string>();
 
     /// <summary>The functions whose nested loops take no step (<see cref="TranslateOptions.OuterLoopSteps"/>), by index.</summary>
     internal IReadOnlySet<int> OuterLoopStepFuncs { get; private init; } = new HashSet<int>();
@@ -464,8 +478,8 @@ public sealed class ModuleEmitter
         AssignNestedClasses();
 
         // Function bodies, in parallel.
-        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys), Options.InlineCalls);
-        if (Passes) Returns = new Opt.Returns(m, TableCallSlots.Keys.Concat(Overrides.Keys));
+        if (Passes && Options.Inline) Inliner = new Opt.Inliner(m, Options.StepBudget && !Options.StepsAtLoopsOnly, TableCallSlots.Keys.Concat(Overrides.Keys).Concat(Gates.Keys), Options.InlineCalls);
+        if (Passes) Returns = new Opt.Returns(m, TableCallSlots.Keys.Concat(Overrides.Keys).Concat(Gates.Keys));
         int n = m.Functions.Count;
         var bodies = new string[n];
         var uses = new HashSet<int>[n];

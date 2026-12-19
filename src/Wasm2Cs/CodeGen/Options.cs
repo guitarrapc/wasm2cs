@@ -181,6 +181,17 @@ public sealed class TranslateOptions
     /// </summary>
     public CsOverrideManifest? CsOverrides { get; set; }
 
+    /// <summary>
+    /// Functions (by name in the name section, or exported name) that run only while a C# condition
+    /// holds, mapped to it: the method starts with <c>if (!(condition)) throw W.Unreachable();</c>,
+    /// and is neither inlined nor read for its results. For code the host knows it never enters,
+    /// such as an emulator's JIT where the host offers none: a condition the .NET compilers fold
+    /// (<c>System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported</c> under NativeAOT)
+    /// lets them drop the rest of the body and the functions only it calls. <c>false</c> translates
+    /// the body as the trap alone, so that what only it calls is left out of the C# too. Empty by default.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Gates { get; set; } = new Dictionary<string, string>();
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

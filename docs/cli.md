@@ -49,6 +49,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `--entry-exports` | Comma-separated exported functions the class exposes, and the roots of dead-code elimination (`NONE` for none; every export by default). See [Large modules](large-modules.md#dead-code-elimination). |
 | `--keep-dead-funcs` | Translate every function, also those no root reaches. |
 | `--cs-overrides` | Path of a [C# override](cs-overrides.md) manifest: C# bodies that replace exported functions, chosen by CPU feature, with the translated body as the fallback. |
+| `--gate` | `<function>=<condition>`, repeatable: the function (by name-section or export name) runs only while the C# condition holds, and traps (`unreachable`) otherwise; it is never inlined. For code the host never enters, such as an emulator's own JIT when the host offers none: under NativeAOT a condition ILC folds (`System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported`) drops the rest of the body and what only it calls from the binary. `false` translates the body as the trap alone, so the functions only it reaches are left out of the C# as well. |
 | `--table-calls` | Comma-separated functions to put in table 0 past its entries, in order, with direct calls to them made through those entries, so that a host can replace them. The class gets a constant per slot (`TableCallSlotsStart`, and `KwRunSlot` for `kw_run`). |
 
 ## Diagnostics
