@@ -226,6 +226,12 @@ public sealed class Table
     public void InitLazy(uint dst, ReadOnlySpan<int> functions, Func<int, FuncRef> resolve)
     {
         if ((ulong)dst + (ulong)functions.Length > _size) Throw(WasmTrap.TableOutOfBounds);
+        if (_resolve != null && !_resolve.Equals(resolve))
+        {
+            // A table shared between modules: entries still pending name functions of the module that wrote them, so
+            // they are made now, before the resolver changes to this module's.
+            for (uint i = 0; i < _pending!.Length; i++) Resolve(i);
+        }
         _resolve = resolve;
         _pending ??= new int[_entries.Length];
         for (int i = 0; i < functions.Length; i++)
