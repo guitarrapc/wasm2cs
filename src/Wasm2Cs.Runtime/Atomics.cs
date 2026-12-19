@@ -28,10 +28,15 @@ public static unsafe class Atomics
     public static ushort Load16(byte* p) => Volatile.Read(ref *(ushort*)p);
     public static uint Load32(byte* p) => Volatile.Read(ref *(uint*)p);
     public static ulong Load64(byte* p) => Volatile.Read(ref *(ulong*)p);
-    public static void Store8(byte* p, byte v) => Volatile.Write(ref *p, v);
-    public static void Store16(byte* p, ushort v) => Volatile.Write(ref *(ushort*)p, v);
-    public static void Store32(byte* p, uint v) => Volatile.Write(ref *(uint*)p, v);
-    public static void Store64(byte* p, ulong v) => Volatile.Write(ref *(ulong*)p, v);
+    // Wasm's atomic accesses are sequentially consistent: an atomic store must not pass a later
+    // atomic load of another address. Volatile.Write is a release only (a plain mov on x64, which
+    // lets the store wait in the store buffer past the load), so a store is an exchange, which is a
+    // full barrier on every host (xchg on x64; on arm64 an acquire-release swap that .NET makes fully
+    // ordered).
+    public static void Store8(byte* p, byte v) => Interlocked.Exchange(ref *p, v);
+    public static void Store16(byte* p, ushort v) => Interlocked.Exchange(ref *(ushort*)p, v);
+    public static void Store32(byte* p, uint v) => Interlocked.Exchange(ref *(uint*)p, v);
+    public static void Store64(byte* p, ulong v) => Interlocked.Exchange(ref *(ulong*)p, v);
 
     // ---- read-modify-write: each returns the old value ----
 
