@@ -130,7 +130,8 @@ public sealed class Table
     /// <summary>
     /// The entry's type is not the one called: an entry not made yet is made first (a pending one
     /// reads as type 0), then a declared subtype passes and anything else traps. Out of line, so
-    /// that each call_indirect site keeps only the compare of the ids.
+    /// that each call_indirect site keeps only the compare of the ids (inlined, the subtype lookup
+    /// grew a translated Linux kernel's machine code by 5%).
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void NotExactly(uint index, int typeId)

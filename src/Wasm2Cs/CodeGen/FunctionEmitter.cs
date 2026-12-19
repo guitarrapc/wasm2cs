@@ -147,7 +147,7 @@ internal sealed class FunctionEmitter
     public string Emit()
     {
         _ctrls.Add(new Ctrl { Kind = CtrlKind.Func, Height = 0, Results = _type.Results });
-        if (_mod.Options.OutlineThreshold > 0 && _end - _pos > _mod.Options.OutlineThreshold)
+        if (_mod.Options.OutlineThreshold > 0 && _end - _pos > _mod.Options.OutlineThreshold && _mod.Gates.GetValueOrDefault(_funcIndex) != "false")
             _outline = SelectRegions(_mod.Options.OutlineThreshold);
         var r = new WasmReader(_code.AsSpan(0, _end), _pos);
         while (_ctrls.Count > 0) Step(ref r);
@@ -155,6 +155,20 @@ internal sealed class FunctionEmitter
 
         var outSb = new StringBuilder(_sb.Length + 1024);
         string name = _mod.FuncName(_funcIndex);
+        if (_mod.Gates.TryGetValue(_funcIndex, out string? gate))
+        {
+            string trap = "throw W.Unreachable();";
+            if (gate == "false")
+            {
+                // The trap alone: what only the body called or referred to is left out.
+                _sb.Clear().Append("            ").Append(trap).Append('\n');
+                Uses.Clear();
+                Refs.Clear();
+                Method(outSb, name, null);
+            }
+            else Method(outSb, name, "            if (!(" + gate + ")) " + trap + "\n");
+            return Finish(outSb);
+        }
         // A function a dispatch loop starts: the method calls reach takes the entries from the top
         // and hands the others to a copy with every entry (see TranslateOptions.SplitResumeEntries).
         if (_mod.Options.Optimize && _mod.Options.SplitResumeEntries && _regionCount == 0 && !_tailCalls && !_delegateToCaller
