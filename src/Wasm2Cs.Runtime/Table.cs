@@ -96,6 +96,13 @@ public sealed class Table
     private TableEntry[] _entries;
     private object?[] _refs;
     private uint _size;
+    /// <summary>
+    /// Entries an active element segment set without making their references yet
+    /// (<see cref="InitLazy"/>): the function index plus one, 0 for an entry that is what
+    /// <see cref="_refs"/> holds. Null until a segment is lazy.
+    /// </summary>
+    private int[]? _pending;
+    private Func<int, FuncRef>? _resolve;
 
     public Table(uint initial, uint? max, bool isFuncRef = true)
     {
@@ -116,19 +123,31 @@ public sealed class Table
     {
         if (index >= _size) Throw(WasmTrap.UndefinedElement);
         ref var e = ref _entries[index];
-        if (e.TypeId != typeId) NotExactly(e, typeId);
+        if (e.TypeId != typeId) NotExactly(index, typeId);
         return ref e;
     }
 
     /// <summary>
-    /// The entry's type is not the one called: a declared subtype passes, anything else traps. Out of
-    /// line, so that each call_indirect site keeps only the compare of the ids (inlined, the subtype
-    /// lookup grew a translated Linux kernel's machine code by 5%).
+    /// The entry's type is not the one called: an entry not made yet is made first (a pending one
+    /// reads as type 0), then a declared subtype passes and anything else traps. Out of line, so
+    /// that each call_indirect site keeps only the compare of the ids (inlined, the subtype lookup
+    /// grew a translated Linux kernel's machine code by 5%).
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void NotExactly(in TableEntry e, int typeId)
+    private void NotExactly(uint index, int typeId)
     {
-        if (!TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
+        Resolve(index);
+        ref var e = ref _entries[index];
+        if (e.TypeId != typeId && !TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
+    }
+
+    /// <summary>Makes a pending entry's reference (<see cref="InitLazy"/>).</summary>
+    private void Resolve(uint index)
+    {
+        if (_pending is not { } pending || pending[index] == 0) return;
+        int fn = pending[index] - 1;
+        pending[index] = 0;
+        SetEntry(index, _resolve!(fn));
     }
 
     private static void Mismatch(in TableEntry e)
@@ -142,6 +161,7 @@ public sealed class Table
     public object? Get(uint index)
     {
         if (index >= _size) Throw(WasmTrap.TableOutOfBounds);
+        Resolve(index);
         return _refs[index];
     }
 
@@ -152,6 +172,12 @@ public sealed class Table
     }
 
     private void SetUnchecked(uint index, object? value)
+    {
+        if (_pending != null) _pending[index] = 0;
+        SetEntry(index, value);
+    }
+
+    private void SetEntry(uint index, object? value)
     {
         _refs[index] = value;
         if (value is FuncRef f)
@@ -168,6 +194,7 @@ public sealed class Table
         if (n > Max || n > int.MaxValue / 2) return -1;
         Array.Resize(ref _entries, (int)n);
         Array.Resize(ref _refs, (int)n);
+        if (_pending != null) Array.Resize(ref _pending, (int)n);
         _size = (uint)n;
         for (uint i = old; i < n; i++) SetUnchecked(i, init);
         return (int)old;
@@ -183,9 +210,37 @@ public sealed class Table
     {
         if ((ulong)dst + n > dstT._size || (ulong)src + n > srcT._size) Throw(WasmTrap.TableOutOfBounds);
         if (n == 0) return;
+        for (uint i = 0; i < n; i++) srcT.Resolve(src + i);
         var tmp = new object?[n];
         Array.Copy(srcT._refs, src, tmp, 0, n);
         for (uint i = 0; i < n; i++) dstT.SetUnchecked(dst + i, tmp[i]);
+    }
+
+    /// <summary>
+    /// An active element segment of functions, as <see cref="W.TableInitActive"/> sets one, with
+    /// each entry's reference made by <paramref name="resolve"/> only when it is first called or
+    /// read: a module's constructor need not make thousands of them (a Linux kernel's table has
+    /// some 9,000), and under the JIT the methods that make them are compiled only for the
+    /// functions that are called indirectly. <paramref name="functions"/> holds function indices,
+    /// -1 for null.
+    /// </summary>
+    public void InitLazy(uint dst, ReadOnlySpan<int> functions, Func<int, FuncRef> resolve)
+    {
+        if ((ulong)dst + (ulong)functions.Length > _size) Throw(WasmTrap.TableOutOfBounds);
+        if (_resolve != null && !_resolve.Equals(resolve))
+        {
+            // A table shared between modules: entries still pending name functions of the module that wrote them, so
+            // they are made now, before the resolver changes to this module's.
+            for (uint i = 0; i < _pending!.Length; i++) Resolve(i);
+        }
+        _resolve = resolve;
+        _pending ??= new int[_entries.Length];
+        for (int i = 0; i < functions.Length; i++)
+        {
+            uint at = dst + (uint)i;
+            SetEntry(at, null);
+            _pending[at] = functions[i] < 0 ? 0 : functions[i] + 1;
+        }
     }
 
     /// <summary>table.init: copies <paramref name="n"/> items of <paramref name="items"/> from <paramref name="src"/>.</summary>
