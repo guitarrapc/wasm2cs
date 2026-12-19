@@ -27,6 +27,44 @@ public sealed unsafe class AtomicsTests
         Assert.Equal(0, result);
     }
 
+    [Fact]
+    public void AtomicStoresAreNotReorderedWithLaterAtomicLoads()
+    {
+        // Store buffering: each thread stores to its own word, then loads the other's. With
+        // sequentially consistent atomics (Wasm's) one of them sees the other's store; a store that
+        // waits in the store buffer past the load (x64, Volatile.Write) lets both read 0.
+        if (Environment.ProcessorCount < 2) return;
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* x = mem.Base + 64, y = mem.Base + 128;
+        const int Rounds = 200_000;
+        int both = 0, round = 0;
+        uint r1 = 0, r2 = 0;
+        using var go1 = new Barrier(2);
+        var t = new Thread(() =>
+        {
+            for (int i = 0; i < Rounds; i++)
+            {
+                go1.SignalAndWait();
+                Atomics.Store32(y, 1);
+                r2 = Atomics.Load32(x);
+                go1.SignalAndWait();
+            }
+        });
+        t.Start();
+        for (; round < Rounds; round++)
+        {
+            Atomics.Store32(x, 0);
+            Atomics.Store32(y, 0);
+            go1.SignalAndWait();
+            Atomics.Store32(x, 1);
+            r1 = Atomics.Load32(y);
+            go1.SignalAndWait();
+            if (r1 == 0 && r2 == 0) both++;
+        }
+        t.Join();
+        Assert.Equal(0, both);
+    }
+
     private sealed class Recorder : IThreadScheduler
     {
         public readonly List<string> Calls = [];
