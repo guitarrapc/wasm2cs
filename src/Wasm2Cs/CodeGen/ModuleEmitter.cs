@@ -928,6 +928,10 @@ public sealed class ModuleEmitter
             string items = ElemItems(e);
             switch (e.Mode)
             {
+                case SegmentMode.Active when e.FuncIndices is { Length: > 0 }:
+                    // Functions: each entry's reference is made when it is first called or read.
+                    sb.Append($"        Tab{e.Table}.InitLazy(unchecked((uint)({ConstExprCs(e.Offset!, ValType.I32)})), {FuncIndexList(e.FuncIndices)}, Ref);\n");
+                    break;
                 case SegmentMode.Active:
                     sb.Append($"        W.TableInitActive(Tab{e.Table}, unchecked((uint)({ConstExprCs(e.Offset!, ValType.I32)})), {items});\n");
                     break;
@@ -1376,15 +1380,21 @@ public sealed class ModuleEmitter
         if (e.FuncIndices != null)
         {
             if (e.FuncIndices.Length == 0) return "Array.Empty<object?>()";
-            var sb = new StringBuilder("Refs([");
-            for (int i = 0; i < e.FuncIndices.Length; i++)
-            {
-                if (i > 0) sb.Append(i % 16 == 0 ? ",\n            " : ", ");
-                sb.Append(e.FuncIndices[i].ToString(CultureInfo.InvariantCulture));
-            }
-            return sb.Append("])").ToString();
+            return "Refs(" + FuncIndexList(e.FuncIndices) + ")";
         }
         return "new object?[] { " + string.Join(", ", e.Exprs!.Select(x => ConstExprCs(x, e.ElemType))) + " }";
+    }
+
+    /// <summary>A collection expression of function indices: constant data, a span over the assembly's image.</summary>
+    private static string FuncIndexList(int[] indices)
+    {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < indices.Length; i++)
+        {
+            if (i > 0) sb.Append(i % 16 == 0 ? ",\n            " : ", ");
+            sb.Append(indices[i].ToString(CultureInfo.InvariantCulture));
+        }
+        return sb.Append(']').ToString();
     }
 
     private readonly HashSet<string> _props = new(StringComparer.Ordinal);
