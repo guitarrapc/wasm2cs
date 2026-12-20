@@ -96,4 +96,54 @@ public sealed unsafe class MemoryImageTests
         Assert.Throws<NullReferenceException>(() => child.Base[LinearMemory.PageSize + 1] = 1);
         Assert.True(GuardTraps.Take());
     }
+
+    [Fact]
+    public void AnImageOfContentTheCallerWrites()
+    {
+        using var image = MemoryImage.FromContent(40, w =>
+        {
+            w.Write(10, "abc"u8);
+            w.Write(LinearMemory.PageSize * 20 + 3, new MemoryStream([1, 2, 3, 4]));
+            w.Write(LinearMemory.PageSize * 40 - 1, [7]);
+            Assert.Throws<ArgumentOutOfRangeException>(() => w.Write(LinearMemory.PageSize * 40 - 1, [1, 2]));
+        }, maxPages: 64, guarded: GuardTraps.Available);
+        Assert.Equal(40UL, image.Pages);
+        Assert.Equal(64UL, image.MaxPages);
+        using var a = image.NewMemory();
+        using var b = image.NewMemory();
+        Assert.Equal(40UL, a.Pages);
+        Assert.Equal((byte)'b', a.Base[11]);
+        Assert.Equal(3, a.Base[LinearMemory.PageSize * 20 + 5]);
+        Assert.Equal(7, a.Base[LinearMemory.PageSize * 40 - 1]);
+        Assert.Equal(0, a.Base[LinearMemory.PageSize * 10]);
+        Assert.Equal(0, a.Base[0]);
+        // Private to each memory, written parts and zeros alike.
+        a.Base[11] = 0;
+        a.Base[LinearMemory.PageSize * 10] = 5;
+        Assert.Equal((byte)'b', b.Base[11]);
+        Assert.Equal(0, b.Base[LinearMemory.PageSize * 10]);
+        // A fork keeps all of it.
+        using var f = a.Fork();
+        Assert.Equal(5, f.Base[LinearMemory.PageSize * 10]);
+        Assert.Equal(3, f.Base[LinearMemory.PageSize * 20 + 5]);
+        Assert.Equal(1L * 40, f.Grow(1));
+    }
+
+    [Fact]
+    public void AnImageWrittenInTooManyPlacesIsRefused()
+    {
+        if (!OperatingSystem.IsLinux()) return; // elsewhere the image is a copy, with no mappings
+        // 17 single bytes 16 pages apart: the gaps are far larger than a quarter of what was written.
+        Assert.Throws<NotSupportedException>(() => MemoryImage.FromContent(17 * 16, w =>
+        {
+            for (ulong i = 0; i < 17; i++) w.Write(i * 16 * LinearMemory.PageSize, [1]);
+        }));
+        // The same number of places close together are joined.
+        using var image = MemoryImage.FromContent(1, w =>
+        {
+            for (ulong i = 0; i < 17; i++) w.Write(i * 3000, [(byte)(i + 1)]);
+        });
+        using var m = image.NewMemory();
+        for (ulong i = 0; i < 17; i++) Assert.Equal((byte)(i + 1), m.Base[i * 3000]);
+    }
 }

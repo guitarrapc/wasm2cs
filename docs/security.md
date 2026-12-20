@@ -52,7 +52,11 @@ code instead, in three layers.
   host has no room for the reservation and needs it too.
 - **memory64**: a 64-bit address can jump over any guard, so each access
   compares its address once with the memory's reservation limit
-  (`LinearMemory.Limit`, at most 64 GiB by default). A 4 GiB + 64 KiB
+  (`LinearMemory.Limit`, at most 64 GiB by default). The limit is each
+  instance's own: a memory the module defines reserves
+  `Imports.MemoryReservePages` pages when the host sets it, and an
+  imported one what the host made it with, so an instance that needs
+  little memory reserves little address space. A 4 GiB + 64 KiB
   guard after the reservation covers the offset and width; an offset
   larger than that gets an exact check (`W.Ea64G`). With
   `--bounds-checks`, every access is checked against the current size

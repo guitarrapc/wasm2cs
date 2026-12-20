@@ -302,7 +302,11 @@ descriptor, the requests fail with `ENOTTY`.
   embedder stops the guest.
 - memory64 guests: every function has a `*64` form taking its arguments
   as i64, with pointers and sizes of 8 bytes; `--wasi` binds such
-  imports to it.
+  imports to it. A memory64 guest whose imports keep the wasm32
+  signatures (its own code speaks the wasm32 ABI over a 64-bit memory)
+  gets the wasm32 forms instead, with wasm32 record layouts; so does
+  `thread-spawn` with an i32 start argument. Each import is bound by its
+  own signature.
 
 How each function compares with wasm2go's is in
 [comparison/wasm2go-wasm2cs-wasi.md](comparison/wasm2go-wasm2cs-wasi.md).

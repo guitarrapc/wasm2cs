@@ -76,12 +76,12 @@ it with the other wasm-to-Go translator.
 | SIMD | ✅ | ✅ |
 | Exception handling | legacy `try`/`catch` | ✅ legacy and `try_table`/`exnref` |
 | Threads and atomics | ✅ | ✅ |
-| memory64 | ✅ | ✅ one compare with the reservation's limit; the guard covers offset and width |
+| memory64 | ✅ | ✅ one compare with each instance's reservation limit; the guard covers offset and width |
 | Multi-value, multi-memory, reference types, function references, GC, tail calls, extended const | ❌ | ✅ |
 | Official spec test suite | ❌ hand-written fixtures | ✅ |
 | Library API | ✅ `transpile` package | ✅ `Translator` |
 
-As of December 2026 (goccy/wasm2go 540e546). Every row, with notes, is in
+As of December 2026 (goccy/wasm2go v0.8.0). Every row, with notes, is in
 [docs/comparison](docs/comparison/README.md).
 
 ## Install

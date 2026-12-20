@@ -10,6 +10,7 @@ Tables comparing the WASI implementations (the `WasiStubs` wasm2go writes with t
 | `wasi.thread-spawn` | wasi-threads, used by the pthreads of `wasm32-wasip1-threads` | ✅ goroutines | ✅ .NET threads |
 | `wasip1_posix_extension` | wasm2go's own POSIX extension ABI (84 functions, 9 of which can also be imported from `wasi_snapshot_preview1`); used only by guests whose libc is built for it | ✅ | ✅ all 84 functions (see "POSIX extension" below); `--wasi` writes `WasiPosixImports` |
 | memory64 guests | WASI with every argument widened to i64 (the `*64` form of each function); pointers and `__wasi_size_t` are 8 bytes | ✅ | ✅ the `*64` forms such as `fd_write64`; an iovec is 16 bytes, and a prestat's name length starts at byte 8 |
+| memory64 guests with the wasm32 ABI | imports that keep preview1's wasm32 signatures over a 64-bit memory | ✅ (the module's imports all bound to the wasm32 forms) | ✅ (each import bound by its own signature; `thread-spawn` with an i32 start argument too) |
 
 ## preview1 functions
 

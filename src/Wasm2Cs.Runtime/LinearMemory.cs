@@ -145,6 +145,38 @@ public sealed unsafe class LinearMemory : IDisposable
         return image.NewMemory(MaxPages, reservePages ?? (_reserved / PageSize));
     }
 
+    /// <summary>
+    /// Whether the memory was mapped from a <see cref="MemoryImage"/>: pages given back to the
+    /// operating system read the image's contents again, not zeros.
+    /// </summary>
+    internal bool FromImage { get; set; }
+
+    /// <summary>The least zero fill that <see cref="Zero"/> gives back to the operating system
+    /// instead of writing: below it the system call and the faults that bring the pages back cost
+    /// more than the writes they save.</summary>
+    internal const ulong FreshPagesMin = 1UL << 20;
+
+    /// <summary>
+    /// Writes zeros over [<paramref name="addr"/>, <paramref name="addr"/> + <paramref name="length"/>),
+    /// a range the caller checked. Writing a zero still gives a page memory of its own, so a large
+    /// fill (<see cref="FreshPagesMin"/> or more) over a private memory the runtime mapped
+    /// anonymously gives the whole pages it spans back instead: they read as zeros and take no
+    /// memory until the guest touches them again (a start function that zeroes a large bss then
+    /// costs nothing). Only the partial pages at either end are written. A shared memory is always
+    /// written (the other threads use its pages meanwhile), and so is one mapped from an image.
+    /// </summary>
+    internal void Zero(ulong addr, ulong length)
+    {
+        byte* p = _base + addr;
+        if (length >= FreshPagesMin && !Shared && !FromImage && Native.ZeroPages(p, length, out ulong lo, out ulong hi))
+        {
+            NativeMemory.Clear(p, (nuint)lo);
+            NativeMemory.Clear(p + hi, (nuint)(length - hi));
+            return;
+        }
+        NativeMemory.Clear(p, (nuint)length);
+    }
+
     /// <summary>The memory as a span; valid until the memory grows.</summary>
     public Span<byte> Span => new(_base, checked((int)Math.Min(Size, int.MaxValue)));
 
@@ -255,6 +287,38 @@ public sealed unsafe class LinearMemory : IDisposable
                 if (mmap(p, (nuint)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (void*)-1)
                     throw new OutOfMemoryException("cannot map over discarded linear memory");
             }
+        }
+
+        /// <summary>
+        /// Replaces the whole host pages of [p, p + length) with fresh zero pages; [lo, hi) is the
+        /// part it replaced, relative to p. False, with nothing changed, when the range spans no
+        /// whole page, the platform has no such call here or it fails. Linux: madvise(MADV_DONTNEED),
+        /// which zeroes private anonymous memory and changes nothing when it fails. macOS: its
+        /// MADV_DONTNEED keeps the contents, so fresh pages are mapped over them (MAP_FIXED), which
+        /// leaves the old ones in place when it fails.
+        /// </summary>
+        public static bool ZeroPages(byte* p, ulong length, out ulong lo, out ulong hi)
+        {
+            lo = hi = 0;
+            if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return false;
+            ulong page = (ulong)Environment.SystemPageSize;
+            ulong start = (ulong)p;
+            lo = (start + page - 1) / page * page - start;
+            hi = (start + length) / page * page - start;
+            if (hi <= lo) { lo = hi = 0; return false; }
+            bool ok;
+            if (OperatingSystem.IsLinux())
+            {
+                const int MADV_DONTNEED = 4;
+                ok = madvise(p + lo, (nuint)(hi - lo), MADV_DONTNEED) == 0;
+            }
+            else
+            {
+                const int MAP_FIXED = 0x10;
+                ok = mmap(p + lo, (nuint)(hi - lo), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void*)-1;
+            }
+            if (!ok) lo = hi = 0;
+            return ok;
         }
 
         [DllImport("libc", SetLastError = true)]
