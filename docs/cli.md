@@ -35,6 +35,12 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | `--outer-loop-steps <f,...>` | With `--step-budget` (or `--interrupt-checks`), count no step (or check) in the loops of these functions that are nested in another of their loops: for functions whose inner loops always end, such as an interpreter's loop over the instructions of a block inside its loop over blocks. See [Security model](security.md#cpu-limits). |
 | `--wasi` | Also write `{Class}.Wasi.cs`: `{Class}.WasiImports` for `wasi_snapshot_preview1`, `{Class}.WasiPosixImports` for wasm2go's POSIX extension and `{Class}.WasiThreadsImports` for wasi-threads, all implemented by `Wasm2Cs.Wasi`. See [WASI runtime](wasi.md). |
 
+There is no flag for a memory64 module's limit, as wasm2go's
+`-memory64-max` and `-memory64-instance-limit`: each instance compares
+its memory64 accesses with its own memory's reservation, which the host
+sets (`Imports.MemoryReservePages`, 64 GiB at most by default). See
+[Security model](security.md#memory-confinement).
+
 ## Code generation
 
 | Flag | Description |

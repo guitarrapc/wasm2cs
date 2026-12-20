@@ -46,6 +46,35 @@ The memory must be one the host passes in (an imported memory), so
 that it can come from the image. A memory the module defines itself is
 always made fresh by the constructor.
 
+## An image of a memory you write
+
+`MemoryImage.FromContent(pages, write)` makes an image of a memory whose
+contents the host writes itself, such as one an instance saved to a
+file earlier; the host keeps the globals that go with it (`SaveGlobals`).
+`write` receives a `MemoryImageWriter`: `Write(offset, bytes)` or
+`Write(offset, stream)`; what it does not write reads as zeros.
+
+```csharp
+using var image = MemoryImage.FromContent(pages, w =>
+{
+    foreach (var (offset, bytes) in savedRanges) w.Write(offset, bytes);
+}, maxPages, guarded: true);
+var m = new MyApp.Wasm.Module(new() { Env_Memory = image.NewMemory() }, InstanceInit.Resume);
+m.RestoreGlobals(globals);
+```
+
+On Linux the bytes go to the image's memfd with `pwrite`, not through a
+mapping, so a system without room for them is an `IOException`, not a
+fault. A new memory maps the memfd only over the host pages that were
+written and takes the rest from anonymous memory: the holes of the file
+never take memory of their own when an instance reads them. The
+smallest gaps between written parts are joined with zeros, up to a
+quarter of what was written; a memory still written in more than
+`MemoryImage.MaxRanges` (16) places apart is refused
+(`NotSupportedException`), since each part is a mapping of its own in
+every memory (Linux allows 65530 a process by default). Elsewhere the
+image is a copy, as for `Capture`.
+
 ## Forking an instance
 
 | API | Does |
@@ -63,8 +92,9 @@ Measured on linux-x64: capturing a 256 MiB memory with 64 MiB written
 takes 55 ms; then 100 memories from the image take 1.1 ms in all,
 against 4.2 s to copy the 64 MiB into 100 fresh memories.
 
-WASI's `proc_fork` and the POSIX extension's `fork` are not wired to
-this yet.
+The POSIX extension's `fork` (`WasiConfig.AllowFork`) forks the
+instance this way: the child is a new instance on `Fork()`s of its
+memories.
 
 ## Giving pages back
 
@@ -75,6 +105,15 @@ take memory again once written. It is `madvise(MADV_DONTNEED)` on Linux
 (where pages of a memory made from a `MemoryImage` read the image's
 contents again instead), fresh zero pages mapped over the range on macOS,
 and a decommit and commit on Windows.
+
+`memory.fill` with zero does the same by itself for a fill of 1 MiB or
+more over a memory that is not shared and was not made from an image,
+on Linux and macOS: the whole pages it spans are given back instead of
+written, and only the partial pages at either end are written. Writing
+a zero would give each page memory of its own; a start function that
+clears a large bss now costs nothing. A shared memory is always written
+(its other threads use the pages meanwhile), and so is a memory from an
+image, whose discarded pages would read the image again.
 
 ## Platforms
 
