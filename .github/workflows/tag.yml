@@ -1,7 +1,8 @@
 name: tag
 
 # Tags main v<Version> (Directory.Build.props) and publishes a GitHub release when that tag
-# does not exist yet, so merging a version bump is the release (docs/releasing.md).
+# does not exist yet, so merging a version bump is the release (docs/releasing.md). It also tags
+# the past releases of scripts/release-history.txt that have no tag yet.
 # It uses no actions (its actions.lock entry is empty); the checkout is plain git.
 
 on:
@@ -13,6 +14,7 @@ on:
       - Directory.Build.props
       - .github/workflows/tag.yml
       - scripts/release-tag.sh
+      - scripts/release-history.txt
 
 permissions:
   contents: read

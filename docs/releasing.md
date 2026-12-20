@@ -1,7 +1,7 @@
 # Releasing
 
 wasm2cs is not published as a NuGet package. Its releases are git tags
-(`v0.1.0`, `v0.2.0`, ...) with a GitHub release each, and the projects that
+(`v0.1.0` ... `v0.21.0`, ...) with a GitHub release each, and the projects that
 build on it pin a tag: [linuxwasm2cs](https://github.com/guitarrapc/linuxwasm2cs)
 points its `external/wasm2cs` submodule at one, the way a Go module requires a
 tagged version of [wasm2go](https://github.com/goccy/wasm2go).
@@ -25,13 +25,23 @@ version.
 To see what a push would do: `GITHUB_REPOSITORY=guitarrapc/wasm2cs scripts/release-tag.sh --dry-run`
 (needs `gh` signed in).
 
+## Past releases
+
+wasm2cs had no tags until v0.21.0. The releases before it were tagged after
+the fact: `scripts/release-history.txt` lists them, one per wasm2cs commit a
+linuxwasm2cs release translated its kernel with (v0.1.0 for linuxwasm2cs
+v0.1.0, ..., v0.21.0 for linuxwasm2cs v0.19.0; two linuxwasm2cs releases that
+kept the same commit share one). `scripts/release-tag.sh` tags each listed
+release that has no tag yet, so the list only ever grows by mistake: new
+releases come from `<Version>`.
+
 ## Moving a consumer to a release
 
 In linuxwasm2cs:
 
 ```sh
 git -C external/wasm2cs fetch --tags origin
-git -C external/wasm2cs checkout v0.2.0
+git -C external/wasm2cs checkout v0.22.0
 git add external/wasm2cs
 ```
 
