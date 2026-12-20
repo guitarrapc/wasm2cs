@@ -253,4 +253,71 @@ public sealed unsafe class AtomicsTests
         Assert.Equal(40_000u, Atomics.Load32(p32));
         Assert.Equal((byte)(40_000 % 256), Atomics.Load8(p8));
     }
+
+    [Fact]
+    public void LaneReadModifyWritesReturnTheOldValueAndLeaveTheNeighboursAlone()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* w = mem.Base;
+        (string Name, Func<ulong, ulong, ulong> Op)[] ops =
+        [
+            ("add", (a, b) => a + b), ("sub", (a, b) => a - b), ("and", (a, b) => a & b),
+            ("or", (a, b) => a | b), ("xor", (a, b) => a ^ b), ("xchg", (_, b) => b),
+        ];
+        const ulong Fill = 0xA5C3_96E1_7B2D_F048;
+        foreach (var (name, op) in ops)
+        {
+            for (int lane = 0; lane < 8; lane++)
+            {
+                *(ulong*)w = Fill;
+                byte old8 = w[lane], v8 = (byte)(0x9D + lane);
+                byte r8 = name switch
+                {
+                    "add" => Atomics.Add8(w + lane, v8), "sub" => Atomics.Sub8(w + lane, v8),
+                    "and" => Atomics.And8(w + lane, v8), "or" => Atomics.Or8(w + lane, v8),
+                    "xor" => Atomics.Xor8(w + lane, v8), _ => Atomics.Xchg8(w + lane, v8),
+                };
+                Assert.Equal(old8, r8);
+                ulong want = Fill & ~(0xFFUL << (lane * 8)) | (op(old8, v8) & 0xFF) << (lane * 8);
+                Assert.Equal(want, *(ulong*)w);
+            }
+            for (int lane = 0; lane < 8; lane += 2)
+            {
+                *(ulong*)w = Fill;
+                ushort old16 = *(ushort*)(w + lane), v16 = (ushort)(0xE00F + lane);
+                ushort r16 = name switch
+                {
+                    "add" => Atomics.Add16(w + lane, v16), "sub" => Atomics.Sub16(w + lane, v16),
+                    "and" => Atomics.And16(w + lane, v16), "or" => Atomics.Or16(w + lane, v16),
+                    "xor" => Atomics.Xor16(w + lane, v16), _ => Atomics.Xchg16(w + lane, v16),
+                };
+                Assert.Equal(old16, r16);
+                ulong want = Fill & ~(0xFFFFUL << (lane * 8)) | (op(old16, v16) & 0xFFFF) << (lane * 8);
+                Assert.Equal(want, *(ulong*)w);
+            }
+        }
+    }
+
+    [Fact]
+    public void LaneCountersSharingAWordAreAtomic()
+    {
+        using var mem = new LinearMemory(1, 1, shared: true);
+        byte* w = mem.Base;
+        // Each thread works on its own lanes of the same word, so a lane loop that wrote the whole word would lose updates.
+        Parallel.For(0, 4, t =>
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                Atomics.Add8(w + t, 1);
+                Atomics.Sub16(w + 8 + t * 2, 1);
+                Atomics.Xor8(w + 4 + t, 0xFF);
+            }
+        });
+        for (int t = 0; t < 4; t++)
+        {
+            Assert.Equal((byte)(20_000 % 256), w[t]);
+            Assert.Equal(unchecked((ushort)-20_000), *(ushort*)(w + 8 + t * 2));
+            Assert.Equal(0, w[4 + t]);
+        }
+    }
 }
