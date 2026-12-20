@@ -801,6 +801,17 @@ public sealed class ModuleEmitter
                     }
             }
         }
+        if (m.Memories.Count > 0)
+        {
+            _reserveProp = UniqueProp("MemoryReservePages");
+            sb.Append("\n        /// <summary>\n");
+            sb.Append("        /// Pages of address space each memory the module defines reserves (null: <see cref=\"LinearMemory\"/>'s\n");
+            sb.Append("        /// default); the memory never grows past them. A memory64 memory's accesses are compared with its\n");
+            sb.Append("        /// reservation, so this is each instance's own limit: an instance that needs little memory reserves\n");
+            sb.Append("        /// little address space.\n");
+            sb.Append("        /// </summary>\n");
+            sb.Append($"        public ulong? {_reserveProp} {{ get; init; }}\n");
+        }
         if (CanFork)
         {
             // The imports of a fork (proc_fork): the WASI bindings of the child's process, its
@@ -820,6 +831,7 @@ public sealed class ModuleEmitter
             }
             foreach (var (imp, p, _) in otherImports)
                 sb.Append(imp.Kind == ExternalKind.Memory ? $"            {p} = {p}?.Fork(),\n" : $"            {p} = {p},\n");
+            if (_reserveProp != null) sb.Append($"            {_reserveProp} = {_reserveProp},\n");
             sb.Append("        };\n");
         }
         sb.Append("    }\n\n");
@@ -912,7 +924,7 @@ public sealed class ModuleEmitter
             int memIdx = m.ImportedMemoryCount + i;
             string share = Options.Wasi && l.Shared ? $"shareMemoriesOf?.Mem{memIdx} ?? " : "";
             if (CanFork) share = $"forkOf?.Mem{memIdx}.Fork() ?? " + share;
-            sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
+            sb.Append($"        Mem{memIdx} = {share}new LinearMemory({l.Min}UL, {(l.Max.HasValue ? l.Max + "UL" : "null")}, reservePages: imports.{_reserveProp}, guarded: {(!Options.BoundsChecks).ToString().ToLowerInvariant()}, shared: {l.Shared.ToString().ToLowerInvariant()}{(l.Is64 ? ", is64: true" : "")});\n");
         }
         for (int i = m.ImportedTagCount; i < m.TotalTagCount; i++)
             sb.Append($"        Tag{i} = new Tag({TypeIdField(m.TagTypeOf(i))});\n");
@@ -1412,6 +1424,9 @@ public sealed class ModuleEmitter
     }
 
     private readonly HashSet<string> _props = new(StringComparer.Ordinal);
+
+    /// <summary>The <c>Imports</c> property with the reservation of the memories the module defines.</summary>
+    private string? _reserveProp;
 
     private string UniqueProp(string name)
     {

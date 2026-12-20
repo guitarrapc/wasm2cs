@@ -222,7 +222,8 @@ public static unsafe class W
     public static void Fill(LinearMemory mem, ulong dst, int value, ulong n)
     {
         if (!InBounds(dst, n, mem.Size)) Trap(WasmTrap.MemoryOutOfBounds);
-        NativeMemory.Fill(mem.Base + dst, (nuint)n, (byte)value);
+        if ((byte)value == 0) mem.Zero(dst, n);
+        else NativeMemory.Fill(mem.Base + dst, (nuint)n, (byte)value);
     }
 
     public static void Copy(LinearMemory dstMem, ulong dst, LinearMemory srcMem, ulong src, ulong n)
