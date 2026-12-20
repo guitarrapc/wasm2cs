@@ -50,13 +50,28 @@ make_release() {
 	tags=$(printf '%s\n%s\n' "$tags" "$tag")
 }
 
+current=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' "$root/Directory.Build.props" | head -n 1)
+
 # Past releases.
 while read -r version sha note; do
 	case "$version" in '' | '#'*) continue ;; esac
 	printf '%s' "$version" | grep -Eq "$semver" || { echo "release-tag: release-history.txt: '$version' is not a semantic version" >&2; exit 1; }
-	has_tag "v$version" && continue
+	notes="Tagged after the fact: the wasm2cs commit that ${note:-a past release} translated its kernel with."
+	if has_tag "v$version"; then
+		# GITHUB_TOKEN cannot create a tag on a commit whose workflows differ from main's (that
+		# needs the workflows permission), so past tags are pushed by a person; give each its release.
+		if ! gh release view "v$version" --repo "$repo" >/dev/null 2>&1 </dev/null; then
+			if [ -n "$dry_run" ]; then
+				echo "release-tag: would publish the release of the existing tag v$version"
+			else
+				gh release create "v$version" --repo "$repo" --verify-tag --title "v$version" --notes "$notes" "--latest=$([ "$version" = "$current" ] && echo true || echo false)" >/dev/null </dev/null
+				echo "release-tag: published the release of the existing tag v$version"
+			fi
+		fi
+		continue
+	fi
 	gh api "repos/$repo/commits/$sha" --jq .sha >/dev/null </dev/null
-	make_release "v$version" "$sha" "Tagged after the fact: the wasm2cs commit that ${note:-a past release} translated its kernel with."
+	make_release "v$version" "$sha" "$notes"
 done < "$root/scripts/release-history.txt"
 
 # The current version.
