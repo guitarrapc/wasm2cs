@@ -92,7 +92,8 @@ public sealed class CsOverrideFunction
 public sealed class CsOverrideBody
 {
     /// <summary>
-    /// One of <c>avx512</c>, <c>avx2</c>, <c>sse4</c> (x64), <c>dotprod</c>, <c>neon</c> (arm64),
+    /// One of <c>avx512</c>, <c>avx2</c>, <c>sse42</c>, <c>sse4</c> (x64), <c>dotprod</c>, <c>crc32</c>,
+    /// <c>neon</c> (arm64),
     /// <c>vector256</c>, <c>vector128</c> (hardware-accelerated portable vectors) or <c>any</c>
     /// (always: the translated body is then never called).
     /// </summary>
@@ -113,8 +114,10 @@ internal static class CsOverrides
     [
         ("avx512", "System.Runtime.Intrinsics.X86.Avx512BW.IsSupported"),
         ("avx2", "System.Runtime.Intrinsics.X86.Avx2.IsSupported"),
+        ("sse42", "System.Runtime.Intrinsics.X86.Sse42.X64.IsSupported"),
         ("sse4", "System.Runtime.Intrinsics.X86.Sse41.IsSupported"),
         ("dotprod", "System.Runtime.Intrinsics.Arm.Dp.IsSupported"),
+        ("crc32", "System.Runtime.Intrinsics.Arm.Crc32.Arm64.IsSupported"),
         ("neon", "System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported"),
         ("vector256", "System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated"),
         ("vector128", "System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated"),

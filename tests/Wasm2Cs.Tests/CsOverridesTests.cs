@@ -119,7 +119,7 @@ public sealed class CsOverridesTests
     public void EveryFeatureCompiles()
     {
         // The first feature this CPU has runs; without any, the translated body.
-        var (_, inst) = Build(Manifest([.. ((string[])["avx512", "avx2", "sse4", "dotprod", "neon", "vector256", "vector128"]).Select(f => (f, "return l1 + 1;"))]));
+        var (_, inst) = Build(Manifest([.. ((string[])["avx512", "avx2", "sse42", "sse4", "dotprod", "crc32", "neon", "vector256", "vector128"]).Select(f => (f, "return l1 + 1;"))]));
         Assert.Equal(5, Call(inst, "sum", 0, 4));
     }
 
