@@ -35,6 +35,13 @@ kept the same commit share one). `scripts/release-tag.sh` tags each listed
 release that has no tag yet, so the list only ever grows by mistake: new
 releases come from `<Version>`.
 
+GitHub's workflow token cannot create a tag on a commit whose
+`.github/workflows` differ from main's (that takes the `workflows`
+permission), so the past tags were pushed from a clone
+(`git tag v<version> <commit>` for each line, then `git push origin --tags`);
+`release-tag.sh` then publishes the missing GitHub releases of tags that
+exist.
+
 ## Moving a consumer to a release
 
 In linuxwasm2cs:
