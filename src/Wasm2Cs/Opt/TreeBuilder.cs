@@ -393,8 +393,8 @@ internal sealed class TreeBuilder
             case 12: r.ReadU32(); r.ReadU32(); Push(Other(start, ref r, 3, null)); break;
             case 13: r.ReadU32(); Push(Other(start, ref r, 0, null)); break;
             case 14: r.ReadU32(); r.ReadU32(); Push(Other(start, ref r, 3, null)); break;
-            case 15: r.ReadU32(); Push(Other(start, ref r, 2, ValType.I32)); break;
-            case 16: r.ReadU32(); Push(Other(start, ref r, 0, ValType.I32)); break;
+            case 15: { int t = (int)r.ReadU32(); Push(Other(start, ref r, 2, _m.TableTypeOf(t).Limits.Is64 ? ValType.I64 : ValType.I32)); break; }
+            case 16: { int t = (int)r.ReadU32(); Push(Other(start, ref r, 0, _m.TableTypeOf(t).Limits.Is64 ? ValType.I64 : ValType.I32)); break; }
             case 17: r.ReadU32(); Push(Other(start, ref r, 3, null)); break;
             default: throw new UnsupportedException($"opcode 0xfc {sub}");
         }

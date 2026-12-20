@@ -17,6 +17,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | several tables | ❌ | ✅ | wasm2go has table 0 only |
 | multi-memory | ❌ | ✅ | wasm2cs passes the 48 multi-memory spec tests |
 | memory64 | ✅ | ✅ | Both: one compare with a limit, the guard covering offset and width, left out where an earlier compare of the same address covers it. The 8 spec tests pass, guarded and with `--bounds-checks` |
+| table64 (i64-indexed tables, memory64 proposal) | ✅ (a wasm64 Linux kernel, linux-wasm v0.3.0) | ✅ | `call_indirect`, `table.get`/`set` compare the 64-bit index with the size; the bulk operations and `table.grow` turn a value past 32 bits into one that traps or fails. The 10 wasm-3.0 table scripts and a script of indices past 32 bits pass |
 | fixed-width SIMD (v128) | ✅ | ✅ | wasm2cs uses `Vector128<byte>`. The 58 SIMD spec tests pass. Neither supports relaxed SIMD |
 | threads / atomics / shared memory | ✅ | ✅ | wasm2go runs wasi-threads on goroutines. wasm2cs provides the atomic instructions and wait/notify, and runs wasi-threads on .NET threads with `--wasi` and `Wasm2Cs.Wasi.WasiThreads`. The 4 threads spec tests pass |
 | exception handling (legacy proposal: try/catch) | ✅ | ✅ | `try`/`catch`/`catch_all`/`rethrow`/`delegate`. wasm2cs passes the spec tests (4 legacy) |
@@ -72,7 +73,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 
 | Item | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Official spec tests | ❌ (about 119 hand-written WAT fixtures) | ✅ all of WebAssembly 2.0 (`wg-2.0`, 90 scripts) and SIMD (58), and the proposals (multi-memory 48, memory64 8, tail-call 2, threads 4, exception handling 12, extended const 3, function references 26, GC 48) pass. The same tests run on the outlined translation (with `--ordered-memory`) and on guarded memories without bounds checks too; the SIMD ones also with hardware intrinsics turned off (the portable fallbacks) |
+| Official spec tests | ❌ (about 119 hand-written WAT fixtures) | ✅ all of WebAssembly 2.0 (`wg-2.0`, 90 scripts) and SIMD (58), and the proposals (multi-memory 48, memory64 8, table64 11, tail-call 2, threads 4, exception handling 12, extended const 3, function references 26, GC 48) pass. The same tests run on the outlined translation (with `--ordered-memory`) and on guarded memories without bounds checks too; the SIMD ones also with hardware intrinsics turned off (the portable fallbacks) |
 | Go programs (`GOOS=wasip1`) | ❌ a Go 1.24 program stops translation (`ssa: function 82: br_if 3: out of range`, wasm2go 540e546) | ✅ `scripts/go-smoke.sh` runs a Go program (sort, JSON, flate, maps, goroutines, stack growth, panics, math/big, regexp) in CI and compares its output with native Go's, with default options and with bounds checks, step budget and outlining |
 | Rust programs (`wasm32-wasip1`) | ― | ✅ `scripts/rust-smoke.sh` runs a Rust program in CI the same way (default options; bounds checks, step budget and outlining) |
 | Random differential tests of the optimizer | ❌ | ✅ generated modules (loads and stores, `memory.grow`, globals, dispatch loops, helpers with slow-path calls) give the same results with and without the passes, `--bounds-checks`, `--outline` and a step budget |

@@ -90,6 +90,20 @@ done
 for t in address64 align64 endianness64 float_memory64 load64 memory_grow64 memory_redundancy64 memory_trap64; do
   convert memory64 "$proposals/wasm-3.0/$t.wast" --enable-memory64
 done
+# table64 (memory64 proposal): the wasm-3.0 table tests, whose tables are also i64-indexed, and
+# tests/spec/table64.wast (indices and lengths past 32 bits). wabt 1.0.37 cannot parse them.
+for t in table table_copy table_copy_mixed table_fill table_get table_grow table_init table_set table_size call_indirect; do
+  name="table64.$t"
+  mkdir -p "$out/$name"
+  "$wasm_tools" json-from-wast "$proposals/wasm-3.0/$t.wast" -o "$out/$name/$name.json" --wasm-dir "$out/$name"
+  n=$((n + 1))
+done
+for wast in "$root"/tests/spec/*.wast; do
+  name="wasm2cs.$(basename "$wast" .wast)"
+  mkdir -p "$out/$name"
+  "$wasm_tools" json-from-wast "$wast" -o "$out/$name/$name.json" --wasm-dir "$out/$name"
+  n=$((n + 1))
+done
 for wast in "$proposals"/extended-const/*.wast; do
   convert extended-const "$wast" --enable-extended-const
 done

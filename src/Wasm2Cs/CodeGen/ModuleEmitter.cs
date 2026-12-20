@@ -895,7 +895,7 @@ public sealed class ModuleEmitter
                     break;
                 case ExternalKind.Table:
                     sb.Append($"        Tab{idx} = imports.{prop} ?? throw new ArgumentException(\"missing table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
-                    sb.Append($"        if (Tab{idx}.Size < {imp.Table!.Limits.Min}U || Tab{idx}.Max > {(imp.Table.Limits.Max ?? uint.MaxValue)}U) throw new ArgumentException(\"incompatible table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
+                    sb.Append($"        if (Tab{idx}.Size < {imp.Table!.Limits.Min}U || Tab{idx}.Max > {Math.Min(imp.Table.Limits.Max ?? uint.MaxValue, uint.MaxValue)}U) throw new ArgumentException(\"incompatible table import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
                     break;
                 case ExternalKind.Global:
                     sb.Append($"        G{idx} = imports.{prop} ?? throw new ArgumentException(\"missing global import {Escape(imp.Module)}.{Escape(imp.Name)}\", nameof(imports));\n");
@@ -919,7 +919,7 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Tables.Count; i++)
         {
             var t = m.Tables[i];
-            sb.Append($"        Tab{m.ImportedTableCount + i} = new Table({t.Limits.Min}U, {(t.Limits.Max.HasValue ? t.Limits.Max + "U" : "null")}, {(t.ElemType == ValType.FuncRef).ToString().ToLowerInvariant()});\n");
+            sb.Append($"        Tab{m.ImportedTableCount + i} = new Table({Math.Min(t.Limits.Min, uint.MaxValue)}U, {(t.Limits.Max.HasValue ? (t.Limits.Max > uint.MaxValue ? t.Limits.Max + "UL" : t.Limits.Max + "U") : "null")}, {(t.ElemType == ValType.FuncRef).ToString().ToLowerInvariant()});\n");
             if (t.Init != null && t.Limits.Min > 0)
                 sb.Append($"        Tab{m.ImportedTableCount + i}.Fill(0, {ConstExprCs(t.Init, t.ElemType)}, {t.Limits.Min}U);\n");
         }
