@@ -1,0 +1,25 @@
+# Past wasm2cs releases, oldest first: <version> <commit> <note>. scripts/release-tag.sh tags
+# each one that has no tag yet. Each commit is the one a linuxwasm2cs release (the note) translated
+# its kernel with; tags were added after the fact (Dec 20, 2026). Append nothing here: new releases
+# come from <Version> in Directory.Build.props.
+0.1.0 92423e8092c653046022d007e4d3c34878d2b246 linuxwasm2cs v0.1.0
+0.2.0 8b7e4ae52bc21dd0a312bd3f6b710bc35ad63b0a linuxwasm2cs v0.2.0
+0.3.0 526d8037fbfacba612aab23ca266b1e641564fd0 linuxwasm2cs v0.3.0
+0.4.0 3770bd32388b8215218c43080950d07229109933 linuxwasm2cs v0.4.0
+0.5.0 5ea300eea35f8afca87a0edb642f1b7045ab048a linuxwasm2cs v0.5.0
+0.6.0 74006eb9ec427170b3ed14fabf0c1d727afb19a9 linuxwasm2cs v0.5.1
+0.7.0 845af87fc00ceb08e777296fe139e41879b588a4 linuxwasm2cs v0.5.2
+0.8.0 069a23e561096e63830801d19b09a5ebf33ec83f linuxwasm2cs v0.5.3
+0.9.0 676100897ebf8e8f82350ed3af519917546d49ab linuxwasm2cs v0.5.4, v0.6.0
+0.10.0 c1bee058d000eaca658a9ada045eedd6d786176d linuxwasm2cs v0.7.0, v0.8.0
+0.11.0 0878f087901e646f8e11e1663eba31034c79269d linuxwasm2cs v0.9.0
+0.12.0 24881261e157b891a4c5fc48489ed6f09683fb3e linuxwasm2cs v0.10.0
+0.13.0 6cc01501269c43665e0fc907593486667aaa7b28 linuxwasm2cs v0.11.0
+0.14.0 9391bca97ce3c3997e6964897458413ae6e717f9 linuxwasm2cs v0.12.0
+0.15.0 4d52f0754e978e515e06a299af0adbba742814ae linuxwasm2cs v0.13.0
+0.16.0 9f5b58aea41284a5a6b262e7f5746d3da04fb0f4 linuxwasm2cs v0.14.0
+0.17.0 ef592dd0abea78f028811ffc8ac1211341abe633 linuxwasm2cs v0.15.0
+0.18.0 dfcc65cdf4c1089eacd7b11673bc9c39677e9e5c linuxwasm2cs v0.16.0
+0.19.0 e2786bd2091292cf3eba25170d0ec3072b36507f linuxwasm2cs v0.17.0
+0.20.0 f7d8f0a59dc58593ec6a0a75ebe0c5826e9914dd linuxwasm2cs v0.18.0
+0.21.0 687993decfda0c2b520861e6616a1d63053c9ce4 linuxwasm2cs v0.19.0
