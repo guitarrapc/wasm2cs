@@ -77,8 +77,9 @@ The contract keeps a body inside the wasm execution model:
   function must not make tail calls, and must not also be in
   `--table-calls`.
 - `feature` is one of, in the order they are tried: x64 `avx512`
-  (`Avx512BW`), `avx2`, `sse4` (`Sse41`); arm64 `dotprod` (`Dp`),
-  `neon` (`AdvSimd`); portable `vector256`, `vector128`
+  (`Avx512BW`), `avx2`, `sse42` (`Sse42.X64`: the CRC-32C
+  instruction), `sse4` (`Sse41`); arm64 `dotprod` (`Dp`), `crc32`
+  (`Crc32.Arm64`), `neon` (`AdvSimd`); portable `vector256`, `vector128`
   (`Vector256`/`Vector128.IsHardwareAccelerated`); and `any`. A body
   listed for a feature runs only when the CPU reports it; an `any` body
   replaces the translated body entirely; otherwise the translated body
