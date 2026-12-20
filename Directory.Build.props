@@ -2,7 +2,7 @@
   <PropertyGroup>
     <!-- The release version. Merging a change of it to main makes tag.yml tag that commit v<Version>
          (docs/releasing.md); linuxwasm2cs pins its wasm2cs submodule to such a tag. -->
-    <Version>0.21.0</Version>
+    <Version>0.22.0</Version>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

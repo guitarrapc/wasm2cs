@@ -1408,8 +1408,8 @@ internal sealed class FunctionEmitter
                     Line(_mod.GlobalRef(x) + " = " + AsValue(v) + ";");
                     break;
                 }
-            case 0x25: { int t = (int)r.ReadU32(); var i = Pop(); PushEffect($"m.Tab{t}.Get((uint){AsValue(i)})", _m.TableTypeOf(t).ElemType); break; }
-            case 0x26: { int t = (int)r.ReadU32(); var v = Pop(); var i = Pop(); Line($"m.Tab{t}.Set((uint){AsValue(i)}, {AsValue(v)});"); break; }
+            case 0x25: { int t = (int)r.ReadU32(); var i = Pop(); PushEffect($"m.Tab{t}.Get({TabIdx(t)}{AsValue(i)})", _m.TableTypeOf(t).ElemType); break; }
+            case 0x26: { int t = (int)r.ReadU32(); var v = Pop(); var i = Pop(); Line($"m.Tab{t}.Set({TabIdx(t)}{AsValue(i)}, {AsValue(v)});"); break; }
 
             // Loads.
             case 0x28: Load(ref r, ValType.I32, "int", 4, null); break;
@@ -1858,6 +1858,18 @@ internal sealed class FunctionEmitter
     }
 
     /// <summary>The cast that turns an address operand of memory <paramref name="mem"/> into an unsigned offset.</summary>
+    /// <summary>Whether table <paramref name="t"/> is a table64, indexed with i64.</summary>
+    private bool Tab64(int t) => _m.TableTypeOf(t).Limits.Is64;
+
+    /// <summary>The cast of an index of table <paramref name="t"/> for <c>Get</c>, <c>Set</c> and
+    /// <c>Callee</c>, which take a <c>ulong</c> index of a table64 as it is.</summary>
+    private string TabIdx(int t) => Tab64(t) ? "(ulong)" : "(uint)";
+
+    /// <summary>The conversion of an index or length of table <paramref name="t"/> to the
+    /// <c>uint</c> the bulk operations take: a table64's beyond 32 bits becomes uint.MaxValue,
+    /// past any table's size, so the operation still traps.</summary>
+    private string TabLen(int t) => Tab64(t) ? "Table.Length64" : "(uint)";
+
     private string AddrCast(int mem) => _m.MemoryOf(mem).Is64 ? "(ulong)" : "(uint)";
 
     private string Address(int mem, string addr, ulong offset, int size)
@@ -2829,7 +2841,7 @@ internal sealed class FunctionEmitter
         _tailCalls = true;
         var idx = Pop();
         string store = StoreTailArgs(t);
-        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {_mod.TypeIdFieldOf(typeIndex)}); " + store
+        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {_mod.TypeIdFieldOf(typeIndex)}); " + store
             + "TailCall.Fn = ce.TailFn; TailCall.Instance = ce.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
         TailReturn();
     }
@@ -3298,7 +3310,7 @@ internal sealed class FunctionEmitter
         string fp = ModuleEmitter.FunctionPointerType(t, "object");
         string typeId = _mod.TypeIdFieldOf(typeIndex);
         string call = $"(({fp})ce.Fn)(ce.Instance{args})";
-        string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee((uint){AsValue(idx)}, {typeId}); ";
+        string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {typeId}); ";
         if (t.Results.Length == 0)
         {
             Line("{ " + prefix + call + "; }");
@@ -3370,7 +3382,7 @@ internal sealed class FunctionEmitter
                     int seg = (int)r.ReadU32();
                     int table = (int)r.ReadU32();
                     var n = Pop(); var s = Pop(); var d = Pop();
-                    Line($"m.Tab{table}.Init((uint){AsValue(d)}, m.E{seg} ?? [], (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    Line($"m.Tab{table}.Init({TabLen(table)}({AsValue(d)}), m.E{seg} ?? [], (uint){AsValue(s)}, (uint){AsValue(n)});");
                     break;
                 }
             case 13: { int seg = (int)r.ReadU32(); Line($"m.E{seg} = null;"); break; }
@@ -3379,22 +3391,23 @@ internal sealed class FunctionEmitter
                     int dt = (int)r.ReadU32();
                     int st = (int)r.ReadU32();
                     var n = Pop(); var s = Pop(); var d = Pop();
-                    Line($"Table.Copy(m.Tab{dt}, (uint){AsValue(d)}, m.Tab{st}, (uint){AsValue(s)}, (uint){AsValue(n)});");
+                    Line($"Table.Copy(m.Tab{dt}, {TabLen(dt)}({AsValue(d)}), m.Tab{st}, {TabLen(st)}({AsValue(s)}), {(Tab64(dt) && Tab64(st) ? "Table.Length64" : "(uint)")}({AsValue(n)}));");
                     break;
                 }
             case 15:
                 {
                     int t = (int)r.ReadU32();
                     var n = Pop(); var v = Pop();
-                    PushEffect($"m.Tab{t}.Grow((uint){AsValue(n)}, {AsValue(v)})", ValType.I32);
+                    if (Tab64(t)) PushEffect($"(long)m.Tab{t}.Grow(Table.Length64({AsValue(n)}), {AsValue(v)})", ValType.I64);
+                    else PushEffect($"m.Tab{t}.Grow((uint){AsValue(n)}, {AsValue(v)})", ValType.I32);
                     break;
                 }
-            case 16: { int t = (int)r.ReadU32(); PushEffect($"(int)m.Tab{t}.Size", ValType.I32); break; }
+            case 16: { int t = (int)r.ReadU32(); PushEffect(Tab64(t) ? $"(long)m.Tab{t}.Size" : $"(int)m.Tab{t}.Size", Tab64(t) ? ValType.I64 : ValType.I32); break; }
             case 17:
                 {
                     int t = (int)r.ReadU32();
                     var n = Pop(); var v = Pop(); var d = Pop();
-                    Line($"m.Tab{t}.Fill((uint){AsValue(d)}, {AsValue(v)}, (uint){AsValue(n)});");
+                    Line($"m.Tab{t}.Fill({TabLen(t)}({AsValue(d)}), {AsValue(v)}, {TabLen(t)}({AsValue(n)}));");
                     break;
                 }
             default:

@@ -105,11 +105,18 @@ public sealed class Table
     private Func<int, FuncRef>? _resolve;
 
     public Table(uint initial, uint? max, bool isFuncRef = true)
+        : this(initial, (ulong?)max, isFuncRef)
+    {
+    }
+
+    /// <summary>A table whose maximum may pass 32 bits (a table64's): no table grows that large,
+    /// so a larger maximum is the same as <c>uint.MaxValue</c>.</summary>
+    public Table(uint initial, ulong? max, bool isFuncRef = true)
     {
         _entries = new TableEntry[initial];
         _refs = new object?[initial];
         _size = initial;
-        Max = max ?? uint.MaxValue;
+        Max = max is { } x && x < uint.MaxValue ? (uint)x : uint.MaxValue;
         IsFuncRef = isFuncRef;
     }
 
@@ -157,6 +164,34 @@ public sealed class Table
     }
 
     private static void Throw(string m) => throw new WasmTrap(m);
+
+    /// <summary>
+    /// An index or length of a table64 as the <c>uint</c> the bulk operations take: one beyond 32
+    /// bits becomes <c>uint.MaxValue</c>, past the end of any table, so the operation traps as the
+    /// 64-bit one would.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint Length64(long value) => (ulong)value > uint.MaxValue ? uint.MaxValue : (uint)value;
+
+    /// <summary>The entry call_indirect calls through a table64: bounds, null and type checked.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref TableEntry Callee(ulong index, int typeId)
+    {
+        if (index >= _size) Throw(WasmTrap.UndefinedElement);
+        return ref Callee((uint)index, typeId);
+    }
+
+    public object? Get(ulong index)
+    {
+        if (index >= _size) Throw(WasmTrap.TableOutOfBounds);
+        return Get((uint)index);
+    }
+
+    public void Set(ulong index, object? value)
+    {
+        if (index >= _size) Throw(WasmTrap.TableOutOfBounds);
+        SetUnchecked((uint)index, value);
+    }
 
     public object? Get(uint index)
     {
