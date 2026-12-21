@@ -34,7 +34,7 @@ What each can do. How each does it is in [wasm2go-wasm2cs-implementation.md](was
 | Output language | Go (plus amd64/arm64 assembly) | C# |
 | CLI | `wasm2go` | `wasm2cs` (can be packed as a dotnet tool) |
 | Library API | `transpile.Translate` / `Transpile` | `Translator.Translate` |
-| Output of a large module | a chain of packages once the bodies pass 1 MiB (`base/`, `p0/`, ...) | split into `{Class}.Functions{N}.cs` every 4 MiB or so (one assembly; `--max-file-size`); functions in nested classes of about 64 KiB of wasm each (`--nested-class-size`), which Roslyn compiles in parallel (#90) |
+| Output of a large module | a chain of packages once the bodies pass 1 MiB (`base/`, `p0/`, ...), each at most 64 KiB of wasm bodies (v0.8.1: bounds the memory a 32-bit pure-Go build takes) | split into `{Class}.Functions{N}.cs` every 4 MiB or so (one assembly; `--max-file-size`); functions in nested classes of about 64 KiB of wasm each (`--nested-class-size`), which Roslyn compiles in parallel (#90) |
 | Data segments | `data.bin` embedded with `//go:embed` | `--data`: base64 in the source, the embedded resource `{Class}.data.bin`, or the same bytes deflate-compressed (`{Class}.data.deflate`, decompressed on first use); instances made together share one copy. Runs of 4 or more consecutive active segments at constant addresses are written by one call over a table of (address, length) pairs (#92) |
 | name section | ❌ (named `FnN`) | ✅ (`F{index}_{name}`; `--no-names` turns it off) |
 | Extracting custom sections | ❌ | ✅ (`--custom-section name=file`) |

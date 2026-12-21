@@ -12,7 +12,7 @@ namespace Wasm2Cs.Tests;
 /// offsets past 4 GiB (wasm2go's cg_mem64_instance_limit*.wat, mem64_large_const_address.wat and
 /// simd_m64_word_gather_high.wat).
 /// </summary>
-public sealed class Memory64LimitTests
+public sealed unsafe class Memory64LimitTests
 {
     // cg_mem64_instance_limit.wat (wat2wasm 1.0.37 --enable-all):
     //   (memory (export "memory") i64 1)
@@ -164,6 +164,47 @@ public sealed class Memory64LimitTests
         Call<object?>(inst, "setword", src + 0x100000008L, 9L | 9L << 16 | 9L << 32 | 9L << 48);
         Call<object?>(inst, "gather", src, dst);
         Assert.Equal(10f, Call<float>(inst, "getf", dst));
+    }
+
+    // Constant addresses checked once (wasm2go's "checks at constant addresses are left out where an
+    // earlier one implies them"):
+    //   (memory (export "memory") i64 1)
+    //   (func (export "highFirst") (result i64)
+    //     (i64.add (i64.load (i64.const 65528)) (i64.load32_u offset=16 (i64.const 256))))
+    //   (func (export "lowFirst") (result i64)
+    //     (i64.add (i64.load (i64.const 256)) (i64.load (i64.const 65529))))
+    private static readonly byte[] s_constChecks =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7e, 0x03,
+        0x03, 0x02, 0x00, 0x00, 0x05, 0x03, 0x01, 0x04, 0x01, 0x07, 0x21, 0x03, 0x06, 0x6d, 0x65, 0x6d,
+        0x6f, 0x72, 0x79, 0x02, 0x00, 0x09, 0x68, 0x69, 0x67, 0x68, 0x46, 0x69, 0x72, 0x73, 0x74, 0x00,
+        0x00, 0x08, 0x6c, 0x6f, 0x77, 0x46, 0x69, 0x72, 0x73, 0x74, 0x00, 0x01, 0x0a, 0x23, 0x02, 0x10,
+        0x00, 0x42, 0xf8, 0xff, 0x03, 0x29, 0x03, 0x00, 0x42, 0x80, 0x02, 0x35, 0x02, 0x10, 0x7c, 0x0b,
+        0x10, 0x00, 0x42, 0x80, 0x02, 0x29, 0x03, 0x00, 0x42, 0xf9, 0xff, 0x03, 0x29, 0x03, 0x00, 0x7c,
+        0x0b,
+    ];
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AConstantAddressCheckCoversLowerConstantAddresses(bool boundsChecks)
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_constChecks), new TranslateOptions { Namespace = "Lcc", ClassName = "M", BoundsChecks = boundsChecks });
+        string code = string.Concat(t.Sources.Values);
+        // highFirst: the check of 65528 covers 256 + 16; lowFirst checks both.
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Count(code, @"W\.Ea64[GS]?\("));
+        Assert.DoesNotContain("(ulong)256L, 16UL", code);
+        if (!boundsChecks && !GuardTraps.Available) return;
+        var type = Harness.CSharpCompiler.Compile("cc_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value))).GetType("Lcc.M", throwOnError: true)!;
+        var imports = Activator.CreateInstance(type.GetNestedType("Imports")!)!;
+        var inst = Activator.CreateInstance(type, imports)!;
+        var mem = Memory(inst);
+        *(long*)(mem.Base + 65528) = 40;
+        *(uint*)(mem.Base + 272) = 2;
+        *(long*)(mem.Base + 256) = 1;
+        Assert.Equal(42L, Call<long>(inst, "highFirst"));
+        // 65529 + 8 is past the one page: the low check before it must not hide its trap.
+        AssertTraps(() => Call<long>(inst, "lowFirst"));
     }
 
     private static void AssertTraps(Action a) =>

@@ -18,7 +18,7 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | | wasm2go | wasm2cs |
 | --- | --- | --- |
 | Operand stack, locals | SSA values (`vN`) | folded into expressions; temporaries per stack depth; locals `l{n}` |
-| Control flow | structured if/for/switch; goto only when irreducible | labels and `goto`; `br_table` is `switch` |
+| Control flow | structured if/for/switch; goto when irreducible, or when a block that several paths join at would be copied (v0.8.1) | labels and `goto`; `br_table` is `switch`: each block once |
 | Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` in nested classes `F_0`, `F_1`, … (#90) |
 | SIMD | `[2]uint64` and helper calls (assembly on amd64/arm64) | `Vector128<byte>` and .NET's `Vector128` API, SSE/AdvSimd intrinsics where wasm needs them |
 | Tail calls | ― | trampoline: the stack does not grow |
@@ -31,7 +31,7 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | | wasm2go | wasm2cs |
 | --- | --- | --- |
 | Linear memory | `[]byte` + `unsafe.Pointer` | `LinearMemory`: native memory reserved with mmap or VirtualAlloc |
-| Access | pointer arithmetic on the base | pointer arithmetic on a guarded memory; `--bounds-checks` checks instead; memory64 compares with the reservation's limit |
+| Access | pointer arithmetic on the base; memory64 checks are one condition each, left out where a dominating check on the same root, or an earlier one at a higher constant address, covers the access (v0.8.1) | pointer arithmetic on a guarded memory; `--bounds-checks` checks instead; memory64 compares with the reservation's limit; a check is left out where an earlier one in straight-line code on the same address, or at a constant address whose access ends no earlier, covers it |
 | Guard region | 4 GiB + 64 KiB guard; faults become traps | the same; faults become traps through a native signal handler (Linux, macOS) or a vectored handler (Windows) |
 | arm64 ordering | plain accesses | plain; `--ordered-memory` makes them acquire/release |
 | Atomics | `sync/atomic` in line: the pointer is computed at the access and passed to a small helper the Go compiler inlines (one instruction for full-width add, sub, and, or, xchg; a CAS loop on the word for xor, cmpxchg and 8/16-bit lanes); a misaligned access does not trap | `Volatile` and `Interlocked` in line: the pointer is computed at the access and passed to a small helper the JIT inlines; loads `Volatile.Read`, stores `Interlocked.Exchange` (sequentially consistent, #98); full-width read-modify-writes and 8/16-bit xchg and cmpxchg are `Interlocked` intrinsics (the JIT picks the instruction: LOCK XADD, XCHG, CMPXCHG on x64, LSE atomics on arm64), xor and 8/16-bit add, sub, and, or, xor a CAS loop on the lane; a misaligned access traps, as the spec says |
