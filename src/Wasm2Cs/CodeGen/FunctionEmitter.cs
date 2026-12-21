@@ -1987,9 +1987,22 @@ internal sealed class FunctionEmitter
     private bool Covered(int mem, string baseExpr, ulong offset, int size)
     {
         bool guarded64 = !_mod.Options.BoundsChecks;
+        bool is64 = _m.MemoryOf(mem).Is64;
+        bool constant = TryConstAddress(baseExpr, is64, out ulong addr);
         foreach (var c in _checks)
         {
-            if (c.Mem != mem || c.Base != baseExpr) continue;
+            if (c.Mem != mem) continue;
+            if (c.Base != baseExpr)
+            {
+                // Two constant addresses (globals, per-CPU data): the earlier check proved its end in
+                // bounds, so an access that ends no later is in bounds too. A guarded memory64's
+                // check compares only the address with the limit; an address no higher passes too.
+                if (!constant || !TryConstAddress(c.Base, is64, out ulong caddr)) continue;
+                UInt128 end = (UInt128)addr + offset + (ulong)size, cend = (UInt128)caddr + c.Offset + (ulong)c.Size;
+                if (end <= cend) return true;
+                if (guarded64 && addr <= caddr && c.Offset + (ulong)c.Size <= Guard64 && offset + (ulong)size <= Guard64) return true;
+                continue;
+            }
             // A guarded memory64 checks the address against its limit, and the guard covers any
             // offset and width within it.
             if (guarded64)
@@ -2001,6 +2014,20 @@ internal sealed class FunctionEmitter
             else if (offset + (ulong)size <= c.Offset + (ulong)c.Size && offset + (ulong)size >= offset) return true;
         }
         return false;
+    }
+
+    /// <summary>The address a constant address expression (an integer literal) stands for, as the
+    /// access reads it: a wasm32 address is the literal's low 32 bits.</summary>
+    private static bool TryConstAddress(string expr, bool is64, out ulong value)
+    {
+        value = 0;
+        if (!IsLiteral(expr)) return false;
+        var t = expr.AsSpan();
+        if (t.Length > 2 && t[0] == '(' && t[^1] == ')') t = t[1..^1];
+        t = t.TrimEnd("uUlL");
+        if (!long.TryParse(t, System.Globalization.NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long v)) return false;
+        value = is64 ? (ulong)v : (uint)v;
+        return true;
     }
 
     private void AddCheck(int mem, string baseExpr, ulong offset, int size)
