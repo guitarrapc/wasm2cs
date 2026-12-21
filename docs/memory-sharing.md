@@ -115,6 +115,12 @@ clears a large bss now costs nothing. A shared memory is always written
 (its other threads use the pages meanwhile), and so is a memory from an
 image, whose discarded pages would read the image again.
 
+Every fill writes its first byte before the rest. .NET's clear and fill
+read their first byte first, and on Linux a read of an untouched page in
+a transparent huge page region maps the shared huge zero page, which the
+writes that follow split into 4 KiB pages for good; written first, the
+fault gives the range a huge page of its own.
+
 ## Platforms
 
 | Platform | Images | Forks |

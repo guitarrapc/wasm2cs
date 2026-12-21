@@ -46,4 +46,14 @@ public sealed unsafe class ZeroFillTests
         Assert.Equal(0, mem.Base[3]);
         Assert.Throws<WasmTrap>(() => W.Fill(mem, 2 * Page - 1, 0, 2));
     }
+
+    [Fact]
+    public void AnEmptyFillAtTheEndTouchesNothing()
+    {
+        // Nothing is mapped past the memory (no guard): an empty fill there must not write a byte.
+        using var mem = new LinearMemory(1, 1);
+        W.Fill(mem, mem.Size, 0, 0);
+        W.Fill(mem, mem.Size, 0x41, 0);
+        Assert.Equal(0, mem.Base[mem.Size - 1]);
+    }
 }

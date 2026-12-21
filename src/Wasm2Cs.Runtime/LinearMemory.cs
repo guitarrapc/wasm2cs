@@ -170,11 +170,32 @@ public sealed unsafe class LinearMemory : IDisposable
         byte* p = _base + addr;
         if (length >= FreshPagesMin && !Shared && !FromImage && Native.ZeroPages(p, length, out ulong lo, out ulong hi))
         {
-            NativeMemory.Clear(p, (nuint)lo);
-            NativeMemory.Clear(p + hi, (nuint)(length - hi));
+            Clear(p, lo);
+            Clear(p + hi, length - hi);
             return;
         }
+        Clear(p, length);
+    }
+
+    /// <summary>
+    /// NativeMemory.Clear, with the first byte written first. .NET's clear reads its first byte
+    /// before it writes (a null check), and on Linux a read of an untouched page in a transparent
+    /// huge page region maps the shared huge zero page: the writes that follow then split it into
+    /// 4 KiB pages for good. Written first, the page fault gives the range a huge page of its own.
+    /// </summary>
+    internal static void Clear(byte* p, ulong length)
+    {
+        if (length == 0) return;
+        Volatile.Write(ref *p, (byte)0);
         NativeMemory.Clear(p, (nuint)length);
+    }
+
+    /// <summary>NativeMemory.Fill, with the first byte written first (see <see cref="Clear"/>).</summary>
+    internal static void Fill(byte* p, ulong length, byte value)
+    {
+        if (length == 0) return;
+        Volatile.Write(ref *p, value);
+        NativeMemory.Fill(p, (nuint)length, value);
     }
 
     /// <summary>The memory as a span; valid until the memory grows.</summary>
