@@ -19,7 +19,7 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | --- | --- | --- |
 | Operand stack, locals | SSA values (`vN`) | folded into expressions; temporaries per stack depth; locals `l{n}` |
 | Control flow | structured if/for/switch; goto only when irreducible | labels and `goto`; `br_table` is `switch` |
-| Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` |
+| Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` in nested classes `F_0`, `F_1`, … (#90) |
 | SIMD | `[2]uint64` and helper calls (assembly on amd64/arm64) | `Vector128<byte>` and .NET's `Vector128` API, SSE/AdvSimd intrinsics where wasm needs them |
 | Tail calls | ― | trampoline: the stack does not grow |
 | Integer arithmetic | helpers check zero divisors and overflow | C# operators; .NET exceptions become traps at the boundary |
@@ -34,11 +34,11 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | Access | pointer arithmetic on the base | pointer arithmetic on a guarded memory; `--bounds-checks` checks instead; memory64 compares with the reservation's limit |
 | Guard region | 4 GiB + 64 KiB guard; faults become traps | the same; faults become traps through a native signal handler (Linux, macOS) or a vectored handler (Windows) |
 | arm64 ordering | plain accesses | plain; `--ordered-memory` makes them acquire/release |
-| Atomics | `sync/atomic` | `Volatile` and `Interlocked`; CAS loop for 8/16-bit |
+| Atomics | `sync/atomic` | loads `Volatile.Read`, stores `Interlocked.Exchange` (sequentially consistent, #98); CAS loop for 8/16-bit |
 | wait / notify | parking lot per module; unshared wait returns 1 | queue per address; unshared wait traps (as the spec says) |
-| Tables, `call_indirect` | `[]any` (table 0), Go type assertion | `Table` of {function pointer, instance, type id}; type ids compared, call through `delegate*` |
+| Tables, `call_indirect` | `[]any` (table 0), Go type assertion | `Table` of {function pointer, instance, type id}; type ids compared, call through `delegate*`; active element segments' references made on first use (`Table.InitLazy`, #97), the subtype check out of line (#96) |
 | Globals | fields | fields; imported or exported mutable ones are `GlobalCell<T>` |
-| Data | `data.bin` via `//go:embed` | base64 or an embedded resource |
+| Data | `data.bin` via `//go:embed` | base64 or an embedded resource (deflated with `--data`); runs of active segments as one `W.InitActiveRun` (#92) |
 
 ## Imports, exports and traps
 
