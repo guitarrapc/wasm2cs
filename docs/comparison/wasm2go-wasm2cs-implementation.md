@@ -30,12 +30,12 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 
 | | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Linear memory | `[]byte` + `unsafe.Pointer` | `LinearMemory`: native memory reserved with mmap or VirtualAlloc |
+| Linear memory | `[]byte` + `unsafe.Pointer`; on a 32-bit host growth past 2 GiB returns -1 (v0.9.0) | `LinearMemory`: native memory reserved with mmap or VirtualAlloc; a reservation larger than a 32-bit host's address space is refused when the memory is made, and growth past the reservation returns -1 |
 | Access | pointer arithmetic on the base; memory64 checks are one condition each, left out where a dominating check on the same root, or an earlier one at a higher constant address, covers the access (v0.8.1) | pointer arithmetic on a guarded memory; `--bounds-checks` checks instead; memory64 compares with the reservation's limit; a check is left out where an earlier one in straight-line code on the same address, or at a constant address whose access ends no earlier, covers it |
 | Guard region | 4 GiB + 64 KiB guard; faults become traps | the same; faults become traps through a native signal handler (Linux, macOS) or a vectored handler (Windows) |
 | arm64 ordering | plain accesses | plain; `--ordered-memory` makes them acquire/release |
 | Atomics | `sync/atomic` in line: the pointer is computed at the access and passed to a small helper the Go compiler inlines (one instruction for full-width add, sub, and, or, xchg; a CAS loop on the word for xor, cmpxchg and 8/16-bit lanes); a misaligned access does not trap | `Volatile` and `Interlocked` in line: the pointer is computed at the access and passed to a small helper the JIT inlines; loads `Volatile.Read`, stores `Interlocked.Exchange` (sequentially consistent, #98); full-width read-modify-writes and 8/16-bit xchg and cmpxchg are `Interlocked` intrinsics (the JIT picks the instruction: LOCK XADD, XCHG, CMPXCHG on x64, LSE atomics on arm64), xor and 8/16-bit add, sub, and, or, xor a CAS loop on the lane; a misaligned access traps, as the spec says |
-| wait / notify | parking lot per module; unshared wait returns 1 | queue per address; unshared wait traps (as the spec says) |
+| wait / notify | parking lot per module, shared by joined instances (`JoinAgent`, v0.9.0); unshared wait returns 1 | queue per address; unshared wait traps (as the spec says) |
 | Tables, `call_indirect` | `[]any` (table 0), Go type assertion | `Table` of {function pointer, instance, type id}; type ids compared, call through `delegate*`; active element segments' references made on first use (`Table.InitLazy`, #97), the subtype check out of line (#96) |
 | Globals | fields | fields; imported or exported mutable ones are `GlobalCell<T>` |
 | Data | `data.bin` via `//go:embed` | base64 or an embedded resource (deflated with `--data`); runs of active segments as one `W.InitActiveRun` (#92) |

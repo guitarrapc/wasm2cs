@@ -267,6 +267,8 @@ public sealed unsafe class LinearMemory : IDisposable
 
         public static void* Reserve(ulong size)
         {
+            // On a 32-bit host the cast below would drop the high bits and reserve too little.
+            if (size > nuint.MaxValue) return null;
             if (OperatingSystem.IsWindows())
                 return VirtualAlloc(null, (nuint)size, MEM_RESERVE, PAGE_NOACCESS);
             void* p = mmap(null, (nuint)size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
