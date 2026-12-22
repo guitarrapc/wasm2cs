@@ -14,7 +14,7 @@ They are updated together with the code.
 
 | Project | Version |
 | --- | --- |
-| goccy/wasm2go | v0.8.1, 625f53a (2026-12-21) |
+| goccy/wasm2go | v0.9.0, 731c4bd (2026-12-22) |
 | wasm2cs | this repository as it is |
 
 ## Symbols

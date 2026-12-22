@@ -96,6 +96,35 @@ The POSIX extension's `fork` (`WasiConfig.AllowFork`) forks the
 instance this way: the child is a new instance on `Fork()`s of its
 memories.
 
+## Several instances on one shared memory
+
+A module whose memory is shared (the threads proposal) and imported can run
+as several instances on that one memory, each on a thread of its own and
+each with its own globals and tables: one instance per CPU of a guest built
+for that, for example. The host makes the memory and passes it to every
+instance:
+
+```csharp
+using var memory = new LinearMemory(initialPages, maxPages, reservePages, guarded: true, shared: true, is64: true);
+var first = new MyApp.Wasm.Module(new() { Env_Memory = memory });
+var second = new MyApp.Wasm.Module(new() { Env_Memory = memory });   // runs on another thread
+```
+
+Nothing joins them: size, growth and the wait queues belong to the memory,
+so a `memory.atomic.notify` of one ends the `memory.atomic.wait` of another.
+Each constructor runs the start function and the data segments, unless the
+module guards them itself (as the threads ABI of LLVM does) or the instance
+is made with `InstanceInit.Resume`.
+
+| API | Does |
+|---|---|
+| `Atomics.WaitWhile(memory, p, condition, timeoutNs)` | a wait of the host's on `p`, which an instance's `memory.atomic.notify` (or `Notify`) ends; the condition is checked once the wait is registered, so the host can wait for the instances together with events of its own |
+| `Atomics.Notify(memory, p, count)` | ends up to `count` waits on `p`, the instances' and the host's |
+| `Atomics.NotifyAll(memory)` | ends every wait parked on the memory; a wait that comes later still parks |
+| `Interrupt()` of an instance (`--step-budget` or `--interrupt-checks`) | stops that instance, in a wait or before its next one |
+
+A memory64 memory's `reservePages` is the limit of every instance on it.
+
 ## Giving pages back
 
 `LinearMemory.Discard(addr, length)` gives the host pages wholly inside a
