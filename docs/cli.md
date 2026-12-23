@@ -14,7 +14,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 | Flag | Description |
 |---|---|
 | `-i`, `--input` | Input wasm file (required). |
-| `-o`, `--output` | Output directory (required): `{Class}.cs`, plus `{Class}.Functions{N}.cs` parts for a large module. |
+| `-o`, `--output` | Output directory (required): `{Class}.cs`, plus `{Class}.Functions{N}.cs` parts for a large module. Existing files are overwritten but never removed: generate with another version or other options into an empty directory, since a part no longer written would still be compiled. |
 | `-n`, `--namespace` | Namespace of the generated code (default: `Wasm`). |
 | `-c`, `--class` | Name of the generated class (default: `Module`). |
 | `--data` | Where data segments go: `inline` (base64 in the source, the default), `resource` (`{Class}.data.bin`, to embed with that `LogicalName`) or `resource-deflate` (the same bytes deflate-compressed, `{Class}.data.deflate`, decompressed when an instance first needs them). Instances made at the same time share one copy of the bytes: passive segments are slices of it. |
