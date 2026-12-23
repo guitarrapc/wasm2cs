@@ -17,8 +17,8 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 
 | | wasm2go | wasm2cs |
 | --- | --- | --- |
-| Operand stack, locals | SSA values (`vN`) | folded into expressions; temporaries per stack depth; locals `l{n}` |
-| Control flow | structured if/for/switch; goto when irreducible, or when a block that several paths join at would be copied (v0.8.1) | labels and `goto`; `br_table` is `switch`: each block once |
+| Operand stack, locals | SSA values, given the shortest free names once the function is built (v0.9.1; `vN` before) | folded into expressions; temporaries per stack depth; locals `l{n}` |
+| Control flow | structured if/for/switch; goto when irreducible, or when a block that several paths join at would be copied (v0.8.1), blocks laid out so that jumps to the next statement drop out (v0.9.1) | labels and `goto`; `br_table` is `switch`: each block once |
 | Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` in nested classes `F_0`, `F_1`, … (#90) |
 | SIMD | `[2]uint64` and helper calls (assembly on amd64/arm64) | `Vector128<byte>` and .NET's `Vector128` API, SSE/AdvSimd intrinsics where wasm needs them |
 | Tail calls | ― | trampoline: the stack does not grow |
