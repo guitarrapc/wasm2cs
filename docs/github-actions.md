@@ -35,11 +35,13 @@ follows [goccy/go-linux](https://github.com/goccy/go-linux).
 `docs/comparison/upstream.json` records the upstream commit the comparison
 documents were last checked against. `upstream-sync.yml` checks upstream every
 6 hours; when it has new commits, it opens an issue labelled `upstream-sync`
-(or updates the open one in place) that lists them. The issue is the work item:
-port what applies, update the rows in `docs/comparison/` the commits affect,
-then move `commit` in `upstream.json` and "Versions compared" in
-`docs/comparison/README.md` to the reviewed upstream commit in the pull request
-that closes the issue.
+(or updates the open one in place) that lists them.
+
+Upstream changes are not implemented on our own. The issue asks for a record:
+what upstream added and how this repository differs, for the maintainer to decide
+what to implement and how. The pull request that closes it changes no code: it
+updates the rows in `docs/comparison/` the commits affect, `commit` in
+`upstream.json` and "Versions compared" in `docs/comparison/README.md`.
 
 To check by hand without touching issues: `scripts/upstream-sync.sh --dry-run`
 (needs `gh` signed in and `jq`).
