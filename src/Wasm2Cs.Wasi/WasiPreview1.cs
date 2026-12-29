@@ -57,7 +57,7 @@ public partial class WasiPreview1 : IDisposable
         foreach (var p in Config.Preopens)
             if (p.FileSystem is HostFileSystem { Errors: null } host) host.Errors = Config.Errors;
         foreach (var p in Config.Preopens)
-            _fds.Add(new DirectoryDescriptor(p.FileSystem, "", p.GuestPath) { RightsBase = DirRights, RightsInheriting = RightsAll });
+            _fds.Add(new DirectoryDescriptor(p.FileSystem, "", p.GuestPath, p.GuestPath.StartsWith('/') ? p.GuestPath.TrimEnd('/') : null) { RightsBase = DirRights, RightsInheriting = RightsAll });
         // Sockets come after the directories: wasi-libc looks for preopened directories from fd 3
         // up and stops at the first descriptor that is none.
         foreach (var sock in Config.Sockets)
@@ -417,11 +417,17 @@ public partial class WasiPreview1 : IDisposable
         public override WasiFileType Type => Kind;
     }
 
-    private sealed class DirectoryDescriptor(IWasiFileSystem fs, string path, string? preopen) : Descriptor
+    private sealed class DirectoryDescriptor(IWasiFileSystem fs, string path, string? preopen, string? root) : Descriptor
     {
         public readonly IWasiFileSystem Fs = fs;
         public readonly string Path = path;
         public readonly string? Preopen = preopen;
+        /// <summary>
+        /// The guest's absolute path of the file system's root (its preopen's name without a
+        /// trailing slash, so "" for "/"), by which an absolute link target is found in it;
+        /// null when the preopen's name is not an absolute path.
+        /// </summary>
+        public readonly string? Root = root;
         public override WasiFileType Type => WasiFileType.Directory;
     }
 

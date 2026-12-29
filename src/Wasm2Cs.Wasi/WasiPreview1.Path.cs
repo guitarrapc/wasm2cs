@@ -13,7 +13,9 @@ public partial class WasiPreview1
     /// Resolves a guest path relative to a directory descriptor into a path of its file system:
     /// <c>.</c>, <c>..</c> and symbolic links (the last component's only when
     /// <paramref name="follow"/>) are resolved here, and a path that leads out of the file
-    /// system's root is refused with <see cref="WasiErrno.NotCapable"/>.
+    /// system's root is refused with <see cref="WasiErrno.NotCapable"/>. A link's absolute
+    /// target is a path of the guest: it is followed when it is inside the directory's own
+    /// preopen (its name is the guest's path of the file system's root), and refused otherwise.
     /// </summary>
     private static WasiErrno Resolve(DirectoryDescriptor dir, string guestPath, bool follow, out string path)
     {
@@ -55,9 +57,21 @@ public partial class WasiPreview1
                 e = dir.Fs.ReadLink(cur, out var target);
                 if (e != WasiErrno.Success) return e;
                 if (target.Length == 0) return WasiErrno.NoEnt;
-                if (target[0] == '/') return WasiErrno.NotCapable;
+                if (target[0] == '/')
+                {
+                    if (dir.Root is not { } root) return WasiErrno.NotCapable;
+                    if (root.Length != 0)
+                    {
+                        if (!target.StartsWith(root, StringComparison.Ordinal) || (target.Length > root.Length && target[root.Length] != '/'))
+                            return WasiErrno.NotCapable;
+                        target = target[root.Length..];
+                    }
+                    // From the file system's root; the cleared stack takes the link itself out too.
+                    stack.Clear();
+                    stack.Add("");
+                }
                 stack.RemoveAt(stack.Count - 1);
-                if (target[^1] == '/' && last) trailing = true;
+                if (target.Length != 0 && target[^1] == '/' && last) trailing = true;
                 var tparts = target.Split('/', StringSplitOptions.RemoveEmptyEntries);
                 for (int i = tparts.Length - 1; i >= 0; i--) todo.Push(tparts[i]);
             }
@@ -152,7 +166,7 @@ public partial class WasiPreview1
             if (st.Type == WasiFileType.Directory)
             {
                 if (write || trunc) return E(WasiErrno.IsDir);
-                var dd = new DirectoryDescriptor(dir.Fs, p, null) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
+                var dd = new DirectoryDescriptor(dir.Fs, p, null, dir.Root) { RightsBase = rb, RightsInheriting = ri, Flags = (ushort)fdflags };
                 opened = Add(dd);
                 return Success;
             }

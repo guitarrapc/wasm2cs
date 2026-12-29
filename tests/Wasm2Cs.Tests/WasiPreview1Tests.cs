@@ -326,9 +326,26 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         t = Str(1200, "../../../../etc/passwd");
         Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "out")));
         Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "out", 0, RightsRead));
+
+        // An absolute target is the guest's path: under the preopen "/" it is found from the
+        // file system's root, never the host's.
         t = Str(1200, "/etc");
         Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "abs")));
-        Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "abs/passwd", 0, RightsRead));
+        Assert.Equal(-E(WasiErrno.NoEnt), Open(w, 3, "abs/passwd", 0, RightsRead));
+        t = Str(1200, "/sub/f");
+        Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "sub/absf")));
+        fd = Open(w, 3, "sub/absf", 0, RightsRead);
+        Assert.Equal("data", Read(w, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        t = Str(1200, "/sub/");
+        Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "absdir")));
+        int sub = Open(w, 3, "absdir", ODirectory, RightsRead);
+        Assert.True(sub > 3);
+        // A directory opened through it still knows its preopen.
+        fd = Open(w, sub, "absf", 0, RightsRead);
+        Assert.Equal("data", Read(w, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, sub));
 
         // A loop.
         t = Str(1200, "loop");
@@ -338,6 +355,43 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         Assert.Equal(Ok, w.path_unlink_file(_mem, 3, 1000, Str(1000, "ln")));
         fd = Open(w, 3, "sub/f", 0, RightsRead);
         Assert.Equal("data", Read(w, fd));
+    }
+
+    [Theory]
+    [MemberData(nameof(FileSystems))]
+    public void AbsoluteLinksStayInTheirPreopen(string kind)
+    {
+        if (kind == "host" && OperatingSystem.IsWindows()) return; // needs a privilege there
+        using var w = new WasiPreview1(new WasiConfig { Preopens = [new("/work", MakeFs(kind)), new("rel", MakeFs(kind))] });
+        int fd = Open(w, 3, "f", OCreat, RightsWrite);
+        Write(w, fd, "data");
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+
+        // Inside the preopen /work: followed.
+        int t = Str(1200, "/work/f");
+        Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "in")));
+        fd = Open(w, 3, "in", 0, RightsRead);
+        Assert.Equal("data", Read(w, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        t = Str(1200, "/work");
+        Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "self")));
+        fd = Open(w, 3, "self/f", 0, RightsRead);
+        Assert.Equal("data", Read(w, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+
+        // Anywhere else, a name that only starts like it included: refused.
+        foreach (string target in (string[])["/f", "/etc/passwd", "/workshop/f", "/work/../etc/passwd"])
+        {
+            t = Str(1200, target);
+            Assert.Equal(Ok, w.path_unlink_file(_mem, 3, 1000, Str(1000, "in")));
+            Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 3, 1000, Str(1000, "in")));
+            Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "in", 0, RightsRead));
+        }
+
+        // A preopen whose name is no absolute path has no place for one.
+        t = Str(1200, "/rel/g");
+        Assert.Equal(Ok, w.path_symlink(_mem, 1200, t, 4, 1000, Str(1000, "ln")));
+        Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 4, "ln", 0, RightsRead));
     }
 
     [Fact]
@@ -377,9 +431,10 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
             Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "../" + Path.GetFileName(outside), 0, RightsRead));
             if (!OperatingSystem.IsWindows())
             {
-                // A link the host made that points out of the root.
+                // A link the host made that points out of the root. Its absolute target is
+                // taken as the guest's path, from the root: no such file there.
                 File.CreateSymbolicLink(Path.Combine(root, "escape"), outside);
-                Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "escape", 0, RightsRead));
+                Assert.Equal(-E(WasiErrno.NoEnt), Open(w, 3, "escape", 0, RightsRead));
                 File.CreateSymbolicLink(Path.Combine(root, "escape2"), "../" + Path.GetFileName(outside));
                 Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 3, "escape2", 0, RightsRead));
             }

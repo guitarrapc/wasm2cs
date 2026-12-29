@@ -123,7 +123,10 @@ preopens named and no network or commands.
   is in it.
 - `WasiPreview1` resolves `.`, `..` and symbolic links itself, and
   refuses a path or link that leads out of the preopened directory with
-  `ENOTCAPABLE`; absolute link targets are refused too.
+  `ENOTCAPABLE`. A link's absolute target is a path of the guest: it is
+  followed when it is inside the same preopened directory (a link to
+  `/work/data` under the preopen `/work`, any absolute target under the
+  preopen `/`), and refused otherwise.
 - On Linux `HostFileSystem` also holds the root open and works with
   `openat`-style calls that never follow a link, so a directory swapped
   for a link while the guest runs cannot lead out; there hard links
