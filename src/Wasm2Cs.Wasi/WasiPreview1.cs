@@ -247,6 +247,31 @@ public partial class WasiPreview1 : IDisposable
         }
 
         public int Read(Span<byte> buffer) => Pump is { } p ? p.Read(buffer) : Input!.Read(buffer);
+
+        /// <summary>What the guest wrote into the pipe this descriptor is an end of; null for other streams.</summary>
+        public PipeTraffic? Pipe;
+
+        /// <summary>
+        /// Whether a read would not wait, and how many bytes it would find. The pump reads the
+        /// pipe on a thread of its own, so what the guest has just written (or the end of the
+        /// pipe it has just closed) may not have reached it: for a pipe this waits until the pump
+        /// has caught up with the guest's own writes, which are already in the pipe.
+        /// </summary>
+        public bool Ready(out ulong available)
+        {
+            var pump = StartPump();
+            if (Pipe is { } traffic) pump.CatchUp(traffic);
+            return pump.Ready(out available);
+        }
+    }
+
+    /// <summary>The guest's writes to a pipe of <c>pipe</c>, shared by its two ends.</summary>
+    private sealed class PipeTraffic
+    {
+        /// <summary>The bytes written through the write end.</summary>
+        public long Written;
+        /// <summary>Whether the write end is closed, so that the end of the pipe is on its way to the reader.</summary>
+        public volatile bool Closed;
     }
 
     private sealed class InputPump
@@ -255,6 +280,7 @@ public partial class WasiPreview1 : IDisposable
         private readonly Queue<byte[]> _chunks = new();
         private int _offset; // into the first chunk
         private bool _eof;
+        private long _pumped; // bytes taken from the stream
 
         public readonly ManualResetEventSlim Changed = new(false);
 
@@ -278,6 +304,7 @@ public partial class WasiPreview1 : IDisposable
                     {
                         if (n == 0) _eof = true;
                         else _chunks.Enqueue(buf.AsSpan(0, n).ToArray());
+                        _pumped += n;
                         Monitor.PulseAll(_lock);
                     }
                     Changed.Set();
@@ -286,6 +313,20 @@ public partial class WasiPreview1 : IDisposable
             })
             { IsBackground = true, Name = "wasi stdin" };
             t.Start();
+        }
+
+        /// <summary>
+        /// Waits until what the guest wrote into the pipe, and its end once the write end is
+        /// closed, has come out of the stream. Both are in the pipe already, so the wait ends.
+        /// </summary>
+        public void CatchUp(PipeTraffic traffic)
+        {
+            long written = Interlocked.Read(ref traffic.Written);
+            bool closed = traffic.Closed;
+            lock (_lock)
+            {
+                while (!_eof && (_pumped < written || closed)) Monitor.Wait(_lock);
+            }
         }
 
         /// <summary>Whether a read would not wait, and how many bytes it would find.</summary>
@@ -352,6 +393,8 @@ public partial class WasiPreview1 : IDisposable
             case StreamDescriptor { Owned: true } p:
                 p.Input?.Dispose();
                 p.Output?.Dispose();
+                // The write end of a pipe: its end is now on its way to the reader.
+                if (p is { Output: not null, Pipe: { } traffic }) traffic.Closed = true;
                 break;
         }
     }

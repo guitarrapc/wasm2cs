@@ -204,6 +204,9 @@ public partial class WasiPreview1
         switch (d)
         {
             case StreamDescriptor { Input: not null } sd:
+                // O_NONBLOCK: a read that would wait fails with EAGAIN instead. A stream cannot
+                // tell whether a read would wait, so such a descriptor is read through its pump.
+                if ((sd.Flags & FdflagNonblock) != 0 && bufs.Any(b => b.Item2 != 0) && !sd.Ready(out _)) return E(WasiErrno.Again);
                 foreach (var (addr, len) in bufs)
                 {
                     if (len == 0) continue;
@@ -266,6 +269,7 @@ public partial class WasiPreview1
                     try
                     {
                         output.Write(b);
+                        if (d is StreamDescriptor { Pipe: { } traffic }) Interlocked.Add(ref traffic.Written, b.Length);
                     }
                     catch (IOException e)
                     {

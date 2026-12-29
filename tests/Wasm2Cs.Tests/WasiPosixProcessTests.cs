@@ -91,6 +91,45 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
         Assert.Equal(Neg(WasiErrno.Child), w.proc_wait(_mem, pid, 0, 308)); // waited for once
     }
 
+    /// <summary>
+    /// O_NONBLOCK on the read end of a pipe: a read that would wait fails with EAGAIN, what the
+    /// guest has just written is there at once, and so is the end of the pipe once the write end
+    /// is closed (CPython's test_os and test_io read a pipe so).
+    /// </summary>
+    [Fact]
+    public void NonBlockingPipeRead()
+    {
+        using var w = new WasiPreview1();
+        for (int round = 0; round < 50; round++)
+        {
+            Assert.Equal(0, w.pipe(_mem, 300));
+            int rfd = (int)U32(300), wfd = (int)U32(304);
+            Assert.Equal(0, w.fd_fdstat_set_flags(_mem, rfd, 4 /* NONBLOCK */));
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(200, 4), 1024);
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 16);
+            Assert.Equal((int)WasiErrno.Again, w.fd_read(_mem, rfd, 200, 1, 208));
+
+            "spam"u8.CopyTo(Mem(1024, 4));
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 4);
+            Assert.Equal(0, w.fd_write(_mem, wfd, 200, 1, 208));
+            Assert.Equal(4u, U32(208));
+            Mem(1024, 4).Clear();
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 16);
+            Assert.Equal(0, w.fd_read(_mem, rfd, 200, 1, 208));
+            Assert.Equal(4u, U32(208));
+            Assert.Equal("spam", Encoding.UTF8.GetString(Mem(1024, 4)));
+
+            // Nothing more yet: still EAGAIN, not the end of the pipe.
+            Assert.Equal((int)WasiErrno.Again, w.fd_read(_mem, rfd, 200, 1, 208));
+            Assert.Equal(0, w.fd_close(_mem, wfd));
+            Assert.Equal(0, w.fd_read(_mem, rfd, 200, 1, 208));
+            Assert.Equal(0u, U32(208));
+            Assert.Equal(0, w.fd_read(_mem, rfd, 200, 1, 208));
+            Assert.Equal(0u, U32(208));
+            Assert.Equal(0, w.fd_close(_mem, rfd));
+        }
+    }
+
     [Fact]
     public void KillAndWaitAny()
     {

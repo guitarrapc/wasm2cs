@@ -115,7 +115,7 @@ public partial class WasiPreview1
                 if (read && f.File.GetSize(out var size) == WasiErrno.Success) nbytes = size > f.Position ? size - f.Position : 0;
                 return true;
             case StreamDescriptor sd when read && sd.Input != null:
-                return sd.StartPump().Ready(out nbytes);
+                return sd.Ready(out nbytes);
             case SocketDescriptor sock:
                 try
                 {
