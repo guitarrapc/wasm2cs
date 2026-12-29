@@ -246,7 +246,12 @@ public partial class WasiPreview1 : IDisposable
             lock (this) return Pump ??= new InputPump(Input!);
         }
 
-        public int Read(Span<byte> buffer) => Pump is { } p ? p.Read(buffer) : Input!.Read(buffer);
+        public int Read(Span<byte> buffer)
+        {
+            int got = Pump is { } p ? p.Read(buffer) : Input!.Read(buffer);
+            if (Pipe is { } traffic) Interlocked.Add(ref traffic.Taken, got);
+            return got;
+        }
 
         /// <summary>What the guest wrote into the pipe this descriptor is an end of; null for other streams.</summary>
         public PipeTraffic? Pipe;
@@ -268,8 +273,22 @@ public partial class WasiPreview1 : IDisposable
     /// <summary>The guest's writes to a pipe of <c>pipe</c>, shared by its two ends.</summary>
     private sealed class PipeTraffic
     {
+        /// <summary>
+        /// What a pipe holds before a non-blocking write to it fails with EAGAIN, as a pipe of
+        /// Linux does. The host's own limit differs by system and is not used: such a write
+        /// reads the pipe ahead (the read end's pump), so that it never waits in the host.
+        /// </summary>
+        public const long Capacity = 65536;
+
         /// <summary>The bytes written through the write end.</summary>
         public long Written;
+        /// <summary>The bytes read through the read end.</summary>
+        public long Taken;
+        /// <summary>The read end, until it is closed.</summary>
+        public volatile StreamDescriptor? Reader;
+
+        /// <summary>How many bytes a non-blocking write may add now.</summary>
+        public long Room => Capacity - (Interlocked.Read(ref Written) - Interlocked.Read(ref Taken));
         /// <summary>Whether the write end is closed, so that the end of the pipe is on its way to the reader.</summary>
         public volatile bool Closed;
     }
@@ -280,12 +299,15 @@ public partial class WasiPreview1 : IDisposable
         private readonly Queue<byte[]> _chunks = new();
         private int _offset; // into the first chunk
         private bool _eof;
+        private bool _abandoned;
         private long _pumped; // bytes taken from the stream
+        private readonly Stream _input;
 
         public readonly ManualResetEventSlim Changed = new(false);
 
         public InputPump(Stream input)
         {
+            _input = input;
             var t = new Thread(() =>
             {
                 var buf = new byte[4096];
@@ -300,19 +322,39 @@ public partial class WasiPreview1 : IDisposable
                     {
                         n = 0;
                     }
+                    bool abandoned;
                     lock (_lock)
                     {
-                        if (n == 0) _eof = true;
+                        abandoned = _abandoned;
+                        if (n == 0 || abandoned) _eof = true;
                         else _chunks.Enqueue(buf.AsSpan(0, n).ToArray());
                         _pumped += n;
                         Monitor.PulseAll(_lock);
                     }
                     Changed.Set();
-                    if (n == 0) return;
+                    if (abandoned) input.Dispose();
+                    if (n == 0 || abandoned) return;
                 }
             })
             { IsBackground = true, Name = "wasi stdin" };
             t.Start();
+        }
+
+        /// <summary>
+        /// The descriptor is closed: the stream is disposed, now if the pump has reached its
+        /// end, else by the pump when the read it waits in returns.
+        /// </summary>
+        public void Abandon()
+        {
+            lock (_lock)
+            {
+                if (!_eof)
+                {
+                    _abandoned = true;
+                    return;
+                }
+            }
+            _input.Dispose();
         }
 
         /// <summary>
@@ -391,8 +433,12 @@ public partial class WasiPreview1 : IDisposable
             case FileDescriptor f: f.File.Dispose(); break;
             case SocketDescriptor s: s.Socket.Dispose(); break;
             case StreamDescriptor { Owned: true } p:
-                p.Input?.Dispose();
+                // A pump may be waiting in a read of the stream, and disposing a pipe then waits
+                // for that read, which ends only with the write end: the pump disposes it.
+                if (p.Pump is { } pump) pump.Abandon();
+                else p.Input?.Dispose();
                 p.Output?.Dispose();
+                if (p is { Input: not null, Pipe: { } read }) read.Reader = null;
                 // The write end of a pipe: its end is now on its way to the reader.
                 if (p is { Output: not null, Pipe: { } traffic }) traffic.Closed = true;
                 break;

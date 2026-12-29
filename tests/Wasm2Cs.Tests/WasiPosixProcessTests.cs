@@ -130,6 +130,76 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// O_NONBLOCK on the write end of a pipe: writes fill the pipe to its capacity (the last
+    /// one in part) and then fail with EAGAIN until the reader has taken something out.
+    /// </summary>
+    [Fact]
+    public void NonBlockingPipeWrite()
+    {
+        var done = Task.Run(() =>
+        {
+            using var w = new WasiPreview1();
+            Assert.Equal(0, w.pipe(_mem, 300));
+            int rfd = (int)U32(300), wfd = (int)U32(304);
+            Assert.Equal(0, w.fd_fdstat_set_flags(_mem, rfd, 4 /* NONBLOCK */));
+            Assert.Equal(0, w.fd_fdstat_set_flags(_mem, wfd, 4 /* NONBLOCK */));
+            Mem(4096, 10000).Fill((byte)'x');
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(200, 4), 4096);
+            BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 10000);
+            long written = 0;
+            int r;
+            while ((r = w.fd_write(_mem, wfd, 200, 1, 208)) == 0)
+            {
+                Assert.InRange(U32(208), 1u, 10000u);
+                written += U32(208);
+                Assert.True(written <= 65536, $"{written} bytes went into the pipe");
+            }
+            Assert.Equal((int)WasiErrno.Again, r);
+            Assert.Equal(65536, written);
+
+            // The reader takes it all out, and the pipe has room again.
+            long read = 0;
+            while ((r = w.fd_read(_mem, rfd, 200, 1, 208)) == 0) read += U32(208);
+            Assert.Equal((int)WasiErrno.Again, r);
+            Assert.Equal(written, read);
+            Assert.Equal(0, w.fd_write(_mem, wfd, 200, 1, 208));
+            Assert.Equal(10000u, U32(208));
+        });
+        Assert.True(done.Wait(TimeSpan.FromSeconds(20)), "a non-blocking write to a full pipe waited");
+        done.GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// The read end of a pipe closes at once while its write end is still open, also after a
+    /// non-blocking read or a poll has started reading it ahead; so does the whole table.
+    /// </summary>
+    [Fact]
+    public void ReadEndClosesBeforeTheWriteEnd()
+    {
+        var done = Task.Run(() =>
+        {
+            using var w = new WasiPreview1();
+            for (int round = 0; round < 2; round++)
+            {
+                Assert.Equal(0, w.pipe(_mem, 300));
+                int rfd = (int)U32(300), wfd = (int)U32(304);
+                Assert.Equal(0, w.fd_fdstat_set_flags(_mem, rfd, 4 /* NONBLOCK */));
+                BinaryPrimitives.WriteUInt32LittleEndian(Mem(200, 4), 1024);
+                BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 16);
+                Assert.Equal((int)WasiErrno.Again, w.fd_read(_mem, rfd, 200, 1, 208));
+                // The first round closes the read end first; the second leaves both to Dispose.
+                if (round == 0)
+                {
+                    Assert.Equal(0, w.fd_close(_mem, rfd));
+                    Assert.Equal(0, w.fd_close(_mem, wfd));
+                }
+            }
+        });
+        Assert.True(done.Wait(TimeSpan.FromSeconds(20)), "closing the read end of a pipe waited for its write end");
+        done.GetAwaiter().GetResult();
+    }
+
     [Fact]
     public void KillAndWaitAny()
     {

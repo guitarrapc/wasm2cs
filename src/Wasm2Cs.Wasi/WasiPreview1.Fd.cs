@@ -262,14 +262,26 @@ public partial class WasiPreview1
         ulong total = 0;
         switch (d)
         {
-            case StreamDescriptor { Output: { } output }:
+            case StreamDescriptor { Output: { } output } sd:
+                // O_NONBLOCK on the write end of a pipe: a write takes what the pipe has room
+                // for, and fails with EAGAIN when it has none.
+                long room = long.MaxValue;
+                if ((sd.Flags & FdflagNonblock) != 0 && sd.Pipe is { } full && bufs.Any(b => b.Item2 != 0))
+                {
+                    room = full.Room;
+                    if (room <= 0) return E(WasiErrno.Again);
+                    full.Reader?.StartPump();
+                }
                 foreach (var (addr, len) in bufs)
                 {
                     TryBytes(memory, addr, len, out var b);
+                    if (b.Length > room) b = b[..(int)room];
+                    if (b.Length == 0 && len != 0) break;
                     try
                     {
                         output.Write(b);
-                        if (d is StreamDescriptor { Pipe: { } traffic }) Interlocked.Add(ref traffic.Written, b.Length);
+                        if (sd.Pipe is { } traffic) Interlocked.Add(ref traffic.Written, b.Length);
+                        room -= b.Length;
                     }
                     catch (IOException e)
                     {
@@ -277,7 +289,7 @@ public partial class WasiPreview1
                         if (total > 0) break;
                         return E(WasiErrno.Io);
                     }
-                    total += len;
+                    total += (ulong)b.Length;
                 }
                 output.Flush();
                 break;

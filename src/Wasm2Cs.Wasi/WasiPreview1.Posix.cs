@@ -406,7 +406,9 @@ public partial class WasiPreview1
             return Neg(WasiErrno.Nfile);
         }
         var traffic = new PipeTraffic();
-        int rfd = Add(new StreamDescriptor(server, null) { Kind = WasiFileType.Unknown, Owned = true, Pipe = traffic, RightsBase = RightFdRead | PollRight, RightsInheriting = 0 });
+        var reader = new StreamDescriptor(server, null) { Kind = WasiFileType.Unknown, Owned = true, Pipe = traffic, RightsBase = RightFdRead | PollRight, RightsInheriting = 0 };
+        traffic.Reader = reader;
+        int rfd = Add(reader);
         int wfd = Add(new StreamDescriptor(null, client) { Kind = WasiFileType.Unknown, Owned = true, Pipe = traffic, RightsBase = RightFdWrite | PollRight, RightsInheriting = 0 });
         WriteU32(memory, fdsOutPtr, (uint)rfd);
         WriteU32(memory, fdsOutPtr + 4, (uint)wfd);
