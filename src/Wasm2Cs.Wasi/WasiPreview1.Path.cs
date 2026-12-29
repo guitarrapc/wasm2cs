@@ -138,7 +138,7 @@ public partial class WasiPreview1
         int r = PathArg(memory, fd, path, pathLen, (dirflags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
         if (!TryBytes(memory, opened, 4, out _)) return Fault;
-        r = OpenAt(dir, p, oflags, rightsBase, rightsInheriting, fdflags, null, out int nfd);
+        r = OpenAt(dir, p, oflags, rightsBase, rightsInheriting, fdflags, null, EndsInSlash(memory, path, pathLen), out int nfd);
         if (r == Success) WriteU32(memory, opened, (uint)nfd);
         return r;
     }
@@ -148,7 +148,11 @@ public partial class WasiPreview1
     /// the permission bits of <paramref name="mode"/> where the file system keeps them, or the
     /// file system's default for null.
     /// </summary>
-    private int OpenAt(DirectoryDescriptor dir, string p, int oflags, long rightsBase, long rightsInheriting, int fdflags, uint? mode, out int opened)
+    /// <summary>Whether a path argument ends in a slash, which names a directory.</summary>
+    private static bool EndsInSlash(LinearMemory memory, ulong path, ulong pathLen) =>
+        pathLen != 0 && TryBytes(memory, path + pathLen - 1, 1, out var last) && last[0] == (byte)'/';
+
+    private int OpenAt(DirectoryDescriptor dir, string p, int oflags, long rightsBase, long rightsInheriting, int fdflags, uint? mode, bool trailingSlash, out int opened)
     {
         opened = -1;
         if ((oflags & ~0xF) != 0 || (uint)fdflags > 0x1F) return Inval;
@@ -175,6 +179,9 @@ public partial class WasiPreview1
         else if (e == WasiErrno.NoEnt)
         {
             if (!create || wantDir) return E(WasiErrno.NoEnt);
+            // A name that ends in a slash is a directory's, and open creates no directory
+            // (EISDIR on Linux).
+            if (trailingSlash) return E(WasiErrno.IsDir);
         }
         else
         {

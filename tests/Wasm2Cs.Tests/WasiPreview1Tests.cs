@@ -359,6 +359,22 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
 
     [Theory]
     [MemberData(nameof(FileSystems))]
+    public void ANameThatEndsInASlashCreatesNoFile(string kind)
+    {
+        using var w = new WasiPreview1(new WasiConfig { Preopens = [new("/", MakeFs(kind))] });
+        // As on Linux: EISDIR with O_CREAT, ENOENT without, and nothing is created.
+        Assert.Equal(-E(WasiErrno.IsDir), Open(w, 3, "new/", OCreat, RightsWrite));
+        Assert.Equal(-E(WasiErrno.NoEnt), Open(w, 3, "new/", 0, RightsRead));
+        Assert.Equal(-E(WasiErrno.NoEnt), Open(w, 3, "new", 0, RightsRead));
+        int fd = Open(w, 3, "new", OCreat, RightsWrite);
+        Assert.True(fd > 3);
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        // An existing file is no directory.
+        Assert.Equal(-E(WasiErrno.NotDir), Open(w, 3, "new/", OCreat, RightsWrite));
+    }
+
+    [Theory]
+    [MemberData(nameof(FileSystems))]
     public void AbsoluteLinksStayInTheirPreopen(string kind)
     {
         if (kind == "host" && OperatingSystem.IsWindows()) return; // needs a privilege there

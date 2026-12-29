@@ -374,7 +374,7 @@ public partial class WasiPreview1
         int r = GuestPathArg(memory, pathPtr, pathLen, (dirflags & LookupSymlinkFollow) != 0, out var dir, out var p);
         if (r != Success) return r;
         if (!TryBytes(memory, openedFdPtr, 4, out _)) return Neg(WasiErrno.Fault);
-        r = OpenAt(dir, p, oflags, fsRightsBase, (long)RightsAll, fdflags, (uint)mode & 0xFFF & ~Umask, out int fd);
+        r = OpenAt(dir, p, oflags, fsRightsBase, (long)RightsAll, fdflags, (uint)mode & 0xFFF & ~Umask, EndsInSlash(memory, pathPtr, (ulong)pathLen), out int fd);
         if (r != Success) return -r;
         WriteU32(memory, openedFdPtr, (uint)fd);
         return Success;
