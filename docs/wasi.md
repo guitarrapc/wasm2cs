@@ -154,7 +154,7 @@ Each preopen is a `WasiPreopen(guestPath, IWasiFileSystem)`:
 | File system | What it is |
 |---|---|
 | `HostFileSystem` | a directory of the host (`WasiPreopen.HostDirectory`) |
-| `MemoryFileSystem` | files in memory, with hard links |
+| `MemoryFileSystem` | files in memory, with hard links; `AddFile` sets one up, and `AddSharedFile` gives the same array to many file systems (copied when the guest first writes to the file) |
 | your own `IWasiFileSystem` | any policy: a wrapper that hides, logs or refuses |
 
 Every function of `WasiPreview1` is `virtual`, taking the guest's

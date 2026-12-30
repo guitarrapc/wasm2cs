@@ -452,6 +452,13 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         Assert.Equal(Ok, w.fd_close(_mem, fd));
         Assert.Equal("0123456789\0\0", Encoding.UTF8.GetString(fs.ReadFile("d/grow")!));
 
+        // A file given a time has it, to the nanosecond field of its stat.
+        var at = new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        fs.AddSharedFile("timed", shared, at);
+        int tl = Str(1000, "timed");
+        Assert.Equal(Ok, w.path_filestat_get(_mem, 3, 0, 1000, tl, 0));
+        Assert.Equal((ulong)at.ToUnixTimeSeconds() * 1_000_000_000, U64(48));
+
         // The caller's array, and the other file system's file of it, are as they were.
         Assert.Equal("0123456789", Encoding.UTF8.GetString(shared));
         Assert.Equal("0123456789", Encoding.UTF8.GetString(other.ReadFile("f")!));

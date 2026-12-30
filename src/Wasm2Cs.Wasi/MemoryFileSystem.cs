@@ -66,7 +66,7 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
     private ulong Now() => (ulong)(_time.GetUtcNow() - DateTimeOffset.UnixEpoch).Ticks * 100;
 
     /// <summary>Writes a file, creating the directories on its path. For setting up a guest's files.</summary>
-    public void AddFile(string path, ReadOnlySpan<byte> data) => Add(path, data.ToArray(), false);
+    public void AddFile(string path, ReadOnlySpan<byte> data) => Add(path, data.ToArray(), false, null);
 
     /// <summary>
     /// <see cref="AddFile"/> without the copy: the file's content is <paramref name="data"/>
@@ -74,13 +74,17 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
     /// of files given to many file systems (a language's standard library to each instance).
     /// The array is never written through this file system; the caller must not change it either.
     /// </summary>
-    public void AddSharedFile(string path, byte[] data)
+    /// <param name="modified">
+    /// The file's times, for the same file to have the same times in every file system it is
+    /// given to (what a cache keyed on a modification time needs); now when null.
+    /// </param>
+    public void AddSharedFile(string path, byte[] data, DateTimeOffset? modified = null)
     {
         ArgumentNullException.ThrowIfNull(data);
-        Add(path, data, true);
+        Add(path, data, true, modified);
     }
 
-    private void Add(string path, byte[] data, bool shared)
+    private void Add(string path, byte[] data, bool shared, DateTimeOffset? modified)
     {
         lock (_lock)
         {
@@ -97,7 +101,8 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
                 }
                 dir = n as DirNode ?? throw new IOException($"{parts[i]} is not a directory");
             }
-            var f = new FileNode(_nextInode++, Now()) { Data = data, Length = (ulong)data.Length, Shared = shared };
+            ulong time = modified is { } t ? (ulong)(t - DateTimeOffset.UnixEpoch).Ticks * 100 : Now();
+            var f = new FileNode(_nextInode++, time) { Data = data, Length = (ulong)data.Length, Shared = shared };
             dir.Entries[parts[^1]] = f;
         }
     }
