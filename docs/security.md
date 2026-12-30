@@ -8,6 +8,7 @@ code instead, in three layers.
 |---|---|---|---|
 | [Memory](#memory-confinement) | the guest reads or writes host memory | guarded address-space reservation | none for wasm32; one compare per memory64 access |
 | [Host access](#host-access) | the guest opens files, sockets or processes | deny-by-default WASI configuration | none |
+| [Call depth](#call-depth) | a recursion overflows the stack, which ends the process | a stack check where a recursion can pass | opt-in (`--stack-checks`) |
 | [CPU](#cpu-limits) | the guest never returns | step budget and `Interrupt` | opt-in (`--step-budget`) |
 
 ## Memory confinement
@@ -79,6 +80,27 @@ the embedder sets:
 | Host databases | `Users`, `System`, `Syslog` (none by default) |
 
 See [WASI runtime](wasi.md) for the full reference.
+
+## Call depth
+
+WebAssembly code runs on the thread's own stack here, as methods that call each other, and a
+.NET process cannot survive a stack overflow: a guest that recurses without end ends its host.
+A guest compiled from C usually guards its own stack, but that is the stack in its linear memory,
+and a function that keeps nothing there recurses unseen.
+
+`--stack-checks` makes the recursion a trap, `call stack exhausted`. A function that a recursion
+can pass through starts by comparing the stack pointer with the thread's limit: every function
+on a cycle of direct calls, and every function that calls through a table, a reference or an
+import (the calls whose target the translator does not know). Other functions are not checked,
+so the cost is a load and a compare in about a fifth of the functions of a large C program
+(2 % of the run time of a CPython benchmark).
+
+The limit leaves a margin at the end of the stack, for the unchecked calls below a check, the
+host's functions and the trap itself: an eighth of the stack, at least 256 KiB and at most
+16 MiB (`StackGuard.Margin`). The stack's bounds come from the system (Linux, macOS, Windows);
+elsewhere 256 KiB are assumed to be left at the first check. The instance stays usable after the
+trap, as after any trap, with whatever the guest left half done. Unwinding a deep stack takes
+time (seconds for hundreds of megabytes): give the guest's thread no more stack than it needs.
 
 ## CPU limits
 

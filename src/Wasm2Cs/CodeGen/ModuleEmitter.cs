@@ -22,6 +22,9 @@ public sealed class TranslationResult
 
     /// <summary>Defined functions left out because no root reaches them (dead-code elimination).</summary>
     public int DeadFunctions { get; internal set; }
+
+    /// <summary>Functions that start with a stack check (<see cref="TranslateOptions.StackChecks"/>).</summary>
+    public int StackCheckedFunctions { get; internal set; }
 }
 
 public sealed record ImportedValue(string Module, string Name, ExternalKind Kind, string Property, ValType? GlobalType);
@@ -441,7 +444,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "__Fork", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "StackGuard", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "__Fork", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -484,6 +487,7 @@ public sealed class ModuleEmitter
         var bodies = new string[n];
         var uses = new HashSet<int>[n];
         var refs = new HashSet<int>[n];
+        var callsOut = new bool[n];
         var errors = new ConcurrentBag<Exception>();
         Parallel.For(0, n, i =>
         {
@@ -495,6 +499,7 @@ public sealed class ModuleEmitter
                     bodies[i] = CsOverrides.Emit(this, m.ImportedFuncCount + i, ovr) + bodies[i];
                 uses[i] = fe.Uses;
                 refs[i] = fe.Refs;
+                callsOut[i] = fe.CallsOut;
             }
             catch (Exception ex)
             {
@@ -510,6 +515,19 @@ public sealed class ModuleEmitter
             foreach (int f in refs[i]) NeedRef(f);
         }
         result.DeadFunctions = live.Count(x => !x);
+        if (Options.StackChecks)
+        {
+            var cyclic = InCallCycle(uses, live);
+            string limit = SharedStack ? ClassName + ".__stackLimit" : "m.__stackLimit", span = SharedStack ? ClassName + ".__stackSpan" : "m.__stackSpan";
+            string check = $"            byte __sp; if ((nuint)(&__sp) - {limit} > {span}) StackGuard.Enter(&__sp, ref {limit}, ref {span});\n";
+            for (int i = 0; i < n; i++)
+            {
+                if (!live[i]) continue;
+                bool on = callsOut[i] || cyclic[i];
+                if (on) result.StackCheckedFunctions++;
+                bodies[i] = bodies[i].Replace(FunctionEmitter.StackCheckMarker, on ? check : "", StringComparison.Ordinal);
+            }
+        }
 
         // Tail calls name the callee's body method, known only now.
         for (int i = 0; i < n; i++)
@@ -583,6 +601,74 @@ public sealed class ModuleEmitter
         while (work.Count > 0)
             foreach (int f in uses[work.Pop()]) Add(f);
         return live;
+    }
+
+    /// <summary>
+    /// Whether threads may run in one instance at once (a shared memory): the stack limit the
+    /// checks read is then the thread's, not the instance's.
+    /// </summary>
+    private bool SharedStack => Module.Memories.Any(x => x.Shared) || Module.MemoryImports.Any(x => x.Memory!.Shared);
+
+    /// <summary>
+    /// The live defined functions on a cycle of the call graph <paramref name="uses"/> (direct
+    /// calls, and references taken, which only adds functions): those a recursion through direct
+    /// calls alone must pass. Tarjan's strongly connected components, without recursion.
+    /// </summary>
+    private bool[] InCallCycle(HashSet<int>[] uses, bool[] live)
+    {
+        int n = uses.Length, imported = Module.ImportedFuncCount, next = 0;
+        var index = new int[n];
+        var low = new int[n];
+        var onStack = new bool[n];
+        var cyclic = new bool[n];
+        Array.Fill(index, -1);
+        var stack = new Stack<int>();
+        var work = new Stack<(int Node, IEnumerator<int> Edges)>();
+        for (int root = 0; root < n; root++)
+        {
+            if (!live[root] || index[root] >= 0) continue;
+            Visit(root);
+            while (work.Count > 0)
+            {
+                var (v, edges) = work.Peek();
+                bool descended = false;
+                while (edges.MoveNext())
+                {
+                    int w = edges.Current - imported;
+                    if (w < 0 || w >= n || !live[w]) continue;
+                    if (w == v) cyclic[v] = true;
+                    if (index[w] < 0)
+                    {
+                        Visit(w);
+                        descended = true;
+                        break;
+                    }
+                    if (onStack[w]) low[v] = Math.Min(low[v], index[w]);
+                }
+                if (descended) continue;
+                work.Pop();
+                if (work.Count > 0) low[work.Peek().Node] = Math.Min(low[work.Peek().Node], low[v]);
+                if (low[v] != index[v]) continue;
+                var members = new List<int>();
+                int x;
+                do
+                {
+                    x = stack.Pop();
+                    onStack[x] = false;
+                    members.Add(x);
+                } while (x != v);
+                if (members.Count > 1) foreach (int y in members) cyclic[y] = true;
+            }
+        }
+        return cyclic;
+
+        void Visit(int v)
+        {
+            index[v] = low[v] = next++;
+            stack.Push(v);
+            onStack[v] = true;
+            work.Push((v, uses[v].GetEnumerator()));
+        }
     }
 
     /// <summary>The function exports the class exposes (<see cref="TranslateOptions.EntryExports"/>).</summary>
@@ -851,6 +937,13 @@ public sealed class ModuleEmitter
         for (int i = 0; i < m.Datas.Count; i++) if (HasDataField(i)) sb.Append($"    internal ReadOnlyMemory<byte> D{i};\n");
         for (int i = 0; i < m.Elems.Count; i++) sb.Append($"    internal object?[]? E{i};\n");
         sb.Append($"    private readonly FuncRef?[] _refs = new FuncRef?[{m.TotalFuncCount}];\n\n");
+        if (Options.StackChecks)
+        {
+            // What the stack checks compare the stack pointer with: StackGuard.Enter sets them to
+            // the limit of the thread that runs the code, whenever the pointer is outside them.
+            sb.Append(SharedStack ? "    [ThreadStatic] internal static nuint __stackLimit;\n    [ThreadStatic] internal static nuint __stackSpan;\n\n"
+                : "    internal nuint __stackLimit, __stackSpan;\n\n");
+        }
         if (Options.StepBudget)
         {
             sb.Append("    // ---------------------------------------------------------------- step budget\n\n");

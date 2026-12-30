@@ -192,6 +192,15 @@ public sealed class TranslateOptions
     /// </summary>
     public IReadOnlyDictionary<string, string> Gates { get; set; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// Check the host's stack where a recursion can pass: a function that is part of a cycle of
+    /// direct calls, or that calls through a table, a reference or an import, starts by comparing
+    /// the stack pointer with the thread's limit (<c>Wasm2Cs.Runtime.StackGuard</c>) and traps
+    /// (<c>call stack exhausted</c>) when little of the stack is left. Without it a recursion
+    /// that is too deep overflows the stack, which ends a .NET process. Off by default.
+    /// </summary>
+    public bool StackChecks { get; set; }
+
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;
 }

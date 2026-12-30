@@ -21,6 +21,7 @@ public sealed class WasmTrap : Exception
     public const string UnalignedAtomic = "unaligned atomic";
     public const string ExpectedSharedMemory = "expected shared memory";
     public const string StepLimit = "step limit reached";
+    public const string CallStackExhausted = "call stack exhausted";
     public const string Interrupted = "interrupted";
 
     /// <summary>

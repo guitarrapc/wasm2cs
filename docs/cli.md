@@ -28,6 +28,7 @@ WASI bindings) is chosen by the flags below; nothing else is needed.
 |---|---|
 | `--bounds-checks` | Check every memory access against `memory.size`. By default a wasm32 memory is a guarded `LinearMemory` (a 4 GiB reservation plus a guard) and its accesses carry no check: an out-of-bounds access is a `WasmTrap` on 64-bit Linux, macOS and Windows, and ends the process elsewhere. Use it for 32-bit hosts. See [Security model](security.md#memory-confinement). |
 | `--no-bounds-checks` | The default; accepted for older scripts. |
+| `--stack-checks` | Trap (`call stack exhausted`) before a recursion overflows the host's stack, which would end the process. See [Security model](security.md#call-depth). |
 | `--step-budget` | Count steps, for `SetStepLimit`, `Steps` and `Interrupt()`. See [Security model](security.md#cpu-limits). |
 | `--loop-steps-only` | With `--step-budget`, take steps at loop headers only, counted in the instance: no step at function entries and no count kept in locals around calls (the functions of `--outer-loop-steps` still keep one). Cheaper, still deterministic. See [Security model](security.md#cpu-limits). |
 | `--ordered-memory` | Plain loads and stores as acquire loads and release stores on arm64 hosts (`Ordered`; misaligned ones next to a full barrier), plain on x86. For code that shares a memory between threads and relies on x86-like ordering, such as a kernel whose barriers are compiler barriers only. |

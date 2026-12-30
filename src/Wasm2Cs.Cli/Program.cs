@@ -41,6 +41,8 @@ const string Usage = """
                                   (NONE for no export; default: every export)
           --keep-dead-funcs       translate every function, also those nothing reaches
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
+          --stack-checks          trap (call stack exhausted) before a recursion overflows the
+                                  host's stack
           --ordered-memory        plain loads and stores as acquire loads and release stores on
                                   arm64 hosts (x86-like ordering for threads sharing a memory)
           --loop-steps-only       with --step-budget, take steps at loop headers only (cheaper)
@@ -109,6 +111,7 @@ try
             case "--cs-overrides": options.CsOverrides = CsOverrideManifest.Load(Next()); break;
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
+            case "--stack-checks": options.StackChecks = true; break;
             case "--ordered-memory": options.OrderedMemory = true; break;
             case "--interrupt-checks": options.InterruptChecks = true; break;
             case "--loop-steps-only": options.StepsAtLoopsOnly = true; break;
@@ -153,5 +156,5 @@ Directory.CreateDirectory(output);
 foreach (var (name, text) in result.Sources) File.WriteAllText(Path.Combine(output, name), text);
 foreach (var (name, data) in result.Binaries) File.WriteAllBytes(Path.Combine(output, name), data);
 long chars = result.Sources.Values.Sum(s => (long)s.Length);
-Console.Error.WriteLine($"wasm2cs: {module.Functions.Count} functions ({result.DeadFunctions} dead, left out) -> {result.Sources.Count} files, {chars / 1024} KiB of C# in {sw.Elapsed.TotalSeconds:F1}s");
+Console.Error.WriteLine($"wasm2cs: {module.Functions.Count} functions ({result.DeadFunctions} dead, left out{(options.StackChecks ? $", {result.StackCheckedFunctions} with a stack check" : "")}) -> {result.Sources.Count} files, {chars / 1024} KiB of C# in {sw.Elapsed.TotalSeconds:F1}s");
 return 0;

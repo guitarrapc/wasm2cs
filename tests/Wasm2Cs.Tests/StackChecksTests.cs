@@ -1,0 +1,104 @@
+using System.Reflection;
+using Wasm2Cs.CodeGen;
+using Wasm2Cs.Runtime;
+using Wasm2Cs.Wasm;
+using Xunit;
+
+namespace Wasm2Cs.Tests;
+
+/// <summary>
+/// <see cref="TranslateOptions.StackChecks"/>: a recursion without end is the trap
+/// <c>call stack exhausted</c>, not a stack overflow (which would end the test process), whether
+/// it passes direct calls, a table or the host; a recursion that ends is not disturbed.
+/// </summary>
+public sealed class StackChecksTests
+{
+    // (type $t (func (param i32) (result i32)))  (import "env" "cb" (func $cb (type $t)))
+    // (table 1 funcref) (elem (i32.const 0) $ind)
+    // direct: direct(n + 1) + 1          ind: table[0](n) + 1, which is ind
+    // host:   cb(n) + 1                  depth: n == 0 ? 0 : depth(n - 1) + 1
+    private static readonly byte[] s_module =
+    [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+        0x02, 0x0a, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x02, 0x63, 0x62, 0x00, 0x00, 0x03, 0x05, 0x04, 0x00,
+        0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x07, 0x1f, 0x04, 0x06, 0x64, 0x69, 0x72,
+        0x65, 0x63, 0x74, 0x00, 0x01, 0x03, 0x69, 0x6e, 0x64, 0x00, 0x02, 0x04, 0x68, 0x6f, 0x73, 0x74,
+        0x00, 0x03, 0x05, 0x64, 0x65, 0x70, 0x74, 0x68, 0x00, 0x04, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00,
+        0x0b, 0x01, 0x02, 0x0a, 0x3b, 0x04, 0x0c, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x10, 0x01, 0x41,
+        0x01, 0x6a, 0x0b, 0x0c, 0x00, 0x20, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x41, 0x01, 0x6a, 0x0b,
+        0x09, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x01, 0x6a, 0x0b, 0x15, 0x00, 0x20, 0x00, 0x45, 0x04,
+        0x7f, 0x41, 0x00, 0x05, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x10, 0x04, 0x41, 0x01, 0x6a, 0x0b, 0x0b,
+    ];
+
+    private const string Host = "namespace S; public sealed class Host : M.IEnv { public int cb(M m, int p0) => m.host(p0); }";
+
+    [Theory]
+    [InlineData("direct", 1 << 20)]
+    [InlineData("ind", 1 << 20)]
+    [InlineData("host", 1 << 20)]
+    [InlineData("direct", 64 << 20)]
+    [InlineData("direct", 0)]
+    public void ARecursionWithoutEndTraps(string export, int stackBytes)
+    {
+        object inst = New(stackChecks: true, optimize: true);
+        var e = OnThread(stackBytes, () => Invoke(inst, export, 0));
+        Assert.Equal(WasmTrap.CallStackExhausted, Assert.IsType<WasmTrap>(e).Message);
+
+        // The instance goes on, on a thread with another stack too.
+        Assert.Null(OnThread(4 << 20, () => Assert.Equal(1000, Invoke(inst, "depth", 1000))));
+        Assert.Equal(WasmTrap.CallStackExhausted, Assert.IsType<WasmTrap>(OnThread(2 << 20, () => Invoke(inst, export, 0))).Message);
+    }
+
+    [Fact]
+    public void ADeepRecursionThatEndsRuns()
+    {
+        object inst = New(stackChecks: true, optimize: true);
+        Assert.Null(OnThread(64 << 20, () => Assert.Equal(200_000, Invoke(inst, "depth", 200_000))));
+    }
+
+    [Fact]
+    public void OnlyFunctionsARecursionCanPassAreChecked()
+    {
+        var with = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M", StackChecks = true });
+        Assert.Equal(4, with.StackCheckedFunctions);
+        Assert.Equal(4, string.Concat(with.Sources.Values).Split("StackGuard.Enter(").Length - 1);
+        var without = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M" });
+        Assert.DoesNotContain("StackGuard", string.Concat(without.Sources.Values));
+        Assert.DoesNotContain("\u0001", string.Concat(with.Sources.Values));
+    }
+
+    [Fact]
+    public void TheMarginIsAPartOfTheStack()
+    {
+        Assert.Equal((nuint)(256 << 10), StackGuard.Margin(1 << 20));
+        Assert.Equal((nuint)(1 << 20), StackGuard.Margin(8 << 20));
+        Assert.Equal((nuint)(16 << 20), StackGuard.Margin(256 << 20));
+        Assert.Equal((nuint)(128 << 10), StackGuard.Margin(256 << 10));
+    }
+
+    private static Exception? OnThread(int stackBytes, Action action)
+    {
+        Exception? caught = null;
+        var t = new Thread(() =>
+        {
+            try { action(); }
+            catch (TargetInvocationException e) { caught = e.InnerException; }
+            catch (Exception e) { caught = e; }
+        }, stackBytes);
+        t.Start();
+        t.Join();
+        return caught;
+    }
+
+    private static object New(bool stackChecks, bool optimize)
+    {
+        var t = ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M", StackChecks = stackChecks, Optimize = optimize });
+        var asm = Harness.CSharpCompiler.Compile("stack_" + Guid.NewGuid().ToString("N")[..8], t.Sources.Select(s => (s.Key, s.Value)).Append(("Host.cs", Host)), optimize: true);
+        var type = asm.GetType("S.M", throwOnError: true)!;
+        object imports = Activator.CreateInstance(type.GetNestedType("Imports")!)!;
+        imports.GetType().GetProperty("Env")!.SetValue(imports, Activator.CreateInstance(asm.GetType("S.Host", throwOnError: true)!));
+        return Activator.CreateInstance(type, imports)!;
+    }
+
+    private static int Invoke(object inst, string export, int n) => (int)inst.GetType().GetMethod(export)!.Invoke(inst, [n])!;
+}

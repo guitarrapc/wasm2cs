@@ -46,6 +46,15 @@ internal sealed class FunctionEmitter
     /// the code it emits: the edges of the call graph that dead-code elimination walks.</summary>
     internal HashSet<int> Uses { get; } = [];
 
+    /// <summary>Whether the code this body emits calls a function it does not name (through a
+    /// table or a reference) or an import: the calls a recursion may pass through unseen by
+    /// <see cref="Uses"/>.</summary>
+    internal bool CallsOut { get; private set; }
+
+    /// <summary>Stands, in each method of a function, for its stack check (<see cref="TranslateOptions.StackChecks"/>),
+    /// which the module emitter writes or drops once it knows the call graph.</summary>
+    internal const string StackCheckMarker = "\u0001SC\u0001\n";
+
     /// <summary>The functions this body takes a reference to (<c>ref.func</c>): each needs a
     /// <c>FuncRef</c> when the body is kept.</summary>
     internal HashSet<int> Refs { get; } = [];
@@ -337,6 +346,7 @@ internal sealed class FunctionEmitter
         }
         string mems = MemoryDeclarations();
         outSb.Append(mems);
+        if (_mod.Options.StackChecks) outSb.Append(StackCheckMarker);
         if (_mod.Options.StepBudget && _mod.Options.StepsAtLoopsOnly)
         {
             // No step at the entry: the loop headers take them, in the instance or in a local.
@@ -2862,6 +2872,7 @@ internal sealed class FunctionEmitter
 
     private void ReturnCallIndirect(int typeIndex, int table)
     {
+        CallsOut = true;
         if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[typeIndex];
         CheckTailResults(t);
@@ -2885,6 +2896,7 @@ internal sealed class FunctionEmitter
     {
         if (f >= _m.TotalFuncCount) throw new WasmFormatException("unknown function");
         Uses.Add(f);
+        if (f < _m.ImportedFuncCount) CallsOut = true;
         if (_mod.TableCallSlots.TryGetValue(f, out int slot))
         {
             // Through its entry of table 0.
@@ -3268,6 +3280,7 @@ internal sealed class FunctionEmitter
     /// <summary>call_ref: a call through a function reference of type <paramref name="typeIndex"/> (null traps; the type is the validator's).</summary>
     private void CallRef(int typeIndex)
     {
+        CallsOut = true;
         if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[typeIndex];
         var fr = Pop();
@@ -3280,6 +3293,7 @@ internal sealed class FunctionEmitter
 
     private void ReturnCallRef(int typeIndex)
     {
+        CallsOut = true;
         if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[typeIndex];
         CheckTailResults(t);
@@ -3330,6 +3344,7 @@ internal sealed class FunctionEmitter
 
     private void CallIndirect(int typeIndex, int table)
     {
+        CallsOut = true;
         if (typeIndex >= _m.Types.Count) throw new WasmFormatException("unknown type");
         var t = _m.Types[typeIndex];
         var idx = Pop();
