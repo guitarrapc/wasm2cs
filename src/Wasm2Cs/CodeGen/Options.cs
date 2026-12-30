@@ -193,13 +193,24 @@ public sealed class TranslateOptions
     public IReadOnlyDictionary<string, string> Gates { get; set; } = new Dictionary<string, string>();
 
     /// <summary>
-    /// Check the host's stack where a recursion can pass: a function that is part of a cycle of
-    /// direct calls, or that calls through a table, a reference or an import, starts by comparing
-    /// the stack pointer with the thread's limit (<c>Wasm2Cs.Runtime.StackGuard</c>) and traps
-    /// (<c>call stack exhausted</c>) when little of the stack is left. Without it a recursion
+    /// Check the host's stack: enough functions for every recursion to pass one (through direct
+    /// calls, tables, references or the host), and for no long run of calls to pass none, start by
+    /// comparing the stack pointer with the thread's limit (<c>Wasm2Cs.Runtime.StackGuard</c>) and
+    /// trap (<c>call stack exhausted</c>) when little of the stack is left. Without it a recursion
     /// that is too deep overflows the stack, which ends a .NET process. Off by default.
     /// </summary>
     public bool StackChecks { get; set; }
+
+    /// <summary>
+    /// Mark the functions whose body is at most this many bytes of wasm with
+    /// <c>MethodImplOptions.AggressiveInlining</c>, for the .NET compilers to inline them into their
+    /// callers: a call costs a translated function more than the few instructions of a small
+    /// body (the frame, and the registers saved for it). The translator's own inlining
+    /// (<see cref="Inline"/>) takes functions that call nothing; this reaches the small ones that
+    /// do call. The machine code grows with it (CPython: 48 gives 6 % more and 4 % fewer
+    /// instructions in a loop of calls; 160 nearly doubles it for 7 %). 0, the default, marks none.
+    /// </summary>
+    public int InlineHintBytes { get; set; }
 
     /// <summary>Make the module class and its import interfaces public.</summary>
     public bool Public { get; set; } = true;

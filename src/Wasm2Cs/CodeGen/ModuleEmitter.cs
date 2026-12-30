@@ -517,15 +517,14 @@ public sealed class ModuleEmitter
         result.DeadFunctions = live.Count(x => !x);
         if (Options.StackChecks)
         {
-            var cyclic = InCallCycle(uses, live);
+            var check = StackChecked(uses, callsOut, live);
             string limit = SharedStack ? ClassName + ".__stackLimit" : "m.__stackLimit", span = SharedStack ? ClassName + ".__stackSpan" : "m.__stackSpan";
-            string check = $"            byte __sp; if ((nuint)(&__sp) - {limit} > {span}) StackGuard.Enter(&__sp, ref {limit}, ref {span});\n";
+            string line = $"            byte __sp; if ((nuint)(&__sp) - {limit} > {span}) StackGuard.Enter(&__sp, ref {limit}, ref {span});\n";
             for (int i = 0; i < n; i++)
             {
                 if (!live[i]) continue;
-                bool on = callsOut[i] || cyclic[i];
-                if (on) result.StackCheckedFunctions++;
-                bodies[i] = bodies[i].Replace(FunctionEmitter.StackCheckMarker, on ? check : "", StringComparison.Ordinal);
+                if (check[i]) result.StackCheckedFunctions++;
+                bodies[i] = bodies[i].Replace(FunctionEmitter.StackCheckMarker, check[i] ? line : "", StringComparison.Ordinal);
             }
         }
 
@@ -609,36 +608,150 @@ public sealed class ModuleEmitter
     /// </summary>
     private bool SharedStack => Module.Memories.Any(x => x.Shared) || Module.MemoryImports.Any(x => x.Memory!.Shared);
 
+    /// <summary>The most calls in a row, each into a function without a stack check, that <see cref="StackChecked"/> leaves.</summary>
+    internal const int MaxUncheckedCalls = 24;
+
     /// <summary>
-    /// The live defined functions on a cycle of the call graph <paramref name="uses"/> (direct
-    /// calls, and references taken, which only adds functions): those a recursion through direct
-    /// calls alone must pass. Tarjan's strongly connected components, without recursion.
+    /// The live defined functions that start with a stack check: a set that every cycle of the
+    /// call graph passes through, and that every path of more than <see cref="MaxUncheckedCalls"/>
+    /// calls passes through, so that the stack used between two checks is bounded.
     /// </summary>
-    private bool[] InCallCycle(HashSet<int>[] uses, bool[] live)
+    /// <remarks>
+    /// The graph has the direct calls (<paramref name="uses"/>, which also holds the references
+    /// taken: more edges, never fewer), and one node more for the calls whose target is not
+    /// known: every function that makes one (<paramref name="callsOut"/>: through a table, a
+    /// reference or an import) has an edge to it, and it has an edge to every function a
+    /// reference is taken to and every export. The functions that make such a call are in the
+    /// set. The rest is chosen greedily: in each strongly connected component of what is left,
+    /// the function with the most calls in and out, weighted by the square of its size (a check
+    /// costs a large function less than a small one, and keeps small ones inlinable), until no
+    /// cycle is left; then the middle of the longest path, until none is too long.
+    /// The choice is deterministic.
+    /// </remarks>
+    private bool[] StackChecked(HashSet<int>[] uses, bool[] callsOut, bool[] live)
     {
-        int n = uses.Length, imported = Module.ImportedFuncCount, next = 0;
+        int n = uses.Length, imported = Module.ImportedFuncCount, unknown = n;
+        var succ = new int[n + 1][];
+        var targets = new SortedSet<int>();
+        foreach (int f in _refs.Keys) if (f >= imported && f - imported < n && live[f - imported]) targets.Add(f - imported);
+        succ[unknown] = [.. targets];
+        var marked = new bool[n + 1];
+        for (int i = 0; i < n; i++)
+        {
+            if (!live[i]) { succ[i] = []; continue; }
+            var to = new SortedSet<int>();
+            foreach (int f in uses[i])
+            {
+                int w = f - imported;
+                if (w == i) marked[i] = true;
+                else if (w >= 0 && w < n && live[w]) to.Add(w);
+            }
+            // A function that makes a call to an unknown target is checked: that breaks every
+            // cycle through the unknown node, with fewer functions than choosing among them does.
+            if (callsOut[i])
+            {
+                marked[i] = true;
+                to.Add(unknown);
+            }
+            succ[i] = [.. to];
+        }
+        var size = new long[n + 1];
+        for (int i = 0; i < n; i++) size[i] = Math.Max(1, Module.Functions[i].BodyEnd - Module.Functions[i].BodyStart);
+
+        // Cycles: one function of each component at a time.
+        var comp = new int[n + 1];
+        var indeg = new int[n + 1];
+        var outdeg = new int[n + 1];
+        while (true)
+        {
+            var order = Components(succ, marked, live, comp);
+            Array.Clear(indeg);
+            Array.Clear(outdeg);
+            var count = new Dictionary<int, int>();
+            foreach (int v in order) count[comp[v]] = count.GetValueOrDefault(comp[v]) + 1;
+            foreach (int v in order)
+            {
+                if (count[comp[v]] < 2) continue;
+                foreach (int w in succ[v])
+                {
+                    if (marked[w] || comp[w] != comp[v]) continue;
+                    outdeg[v]++;
+                    indeg[w]++;
+                }
+            }
+            var best = new Dictionary<int, int>();
+            foreach (int v in order)
+            {
+                if (v == unknown || count[comp[v]] < 2) continue;
+                if (!best.TryGetValue(comp[v], out int b) || Score(v) > Score(b) || Score(v) == Score(b) && v < b) best[comp[v]] = v;
+            }
+            if (best.Count == 0) break;
+            foreach (int v in best.Values) marked[v] = true;
+        }
+
+        // Long paths: what is left has no cycle, and Components gives it callees first.
+        var depth = new int[n + 1];
+        var next = new int[n + 1];
+        while (true)
+        {
+            var order = Components(succ, marked, live, comp);
+            int deepest = -1;
+            foreach (int v in order)
+            {
+                depth[v] = v == unknown ? 0 : 1;
+                next[v] = -1;
+                foreach (int w in succ[v])
+                {
+                    if (marked[w]) continue;
+                    int d = depth[w] + (v == unknown ? 0 : 1);
+                    if (d > depth[v]) { depth[v] = d; next[v] = w; }
+                }
+                if (deepest < 0 || depth[v] > depth[deepest] || depth[v] == depth[deepest] && v < deepest) deepest = v;
+            }
+            if (deepest < 0 || depth[deepest] <= MaxUncheckedCalls) break;
+            int at = deepest;
+            for (int steps = depth[deepest] / 2; steps > 0 || at == unknown;)
+            {
+                if (at != unknown) steps--;
+                at = next[at];
+            }
+            marked[at] = true;
+        }
+        return marked[..n];
+
+        double Score(int v) => (double)indeg[v] * outdeg[v] * size[v] * size[v];
+    }
+
+    /// <summary>
+    /// Tarjan's strongly connected components of the graph without the marked nodes, without
+    /// recursion: <paramref name="comp"/> gets each node's component, and the nodes are returned
+    /// with every node after those it has an edge to in another component.
+    /// </summary>
+    private static List<int> Components(int[][] succ, bool[] marked, bool[] live, int[] comp)
+    {
+        int n = succ.Length, counter = 0, comps = 0;
         var index = new int[n];
         var low = new int[n];
         var onStack = new bool[n];
-        var cyclic = new bool[n];
         Array.Fill(index, -1);
+        var order = new List<int>(n);
         var stack = new Stack<int>();
-        var work = new Stack<(int Node, IEnumerator<int> Edges)>();
+        var work = new Stack<(int Node, int Edge)>();
         for (int root = 0; root < n; root++)
         {
-            if (!live[root] || index[root] >= 0) continue;
+            if (marked[root] || index[root] >= 0 || root < live.Length && !live[root]) continue;
             Visit(root);
             while (work.Count > 0)
             {
-                var (v, edges) = work.Peek();
+                var (v, e) = work.Pop();
                 bool descended = false;
-                while (edges.MoveNext())
+                for (; e < succ[v].Length; e++)
                 {
-                    int w = edges.Current - imported;
-                    if (w < 0 || w >= n || !live[w]) continue;
-                    if (w == v) cyclic[v] = true;
+                    int w = succ[v][e];
+                    if (marked[w]) continue;
                     if (index[w] < 0)
                     {
+                        work.Push((v, e));
                         Visit(w);
                         descended = true;
                         break;
@@ -646,28 +759,27 @@ public sealed class ModuleEmitter
                     if (onStack[w]) low[v] = Math.Min(low[v], index[w]);
                 }
                 if (descended) continue;
-                work.Pop();
                 if (work.Count > 0) low[work.Peek().Node] = Math.Min(low[work.Peek().Node], low[v]);
                 if (low[v] != index[v]) continue;
-                var members = new List<int>();
                 int x;
                 do
                 {
                     x = stack.Pop();
                     onStack[x] = false;
-                    members.Add(x);
+                    comp[x] = comps;
+                    order.Add(x);
                 } while (x != v);
-                if (members.Count > 1) foreach (int y in members) cyclic[y] = true;
+                comps++;
             }
         }
-        return cyclic;
+        return order;
 
         void Visit(int v)
         {
-            index[v] = low[v] = next++;
+            index[v] = low[v] = counter++;
             stack.Push(v);
             onStack[v] = true;
-            work.Push((v, uses[v].GetEnumerator()));
+            work.Push((v, 0));
         }
     }
 
@@ -697,11 +809,14 @@ public sealed class ModuleEmitter
         }
     }
 
-    private string FileHeader() =>
+    /// <param name="first">The declaration that carries the class's attributes. The code reads no
+    /// local it has not written (C# sees to that), so the methods need no zeroed frame.</param>
+    private string FileHeader(bool first = false) =>
         "// <auto-generated>\n// Generated by wasm2cs. Do not edit.\n// </auto-generated>\n" +
         "#pragma warning disable\n" +
         "using System;\nusing System.Numerics;\nusing System.Runtime.Intrinsics;\nusing Wasm2Cs.Runtime;\n\n" +
         $"namespace {Options.Namespace};\n\n" +
+        (first ? "[System.Runtime.CompilerServices.SkipLocalsInit]\n" : "") +
         $"{Visibility} sealed unsafe partial class {ClassName}\n{{\n";
 
     private string Visibility => Options.Public ? "public" : "internal";
@@ -797,7 +912,7 @@ public sealed class ModuleEmitter
     {
         var m = Module;
         var sb = new StringBuilder();
-        sb.Append(FileHeader());
+        sb.Append(FileHeader(first: true));
         string C = ClassName;
 
         // ---- imports ----

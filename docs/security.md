@@ -2,7 +2,7 @@
 
 A translated module is ordinary C# code in your process, so isolation
 cannot come from a separate engine. wasm2cs builds it into the generated
-code instead, in three layers.
+code instead, in four layers.
 
 | Layer | Threat | Mechanism | Cost |
 |---|---|---|---|
@@ -88,12 +88,12 @@ WebAssembly code runs on the thread's own stack here, as methods that call each 
 A guest compiled from C usually guards its own stack, but that is the stack in its linear memory,
 and a function that keeps nothing there recurses unseen.
 
-`--stack-checks` makes the recursion a trap, `call stack exhausted`. A function that a recursion
-can pass through starts by comparing the stack pointer with the thread's limit: every function
-on a cycle of direct calls, and every function that calls through a table, a reference or an
-import (the calls whose target the translator does not know). Other functions are not checked,
-so the cost is a load and a compare in about a fifth of the functions of a large C program
-(2 % of the run time of a CPython benchmark).
+`--stack-checks` makes the recursion a trap, `call stack exhausted`. Some functions start by
+comparing the stack pointer with the thread's limit: enough of them for every cycle of calls to
+pass one, and for no run of more than 24 calls to pass none. Those are every function that calls
+through a table, a reference or an import (the calls whose target the translator does not know),
+and, for the cycles of direct calls that leaves, a few large functions chosen on the call graph.
+For CPython that is 1167 of 10141 functions, and 2 to 4 % more instructions in its benchmarks.
 
 The limit leaves a margin at the end of the stack, for the unchecked calls below a check, the
 host's functions and the trap itself: an eighth of the stack, at least 256 KiB and at most

@@ -128,9 +128,11 @@ public sealed class Table
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref TableEntry Callee(uint index, int typeId)
     {
-        if (index >= _size) Throw(WasmTrap.UndefinedElement);
-        ref var e = ref _entries[index];
-        if (e.TypeId != typeId) NotExactly(index, typeId);
+        // The array is as long as the table: one compare is the table's bound and the array's.
+        var entries = _entries;
+        if (index >= (uint)entries.Length) Throw(WasmTrap.UndefinedElement);
+        ref var e = ref entries[index];
+        if (e.TypeId != typeId) return ref NotExactly(index, typeId);
         return ref e;
     }
 
@@ -141,11 +143,12 @@ public sealed class Table
     /// grew a translated Linux kernel's machine code by 5%).
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void NotExactly(uint index, int typeId)
+    private ref TableEntry NotExactly(uint index, int typeId)
     {
         Resolve(index);
         ref var e = ref _entries[index];
         if (e.TypeId != typeId && !TypeRegistry.IsSubtype(e.TypeId, typeId)) Mismatch(e);
+        return ref e;
     }
 
     /// <summary>Makes a pending entry's reference (<see cref="InitLazy"/>).</summary>

@@ -67,6 +67,18 @@ public sealed class StackChecksTests
         Assert.DoesNotContain("\u0001", string.Concat(with.Sources.Values));
     }
 
+    /// <summary><see cref="TranslateOptions.InlineHintBytes"/> marks the functions up to that size, and no other.</summary>
+    [Fact]
+    public void SmallFunctionsAreMarkedForInlining()
+    {
+        static int Marked(int bytes) => string.Concat(ModuleEmitter.Translate(Parser.Parse(s_module), new TranslateOptions { Namespace = "S", ClassName = "M", InlineHintBytes = bytes }).Sources.Values)
+            .Split("MethodImplOptions.AggressiveInlining)]\n    internal static").Length - 1;
+        Assert.Equal(0, Marked(0));
+        Assert.Equal(1, Marked(8));     // host: 8 bytes
+        Assert.Equal(3, Marked(12));    // and direct, ind: 11 bytes
+        Assert.Equal(4, Marked(64));    // and depth: 20 bytes
+    }
+
     [Fact]
     public void TheMarginIsAPartOfTheStack()
     {

@@ -43,6 +43,8 @@ const string Usage = """
           --step-budget           count steps, for SetStepLimit, Steps and Interrupt
           --stack-checks          trap (call stack exhausted) before a recursion overflows the
                                   host's stack
+          --inline-hint <bytes>   ask the .NET compilers to inline functions of at most this
+                                  many bytes of wasm (default: 0, none)
           --ordered-memory        plain loads and stores as acquire loads and release stores on
                                   arm64 hosts (x86-like ordering for threads sharing a memory)
           --loop-steps-only       with --step-budget, take steps at loop headers only (cheaper)
@@ -112,6 +114,7 @@ try
             case "--wasi": options.Wasi = true; break;
             case "--step-budget": options.StepBudget = true; break;
             case "--stack-checks": options.StackChecks = true; break;
+            case "--inline-hint": options.InlineHintBytes = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--ordered-memory": options.OrderedMemory = true; break;
             case "--interrupt-checks": options.InterruptChecks = true; break;
             case "--loop-steps-only": options.StepsAtLoopsOnly = true; break;

@@ -325,6 +325,10 @@ internal sealed class FunctionEmitter
             EmitTailWrapper(outSb, name);
             name += ModuleEmitter.TailBodySuffix;
         }
+        // Small functions that call others are left to the .NET compilers to inline (the
+        // translator's own inlining takes leaves): on their own they pass over most of them.
+        if (!_tailCalls && _regionCount == 0 && guard == null && _end - _pos <= _mod.Options.InlineHintBytes)
+            outSb.Append("    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n");
         outSb.Append("    internal static ").Append(ModuleEmitter.ReturnType(_type.Results)).Append(' ').Append(name).Append('(');
         outSb.Append(_mod.ClassName).Append(" m");
         for (int i = 0; i < _type.Params.Length; i++)
