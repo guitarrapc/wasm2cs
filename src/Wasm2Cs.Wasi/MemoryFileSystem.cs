@@ -31,6 +31,8 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
     {
         public byte[] Data = [];
         public ulong Length;
+        /// <summary>Whether <see cref="Data"/> is a caller's array (AddSharedFile): copied before the first write.</summary>
+        public bool Shared;
         public override WasiFileType Type => WasiFileType.RegularFile;
         public override ulong Size => Length;
     }
@@ -64,7 +66,21 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
     private ulong Now() => (ulong)(_time.GetUtcNow() - DateTimeOffset.UnixEpoch).Ticks * 100;
 
     /// <summary>Writes a file, creating the directories on its path. For setting up a guest's files.</summary>
-    public void AddFile(string path, ReadOnlySpan<byte> data)
+    public void AddFile(string path, ReadOnlySpan<byte> data) => Add(path, data.ToArray(), false);
+
+    /// <summary>
+    /// <see cref="AddFile"/> without the copy: the file's content is <paramref name="data"/>
+    /// itself until the guest first writes to the file, which copies it. For the same large set
+    /// of files given to many file systems (a language's standard library to each instance).
+    /// The array is never written through this file system; the caller must not change it either.
+    /// </summary>
+    public void AddSharedFile(string path, byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        Add(path, data, true);
+    }
+
+    private void Add(string path, byte[] data, bool shared)
     {
         lock (_lock)
         {
@@ -81,7 +97,7 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
                 }
                 dir = n as DirNode ?? throw new IOException($"{parts[i]} is not a directory");
             }
-            var f = new FileNode(_nextInode++, Now()) { Data = data.ToArray(), Length = (ulong)data.Length };
+            var f = new FileNode(_nextInode++, Now()) { Data = data, Length = (ulong)data.Length, Shared = shared };
             dir.Entries[parts[^1]] = f;
         }
     }
@@ -450,8 +466,10 @@ public sealed class MemoryFileSystem : IWasiPosixFileSystem
 
         private void Reserve(ulong size)
         {
-            if ((ulong)node.Data.Length >= size) return;
-            var n = new byte[Math.Max((int)size, Math.Min(int.MaxValue, node.Data.Length * 2))];
+            // Every write comes through here first: a shared array is left as it is and copied.
+            if ((ulong)node.Data.Length >= size && !node.Shared) return;
+            node.Shared = false;
+            var n = new byte[Math.Max(Math.Max((int)size, (int)node.Length), Math.Min(int.MaxValue, node.Data.Length * 2))];
             node.Data.AsSpan(0, (int)node.Length).CopyTo(n);
             node.Data = n;
         }

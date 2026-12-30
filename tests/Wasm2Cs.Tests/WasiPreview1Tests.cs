@@ -410,6 +410,53 @@ public sealed unsafe class WasiPreview1Tests : IDisposable
         Assert.Equal(-E(WasiErrno.NotCapable), Open(w, 4, "ln", 0, RightsRead));
     }
 
+    /// <summary>A shared file's array is the caller's: every way of writing copies it first.</summary>
+    [Fact]
+    public void MemoryFileSystemSharedFilesAreCopiedOnWrite()
+    {
+        byte[] shared = "0123456789"u8.ToArray();
+        string[] names = ["over", "append", "trunc", "otrunc", "grow"];
+        var fs = new MemoryFileSystem();
+        var other = new MemoryFileSystem();
+        foreach (string n in names) fs.AddSharedFile("d/" + n, shared);
+        other.AddSharedFile("f", shared);
+        using var w = new WasiPreview1(new WasiConfig { Preopens = [new("/", fs)] });
+
+        int fd = Open(w, 3, "d/over", 0, RightsRead);
+        Assert.Equal("0123456789", Read(w, fd));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+
+        fd = Open(w, 3, "d/over", 0, RightsWrite);
+        Write(w, fd, "ab");
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal("ab23456789", Encoding.UTF8.GetString(fs.ReadFile("d/over")!));
+
+        fd = Open(w, 3, "d/append", 0, RightsWrite, fdflags: 1 /* APPEND */);
+        Write(w, fd, "xy");
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal("0123456789xy", Encoding.UTF8.GetString(fs.ReadFile("d/append")!));
+
+        fd = Open(w, 3, "d/trunc", 0, RightsWrite);
+        Assert.Equal(Ok, w.fd_filestat_set_size(_mem, fd, 3));
+        Assert.Equal(Ok, w.fd_filestat_set_size(_mem, fd, 6));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal("012\0\0\0", Encoding.UTF8.GetString(fs.ReadFile("d/trunc")!));
+
+        fd = Open(w, 3, "d/otrunc", OTrunc, RightsWrite);
+        Write(w, fd, "new");
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal("new", Encoding.UTF8.GetString(fs.ReadFile("d/otrunc")!));
+
+        fd = Open(w, 3, "d/grow", 0, RightsWrite);
+        Assert.Equal(Ok, w.fd_filestat_set_size(_mem, fd, 12));
+        Assert.Equal(Ok, w.fd_close(_mem, fd));
+        Assert.Equal("0123456789\0\0", Encoding.UTF8.GetString(fs.ReadFile("d/grow")!));
+
+        // The caller's array, and the other file system's file of it, are as they were.
+        Assert.Equal("0123456789", Encoding.UTF8.GetString(shared));
+        Assert.Equal("0123456789", Encoding.UTF8.GetString(other.ReadFile("f")!));
+    }
+
     [Fact]
     public void MemoryFileSystemSetupAndHardLinks()
     {
