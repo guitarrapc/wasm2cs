@@ -27,7 +27,7 @@ wasm2go has every one (✅). The table gives wasm2cs's column and the difference
 | `fd_close` | ✅ | |
 | `fd_datasync` / `fd_sync` | ✅ | `Sync` for files, `Flush` for stdout/stderr |
 | `fd_fdstat_get` | ✅ | |
-| `fd_fdstat_set_flags` | ✅ | `APPEND` and `NONBLOCK` (sockets) take effect |
+| `fd_fdstat_set_flags` | ✅ | `APPEND` and `NONBLOCK` take effect: `NONBLOCK` on sockets, on reads of streams (stdin, pipes) and on writes to a guest's `pipe` (full at 65,536 bytes, as on Linux), which fail with `EAGAIN` instead of waiting |
 | `fd_fdstat_set_rights` | ✅ | only lowering rights is allowed; rights do not restrict operations (as in wasm2go) |
 | `fd_filestat_get` | ✅ | for the host FS on Linux, the host's inode, device and link count (`statx`); on other OSes the inode is a hash of the path |
 | `fd_filestat_set_size` | ✅ | |
@@ -41,8 +41,8 @@ wasm2go has every one (✅). The table gives wasm2cs's column and the difference
 | `path_create_directory` | ✅ | |
 | `path_filestat_get` / `path_filestat_set_times` | ✅ | |
 | `path_link` | ✅ | `MemoryFileSystem`, and `HostFileSystem` with `linkat` on Linux and .NET 11's `File.CreateHardLink` elsewhere |
-| `path_open` | ✅ | `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_DIRECTORY`, `APPEND`, and not following links |
-| `path_readlink` / `path_symlink` | ✅ | links to absolute paths are not followed (`ENOTCAPABLE`) |
+| `path_open` | ✅ | `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_DIRECTORY`, `APPEND`, and not following links; with `O_CREAT` a missing name that ends in a slash is `EISDIR`, as on Linux |
+| `path_readlink` / `path_symlink` | ✅ | a link's absolute target is a path of the guest: followed inside the same preopened directory, refused otherwise (`ENOTCAPABLE`) |
 | `path_remove_directory` / `path_unlink_file` / `path_rename` | ✅ | |
 | `poll_oneoff` | ✅ | clocks (relative and absolute) and fds; stdin waits for data or EOF, sockets for the host socket's state; a clock's wait does not end early; a signal the guest handles ends it with `EINTR`, as in wasm2go |
 | `proc_exit` | ✅ | `WasiExitException`, which `Run` turns into the exit code |

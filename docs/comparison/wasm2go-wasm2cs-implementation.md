@@ -19,9 +19,10 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | --- | --- | --- |
 | Operand stack, locals | SSA values, given the shortest free names once the function is built (v0.9.1; `vN` before) | folded into expressions; temporaries per stack depth; locals `l{n}` |
 | Control flow | structured if/for/switch; goto when irreducible, or when a block that several paths join at would be copied (v0.8.1), blocks laid out so that jumps to the next statement drop out (v0.9.1) | labels and `goto`; `br_table` is `switch`: each block once |
-| Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` in nested classes `F_0`, `F_1`, … (#90) |
+| Functions | `FnN(m *Module, …)` | static `F{index}_{name}(Class m, …)` in nested classes `F_0`, `F_1`, … (#90), their frames not zeroed (`SkipLocalsInit`) |
 | SIMD | `[2]uint64` and helper calls (assembly on amd64/arm64) | `Vector128<byte>` and .NET's `Vector128` API, SSE/AdvSimd intrinsics where wasm needs them |
 | Tail calls | ― | trampoline: the stack does not grow |
+| Call depth | Go's growing stacks, no check | with `--stack-checks`, some functions compare the stack pointer with the thread's limit (`StackGuard`): those that call through a table, a reference or an import, one or more in each cycle of direct calls left, and the middle of a run of more than 24 calls without a check |
 | Integer arithmetic | helpers check zero divisors and overflow | C# operators; .NET exceptions become traps at the boundary |
 | Float conversions, min/max | helpers | .NET's saturating conversions; `W` helpers for trapping ones and NaN |
 | Large functions | loop outlining, constant tables | `--outline N` (off by default: NativeAOT and ReadyToRun do not need it) |
@@ -36,7 +37,7 @@ How each does it, in short. What each can do is in [wasm2go-wasm2cs-features.md]
 | arm64 ordering | plain accesses | plain; `--ordered-memory` makes them acquire/release |
 | Atomics | `sync/atomic` in line: the pointer is computed at the access and passed to a small helper the Go compiler inlines (one instruction for full-width add, sub, and, or, xchg; a CAS loop on the word for xor, cmpxchg and 8/16-bit lanes); a misaligned access does not trap | `Volatile` and `Interlocked` in line: the pointer is computed at the access and passed to a small helper the JIT inlines; loads `Volatile.Read`, stores `Interlocked.Exchange` (sequentially consistent, #98); full-width read-modify-writes and 8/16-bit xchg and cmpxchg are `Interlocked` intrinsics (the JIT picks the instruction: LOCK XADD, XCHG, CMPXCHG on x64, LSE atomics on arm64), xor and 8/16-bit add, sub, and, or, xor a CAS loop on the lane; a misaligned access traps, as the spec says |
 | wait / notify | parking lot per module, shared by joined instances (`JoinAgent`, v0.9.0); unshared wait returns 1 | queue per address; unshared wait traps (as the spec says) |
-| Tables, `call_indirect` | `[]any` (table 0), Go type assertion | `Table` of {function pointer, instance, type id}; type ids compared, call through `delegate*`; active element segments' references made on first use (`Table.InitLazy`, #97), the subtype check out of line (#96) |
+| Tables, `call_indirect` | `[]any` (table 0), Go type assertion | `Table` of {function pointer, instance, type id}; one compare of the index with the array's length, type ids compared, call through `delegate*`; active element segments' references made on first use (`Table.InitLazy`, #97), the subtype check out of line (#96) |
 | Globals | fields | fields; imported or exported mutable ones are `GlobalCell<T>` |
 | Data | `data.bin` via `//go:embed` | base64 or an embedded resource (deflated with `--data`); runs of active segments as one `W.InitActiveRun` (#92) |
 
