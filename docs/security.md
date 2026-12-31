@@ -98,7 +98,10 @@ For CPython that is 1167 of 10141 functions, and 2 to 4 % more instructions in i
 The limit leaves a margin at the end of the stack, for the unchecked calls below a check, the
 host's functions and the trap itself: an eighth of the stack, at least 256 KiB and at most
 16 MiB (`StackGuard.Margin`). The stack's bounds come from the system (Linux, macOS, Windows);
-elsewhere 256 KiB are assumed to be left at the first check. The instance stays usable after the
+elsewhere 256 KiB are assumed to be left at the first check. An instance may be used by one thread
+after another: it takes the limit of the thread anew each time it is entered, by an export or by
+another instance's call through a table or a reference (translate that one with `--stack-checks`
+too). The instance stays usable after the
 trap, as after any trap, with whatever the guest left half done. Unwinding a deep stack takes
 time (seconds for hundreds of megabytes): give the guest's thread no more stack than it needs.
 
