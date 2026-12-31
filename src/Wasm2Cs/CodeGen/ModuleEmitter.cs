@@ -444,7 +444,7 @@ public sealed class ModuleEmitter
     private static readonly HashSet<string> s_reserved =
     [
         "W", "Math", "MathF", "BitConverter", "BitOperations", "Table", "TableEntry", "FuncRef", "LinearMemory",
-        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "StackGuard", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "__Fork", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
+        "GlobalCell", "TypeRegistry", "TailCall", "Simd", "Vector128", "Atomics", "Tag", "WasmException", "WasmTrap", "StepBudget", "StackGuard", "IStackLimited", "Imports", "WasiImports", "WasiPosixImports", "WasiThreadsImports", "imports_", "__Fork", "Ref", "Refs", "InstanceInit", "GlobalWords", "SaveGlobals", "RestoreGlobals", "InstallDataSegments", "Unsafe", "System", "M", "Mem0", "Tab0",
     ];
 
     // ------------------------------------------------------------------ translation
@@ -607,6 +607,21 @@ public sealed class ModuleEmitter
     /// checks read is then the thread's, not the instance's.
     /// </summary>
     private bool SharedStack => Module.Memories.Any(x => x.Shared) || Module.MemoryImports.Any(x => x.Memory!.Shared);
+
+    /// <summary>
+    /// Whether a function reference of another instance can be in a table or a value of this module:
+    /// through a table others see, a global or a function type with a reference, or a host that
+    /// sets the slots of <see cref="TranslateOptions.TableCalls"/>. A module without any of these
+    /// (most C programs) calls only its own functions through its tables.
+    /// </summary>
+    internal bool ForeignReferences => _foreignReferences ??=
+        Module.HasGcTypes || Module.TableImports.Count > 0 || Options.TableCalls.Count > 0
+        || Module.Exports.Any(x => x.Kind == ExternalKind.Table || x.Kind == ExternalKind.Global && !IsNumber(Module.GlobalTypeOf(x.Index).Type))
+        || Enumerable.Range(0, Module.GlobalImports.Count).Any(i => !IsNumber(Module.GlobalTypeOf(i).Type))
+        || Module.Types.Any(t => !t.Params.All(IsNumber) || !t.Results.All(IsNumber));
+    private bool? _foreignReferences;
+
+    private static bool IsNumber(ValType t) => t is ValType.I32 or ValType.I64 or ValType.F32 or ValType.F64 or ValType.V128;
 
     /// <summary>The most calls in a row, each into a function without a stack check, that <see cref="StackChecked"/> leaves.</summary>
     internal const int MaxUncheckedCalls = 24;
@@ -817,7 +832,7 @@ public sealed class ModuleEmitter
         "using System;\nusing System.Numerics;\nusing System.Runtime.Intrinsics;\nusing Wasm2Cs.Runtime;\n\n" +
         $"namespace {Options.Namespace};\n\n" +
         (first ? "[System.Runtime.CompilerServices.SkipLocalsInit]\n" : "") +
-        $"{Visibility} sealed unsafe partial class {ClassName}\n{{\n";
+        $"{Visibility} sealed unsafe partial class {ClassName}{(first && Options.StackChecks && !SharedStack ? " : IStackLimited" : "")}\n{{\n";
 
     private string Visibility => Options.Public ? "public" : "internal";
 
@@ -1057,7 +1072,7 @@ public sealed class ModuleEmitter
             // What the stack checks compare the stack pointer with: StackGuard.Enter sets them to
             // the limit of the thread that runs the code, whenever the pointer is outside them.
             sb.Append(SharedStack ? "    [ThreadStatic] internal static nuint __stackLimit;\n    [ThreadStatic] internal static nuint __stackSpan;\n\n"
-                : "    internal nuint __stackLimit, __stackSpan;\n\n");
+                : "    internal nuint __stackLimit, __stackSpan;\n    void IStackLimited.ForgetStackLimit() => __stackLimit = __stackSpan = 0;\n\n");
         }
         if (Options.StepBudget)
         {
@@ -1361,13 +1376,22 @@ public sealed class ModuleEmitter
                         var call = new StringBuilder(FuncRef(x.Index)).Append("(this");
                         for (int i = 0; i < t.Params.Length; i++) call.Append(", p").Append(i);
                         call.Append(')');
+                        // The thread may be another than the last one, on a part of that one's stack.
+                        string forget = Options.StackChecks && !SharedStack ? "__stackLimit = __stackSpan = 0;" : "";
+                        if (Options.BoundsChecks && forget != "")
+                        {
+                            sb.Append(")\n    {\n        ").Append(forget).Append("\n        ")
+                                .Append(t.Results.Length > 0 ? "return " : "").Append(call).Append(";\n    }\n\n");
+                            break;
+                        }
                         if (Options.BoundsChecks)
                         {
                             sb.Append(") => ").Append(call).Append(";\n\n");
                             break;
                         }
                         // A fault in a guarded memory arrives as a NullReferenceException.
-                        sb.Append(")\n    {\n        GuardTraps.EnterThread();\n        try\n        {\n            ");
+                        if (forget != "") forget = "        " + forget + "\n";
+                        sb.Append(")\n    {\n" + forget + "        GuardTraps.EnterThread();\n        try\n        {\n            ");
                         if (t.Results.Length > 0) sb.Append("return ");
                         sb.Append(call).Append(";\n        }\n");
                         sb.Append("        catch (NullReferenceException e) when (GuardTraps.Take())\n        {\n");

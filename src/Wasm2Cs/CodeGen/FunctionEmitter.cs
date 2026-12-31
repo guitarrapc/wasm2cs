@@ -2874,6 +2874,10 @@ internal sealed class FunctionEmitter
         TailReturn();
     }
 
+    /// <summary>What a call of an entry or reference <paramref name="target"/> does first for the stack checks (another instance may hold a limit even if this module's is the thread's).</summary>
+    private string Into(string target) =>
+        _mod.Options.StackChecks && _mod.ForeignReferences ? $"StackGuard.Into({target}.Instance, m); " : "";
+
     private void ReturnCallIndirect(int typeIndex, int table)
     {
         CallsOut = true;
@@ -2883,7 +2887,7 @@ internal sealed class FunctionEmitter
         _tailCalls = true;
         var idx = Pop();
         string store = StoreTailArgs(t);
-        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {_mod.TypeIdFieldOf(typeIndex)}); " + store
+        Line($"{{ ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {_mod.TypeIdFieldOf(typeIndex)}); " + Into("ce") + store
             + "TailCall.Fn = ce.TailFn; TailCall.Instance = ce.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
         TailReturn();
     }
@@ -3291,7 +3295,7 @@ internal sealed class FunctionEmitter
         string args = Args(t.Params.Length);
         string fp = ModuleEmitter.FunctionPointerType(t, "object");
         string call = $"(({fp})cr.Fn)(cr.Instance{args})";
-        string prefix = $"var cr = W.CallRef({fr.Expr}); ";
+        string prefix = $"var cr = W.CallRef({fr.Expr}); {Into("cr")}";
         EmitBracedCall(prefix, call, t.Results);
     }
 
@@ -3312,7 +3316,7 @@ internal sealed class FunctionEmitter
             Line(slot + " = " + fr.Expr + ";");
         }
         string store = StoreTailArgs(t);
-        Line($"{{ var cr = W.CallRef({slot}); " + store
+        Line($"{{ var cr = W.CallRef({slot}); " + Into("cr") + store
             + "TailCall.Fn = cr.TailFn; TailCall.Instance = cr.Instance; TailCall.Thunk = (nint)(delegate*<" + ModuleEmitter.ReturnType(t.Results) + ">)&" + _mod.TailThunk(t) + "; }");
         TailReturn();
     }
@@ -3356,7 +3360,7 @@ internal sealed class FunctionEmitter
         string fp = ModuleEmitter.FunctionPointerType(t, "object");
         string typeId = _mod.TypeIdFieldOf(typeIndex);
         string call = $"(({fp})ce.Fn)(ce.Instance{args})";
-        string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {typeId}); ";
+        string prefix = $"ref TableEntry ce = ref m.Tab{table}.Callee({TabIdx(table)}{AsValue(idx)}, {typeId}); {Into("ce")}";
         if (t.Results.Length == 0)
         {
             Line("{ " + prefix + call + "; }");

@@ -3,6 +3,13 @@ using System.Runtime.InteropServices;
 
 namespace Wasm2Cs.Runtime;
 
+/// <summary>An instance that holds the stack limit its <c>--stack-checks</c> compare with (<see cref="StackGuard"/>).</summary>
+public interface IStackLimited
+{
+    /// <summary>Has the next check take the limit of the thread it runs on.</summary>
+    void ForgetStackLimit();
+}
+
 /// <summary>
 /// The host stack's limit, for code translated with <c>--stack-checks</c>: a function a recursion
 /// can pass through compares the stack pointer with the limit its instance holds, and comes here
@@ -12,8 +19,11 @@ namespace Wasm2Cs.Runtime;
 /// WebAssembly has no stack overflow of its own: a call that is too deep is a trap. The
 /// translated code runs on the thread's stack, where an overflow ends a .NET process, so the
 /// trap has to be raised while stack is left for it: at <see cref="Margin"/> from the end.
-/// The limit an instance holds is that of one thread; a check on another thread finds the
-/// pointer outside it (two stacks share no address) and sets it again here.
+/// The limit an instance holds is that of one thread; a check on another thread that lives at the
+/// same time finds the pointer outside it (two stacks share no address) and sets it again here.
+/// The stack of a thread that has ended may be part of a later thread's, whose end the old limit
+/// says nothing about, so an instance forgets its limit whenever it is entered: by its exports,
+/// and by <see cref="Into"/> where another instance calls it through a table or a reference.
 /// </remarks>
 public static unsafe class StackGuard
 {
@@ -29,6 +39,19 @@ public static unsafe class StackGuard
     /// 256 KiB and at most 16 MiB, and never more than half of the stack.
     /// </summary>
     public static nuint Margin(nuint size) => Math.Min(Math.Clamp(size / 8, 256 << 10, 16 << 20), size / 2);
+
+    /// <summary>
+    /// Before a call through a table or a reference to a function of the instance
+    /// <paramref name="callee"/>: another instance than the caller's forgets the limit it holds.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Into(object? callee, object caller)
+    {
+        if (callee != caller) Other(callee);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Other(object? callee) => (callee as IStackLimited)?.ForgetStackLimit();
 
     /// <summary>
     /// Called by a stack check whose stack pointer <paramref name="sp"/> is outside
