@@ -324,13 +324,15 @@ public partial class WasiPreview1
 
     private sealed class Child(int pid, int pgid, Process? process, WasiPreview1? fork = null)
     {
+        /// <summary>Of a command that runs in this process (<see cref="WasiConfig.InProcessCommand"/>): cancelled when a signal ends it.</summary>
+        public CancellationTokenSource? Killed;
         public readonly int Pid = pid;
         public int Pgid = pgid;
-        /// <summary>The host process of a command; null for a fork.</summary>
+        /// <summary>The host process of a command; null for a fork and for a command that runs in this process.</summary>
         public readonly Process? Process = process;
         /// <summary>The process of a fork (<c>proc_fork</c>); null for a command.</summary>
         public readonly WasiPreview1? Fork = fork;
-        /// <summary>A fork's wait status, once it has ended.</summary>
+        /// <summary>The wait status of a fork or of a command that runs in this process, once it has ended.</summary>
         public int ForkStatus;
         /// <summary>Completes once the command has ended and its output has been copied.</summary>
         public Task Done = Task.CompletedTask;
@@ -406,7 +408,12 @@ public partial class WasiPreview1
             if (streams[i] == null && stdio[i] >= 0) return Neg(WasiErrno.Badf);
         }
 
-        var cmd = new WasiCommand(path, args, env, HostDirectoryOf(cwd));
+        var cmd = new WasiCommand(path, args, env, HostDirectoryOf(cwd)) { GuestWorkingDirectory = cwd };
+        if (Config.InProcessCommand?.Invoke(cmd) is { } run)
+        {
+            child = StartInProcess(run, streams);
+            return child == null ? Neg(WasiErrno.Again) : Success;
+        }
         if (Config.AllowCommand?.Invoke(cmd) != true) return Neg(WasiErrno.Acces);
 
         var psi = new ProcessStartInfo(path)
@@ -454,6 +461,99 @@ public partial class WasiPreview1
             catch (Exception e) { Report("proc_spawn", e); }
         }, TaskScheduler.Default);
         return Success;
+    }
+
+    /// <summary>
+    /// Starts a command that runs in this process, on a thread of its own: its standard streams
+    /// read and write the guest's descriptors, and its result is its exit code. A signal that ends
+    /// a process cancels its token; it has ended by the signal when it then throws
+    /// <see cref="OperationCanceledException"/>. Another exception ends it as SIGABRT does.
+    /// </summary>
+    private Child? StartInProcess(WasiInProcessCommand run, Descriptor?[] streams)
+    {
+        Child c;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_children)
+        {
+            c = new Child(_nextPid++, Pgid, null) { Killed = new CancellationTokenSource(), Done = done.Task };
+            _children[c.Pid] = c;
+        }
+        foreach (var d in streams)
+            if (d != null) Hold(d);
+        var thread = new Thread(() =>
+        {
+            int status;
+            try
+            {
+                using var stdin = new DescriptorStream(streams[0], read: true);
+                using var stdout = new DescriptorStream(streams[1], read: false);
+                using var stderr = new DescriptorStream(streams[2], read: false);
+                status = (run(stdin, stdout, stderr, c.Killed!.Token) & 0xFF) << 8;
+            }
+            catch (OperationCanceledException) when (c.Killed!.IsCancellationRequested)
+            {
+                status = (c.Signal != 0 ? c.Signal : SigKill) & 0x7F;
+            }
+            catch (Exception e)
+            {
+                Report("proc_spawn", e);
+                status = 6; // SIGABRT
+            }
+            foreach (var d in streams)
+                if (d != null) Unhold(d);
+            c.ForkStatus = status;
+            done.SetResult();
+            try
+            {
+                PostSignal(SigChld, synchronous: false);
+            }
+            catch (Exception e) { Report("proc_spawn", e); }
+        }, _threadStackSize > 0 ? _threadStackSize : 8 << 20)
+        { IsBackground = true, Name = "wasi command " + c.Pid };
+        try
+        {
+            thread.Start();
+        }
+        catch (OutOfMemoryException)
+        {
+            lock (_children) _children.Remove(c.Pid);
+            foreach (var d in streams)
+                if (d != null) Unhold(d);
+            return null;
+        }
+        return c;
+    }
+
+    /// <summary>A descriptor of the guest as a standard stream of a command that runs in this process.</summary>
+    private sealed class DescriptorStream(Descriptor? d, bool read) : Stream
+    {
+        public override bool CanRead => read;
+        public override bool CanWrite => !read;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (!read) throw new NotSupportedException();
+            if (d == null || d is DirectoryDescriptor || count == 0) return 0;
+            if (offset == 0 && count == buffer.Length) return Math.Max(0, ReadDescriptor(d, buffer));
+            var tmp = new byte[count];
+            int n = Math.Max(0, ReadDescriptor(d, tmp));
+            tmp.AsSpan(0, n).CopyTo(buffer.AsSpan(offset));
+            return n;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (read) throw new NotSupportedException();
+            if (d != null && !buffer.IsEmpty) WriteDescriptor(d, buffer);
+        }
     }
 
     /// <summary>Copies a descriptor of the guest into a command's stdin, until either ends.</summary>
@@ -653,6 +753,14 @@ public partial class WasiPreview1
             c.Fork.PostSignal(sig, synchronous: false);
             return Success;
         }
+        if (c.Killed != null)
+        {
+            // A command in this process has no handlers: a signal that ends a process cancels it.
+            if (((s_defaultIgnored | SigBit(SigStop)) & SigBit(sig)) != 0) return Success;
+            c.Signal = sig;
+            c.Killed.Cancel();
+            return Success;
+        }
         try
         {
             if (c.Process!.HasExited) return Success;
@@ -719,6 +827,7 @@ public partial class WasiPreview1
             try
             {
                 if (c.Fork != null) c.Fork.End(new WasiSignalException(SigKill));
+                else if (c.Killed != null) c.Killed.Cancel();
                 else if (!c.Process!.HasExited) c.Process.Kill(entireProcessTree: true);
             }
             catch (Exception e) { Report("proc_kill", e); }

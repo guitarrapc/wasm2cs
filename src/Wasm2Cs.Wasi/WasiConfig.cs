@@ -62,6 +62,17 @@ public sealed class WasiConfig
     public Func<WasiCommand, bool>? AllowCommand { get; init; }
 
     /// <summary>
+    /// Commands the guest starts (<c>posix_spawn</c>, <c>exec</c>) that run in this process
+    /// instead of as a program of the host: for a command it returns a
+    /// <see cref="WasiInProcessCommand"/> for, that runs on a thread of its own and the guest waits
+    /// for it and signals it as any command; <see cref="AllowCommand"/> is not asked. For a command
+    /// it returns null for, and when it is null (the default), <see cref="AllowCommand"/> decides.
+    /// The path is as the guest named it, and <see cref="WasiCommand.GuestWorkingDirectory"/> the
+    /// guest's directory: nothing of the host is started or named.
+    /// </summary>
+    public Func<WasiCommand, WasiInProcessCommand?>? InProcessCommand { get; init; }
+
+    /// <summary>
     /// Whether the guest may fork (<c>proc_fork</c>): the child is a copy of the instance
     /// (copy-on-write memory on Linux, globals) that runs the module's export
     /// <c>__wasip1_posix_extension_fork_child</c> on a thread of its own. False, the default,

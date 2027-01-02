@@ -82,7 +82,21 @@ public sealed record WasiPreopen(string GuestPath, IWasiFileSystem FileSystem)
 /// <param name="Args">The arguments, the program name first.</param>
 /// <param name="Environment">The environment, as <c>NAME=value</c> strings.</param>
 /// <param name="WorkingDirectory">The host directory it starts in: the host path of the guest's working directory, where that is a host directory; null for the host process's own.</param>
-public sealed record WasiCommand(string Path, IReadOnlyList<string> Args, IReadOnlyList<string> Environment, string? WorkingDirectory);
+public sealed record WasiCommand(string Path, IReadOnlyList<string> Args, IReadOnlyList<string> Environment, string? WorkingDirectory)
+{
+    /// <summary>The guest's path of the directory it starts in.</summary>
+    public string GuestWorkingDirectory { get; init; } = "/";
+}
+
+/// <summary>
+/// A command that runs in the host's process in place of a host program
+/// (<see cref="WasiConfig.InProcessCommand"/>), on a thread of its own: another guest, or code of the
+/// embedder. The streams are the descriptors the starting guest gave it as its standard streams;
+/// the result is its exit code. <paramref name="killed"/> is cancelled when the guest sends it a
+/// signal that ends a process, or ends itself: throw <see cref="OperationCanceledException"/> for
+/// it to have ended by that signal.
+/// </summary>
+public delegate int WasiInProcessCommand(Stream stdin, Stream stdout, Stream stderr, CancellationToken killed);
 
 /// <summary>The ids of the process the guest runs as.</summary>
 public sealed record WasiIdentity(int Pid = 1, int ParentPid = 0, uint Uid = 0, uint Gid = 0)
