@@ -1174,6 +1174,11 @@ internal sealed class FunctionEmitter
             EnterUnreachable();
             return;
         }
+        if (n > MaxSwitchCases)
+        {
+            BranchTableInChunks(index, depths, def, defTarget);
+            return;
+        }
         Line("switch (" + AsValue(index) + ")");
         Line("{");
         foreach (var d in order)
@@ -1190,6 +1195,68 @@ internal sealed class FunctionEmitter
         foreach (var l in BranchCode(defTarget).Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
         Line("}");
         Line("}");
+        EnterUnreachable();
+    }
+
+    /// <summary>The most cases of a <c>br_table</c> that become one C# switch statement.</summary>
+    internal const int MaxSwitchCases = 1024;
+
+    /// <summary>The cases of each inner switch of a larger <c>br_table</c>, a power of two.</summary>
+    private const int SwitchChunkBits = 8;
+
+    private int _chunkedSwitches;
+
+    /// <summary>
+    /// A <c>br_table</c> of more than <see cref="MaxSwitchCases"/> cases, as a switch on the high
+    /// bits of the index whose sections each hold a switch of at most 256 cases: the C# compiler
+    /// builds a decision graph for a switch statement in time and memory that grow with the square
+    /// of its cases (gigabytes for the ten thousand resume points of a Go function). A case that is
+    /// in no inner switch, or the default's, leaves both and takes the default branch after them.
+    /// </summary>
+    private void BranchTableInChunks(Val index, uint[] depths, uint def, Ctrl defTarget)
+    {
+        string ix = "__bt" + (_chunkedSwitches++).ToString(CultureInfo.InvariantCulture);
+        Line("{");
+        Line("int " + ix + " = " + AsValue(index) + ";");
+        Line("switch ((uint)" + ix + " >> " + SwitchChunkBits.ToString(CultureInfo.InvariantCulture) + ")");
+        Line("{");
+        int size = 1 << SwitchChunkBits;
+        for (int lo = 0; lo < depths.Length; lo += size)
+        {
+            int hi = Math.Min(depths.Length, lo + size);
+            var groups = new Dictionary<uint, List<int>>();
+            var order = new List<uint>();
+            for (int i = lo; i < hi; i++)
+            {
+                if (depths[i] == def) continue;
+                if (!groups.TryGetValue(depths[i], out var list))
+                {
+                    groups[depths[i]] = list = [];
+                    order.Add(depths[i]);
+                }
+                list.Add(i);
+            }
+            if (order.Count == 0) continue;
+            Line("case " + (lo >> SwitchChunkBits).ToString(CultureInfo.InvariantCulture) + "u:");
+            Line("{");
+            Line("switch (" + ix + ")");
+            Line("{");
+            foreach (var d in order)
+            {
+                var sbCase = new StringBuilder();
+                foreach (int i in groups[d]) sbCase.Append("case ").Append(i.ToString(CultureInfo.InvariantCulture)).Append(": ");
+                Line(sbCase.ToString().TrimEnd());
+                Line("{");
+                foreach (var l in BranchCode(Target(d)).Split('\n', StringSplitOptions.RemoveEmptyEntries)) Line("    " + l.TrimStart());
+                Line("}");
+            }
+            Line("}");
+            Line("break;");
+            Line("}");
+        }
+        Line("}");
+        Line("}");
+        _sb.Append(BranchCode(defTarget));
         EnterUnreachable();
     }
 

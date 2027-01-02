@@ -96,6 +96,7 @@ gives it:
 | `AllowListen` | `bind`, and `listen` of a socket that was not bound | a delegate of the embedder |
 | `AllowResolve` | `getaddrinfo` of a host name | a delegate of the embedder |
 | `AllowCommand` | `posix_spawn` and `exec` of a host command | a delegate of the embedder |
+| `InProcessCommand` | commands that run in this process instead of as a host program | a delegate of the embedder |
 | `AllowFork` | `fork` (`proc_fork`): a copy of the instance | `true` |
 | `Identity` | `getpid`, `getuid`, `getgroups`, ... | supplied by the embedder |
 | `ProcessChanges` | `setuid` family, `setgroups`, `setpriority` | `WasiProcessChanges.GuestOnly`, or the embedder's |
@@ -206,6 +207,19 @@ never ends early. Pass a fake `TimeProvider` for repeatable runs.
 
 - `posix_spawn` and `exec` start a host command when `AllowCommand`
   allows it; `waitpid` and `kill` work on it.
+- `InProcessCommand` is asked first, with the same `WasiCommand`
+  (`GuestWorkingDirectory` is the guest's path of the directory it
+  starts in). For a command it returns a `WasiInProcessCommand` for,
+  nothing of the host is started: the delegate runs on a thread of its
+  own, its three streams read and write the descriptors the guest gave
+  the command (pipes, files, sockets), and its result is the exit
+  code. An embedder runs another translated module there (a compiler
+  the guest's build tool starts), or code of its own. The guest waits
+  for it and signals it as any command: a signal that ends a process
+  cancels the delegate's token, and the command has ended by that
+  signal when it then throws `OperationCanceledException`; any other
+  exception ends it as `SIGABRT` does. `AllowCommand` is not asked
+  about it. A null result leaves the command to `AllowCommand`.
 - `fork` (`proc_fork`) works when `AllowFork` is set (`ENOSYS`
   otherwise) and the module exports
   `__wasip1_posix_extension_fork_child` (`() -> i32`). The child is a

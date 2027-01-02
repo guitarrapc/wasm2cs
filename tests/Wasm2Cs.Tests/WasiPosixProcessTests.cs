@@ -92,6 +92,87 @@ public sealed unsafe class WasiPosixProcessTests : IDisposable
     }
 
     /// <summary>
+    /// A command the embedder runs in this process (InProcessCommand): its streams are the guest's
+    /// descriptors, its result the exit code, and AllowCommand is not asked about it.
+    /// </summary>
+    [Fact]
+    public void InProcessCommandRunsWithTheGuestsDescriptors()
+    {
+        var stderr = new MemoryStream();
+        WasiCommand? asked = null;
+        bool allowAsked = false;
+        using var w = new WasiPreview1(new WasiConfig
+        {
+            Stderr = stderr,
+            AllowCommand = _ => allowAsked = true,
+            InProcessCommand = c =>
+            {
+                asked = c;
+                return (stdin, stdout, stderr, _) =>
+                {
+                    var input = new StreamReader(stdin).ReadToEnd();
+                    stdout.Write(Encoding.UTF8.GetBytes("got " + input));
+                    stderr.Write("err\n"u8);
+                    return 3;
+                };
+            },
+        });
+        Assert.Equal(0, w.pipe(_mem, 300));
+        int outR = (int)U32(300), outW = (int)U32(304);
+        Assert.Equal(0, w.pipe(_mem, 300));
+        int inR = (int)U32(300), inW = (int)U32(304);
+        int r = w.proc_spawn(_mem, CStr("/tools/echo"), Argv("echo", "a"), Argv("K=v"), inR, outW, -1, CStr("/work"), 100);
+        Assert.Equal(0, r);
+        int pid = (int)U32(100);
+        Assert.True(pid >= 4194304, $"pid {pid}");
+        Assert.Equal("/tools/echo", asked!.Path);
+        Assert.Equal(["echo", "a"], asked.Args);
+        Assert.Equal(["K=v"], asked.Environment);
+        Assert.Equal("/work", asked.GuestWorkingDirectory);
+        Assert.False(allowAsked);
+
+        "hello"u8.CopyTo(Mem(1024, 5));
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(200, 4), 1024);
+        BinaryPrimitives.WriteUInt32LittleEndian(Mem(204, 4), 5);
+        Assert.Equal(0, w.fd_write(_mem, inW, 200, 1, 208));
+        Assert.Equal(0, w.fd_close(_mem, inW));
+        Assert.Equal(0, w.fd_close(_mem, inR));
+        Assert.Equal(0, w.fd_close(_mem, outW)); // the command's hold keeps the pipe open
+        Assert.Equal(0, w.proc_wait(_mem, pid, 0, 308));
+        Assert.Equal(3u << 8, U32(308));
+        Assert.Equal("got hello", ReadAll(w, outR));
+        Assert.Equal("err\n", Encoding.UTF8.GetString(stderr.ToArray()));
+        Assert.Equal(Neg(WasiErrno.Child), w.proc_wait(_mem, pid, 0, 308));
+    }
+
+    /// <summary>A signal that ends a process cancels an in-process command, which has then ended by it; a null falls to AllowCommand.</summary>
+    [Fact]
+    public void InProcessCommandIsSignalledAndNullFallsToAllowCommand()
+    {
+        using var started = new ManualResetEventSlim(false);
+        using var w = new WasiPreview1(new WasiConfig
+        {
+            InProcessCommand = c => c.Path != "/tools/wait" ? null : (_, _, _, killed) =>
+            {
+                started.Set();
+                killed.WaitHandle.WaitOne();
+                killed.ThrowIfCancellationRequested();
+                return 0;
+            },
+        });
+        Assert.Equal(Neg(WasiErrno.Acces), Spawn(w, ["/bin/sh", "-c", "true"]));
+        int pid = Spawn(w, ["/tools/wait"]);
+        Assert.True(pid >= 4194304, $"pid {pid}");
+        Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+        Assert.Equal(Neg(WasiErrno.Again), w.proc_wait(_mem, pid, 1 /* WNOHANG */, 308));
+        Assert.Equal(0, w.proc_kill(_mem, pid, 17)); // SIGCHLD: ignored by default
+        Assert.Equal(Neg(WasiErrno.Again), w.proc_wait(_mem, pid, 1, 308));
+        Assert.Equal(0, w.proc_kill(_mem, pid, 15));
+        Assert.Equal(0, w.proc_wait(_mem, pid, 0, 308));
+        Assert.Equal(15u, U32(308));
+    }
+
+    /// <summary>
     /// O_NONBLOCK on the read end of a pipe: a read that would wait fails with EAGAIN, what the
     /// guest has just written is there at once, and so is the end of the pipe once the write end
     /// is closed (CPython's test_os and test_io read a pipe so).
