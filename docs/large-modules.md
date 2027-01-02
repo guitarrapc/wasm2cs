@@ -15,6 +15,7 @@ output so that the module builds, and so that it runs at full speed.
 | A table of thousands of functions makes a huge constructor | [stores element segments as constant data](#element-segments) |
 | Tens of thousands of data segments (Go) make a huge constructor | [writes runs of them from a table](#data-segments) |
 | Roslyn compiles the methods of one class one after another | [puts the functions into nested classes](#nested-classes) |
+| A `br_table` of thousands of cases makes a switch statement that Roslyn takes gigabytes for | [writes it as nested switches](#large-branch-tables) |
 | Roslyn's analyzers and the SDK's source generators double csc's time and memory on generated code | [`Wasm2Cs.Generated.targets` turns them off](#compiling) |
 
 ## Split files
@@ -120,6 +121,42 @@ alone keeps the source generators). Set `Wasm2CsKeepAnalyzers` to
 - The assembly is the same. A NativeAOT publish still reports trim and
   AOT warnings.
 - Keep hand-written code in another project if it should be analyzed.
+
+## Large branch tables
+
+Roslyn builds a decision graph for a switch statement in time and
+memory that grow with the square of its cases. A `br_table` of more
+than 1,024 cases becomes a switch on the high bits of the index whose
+sections each hold a switch of at most 256 cases:
+
+```csharp
+int __bt0 = l0;
+switch ((uint)__bt0 >> 8)
+{
+case 0u:
+{
+switch (__bt0)
+{
+case 0: case 1: case 2: case 3:
+{
+    goto L7883;
+}
+...
+}
+break;
+}
+...
+}
+goto L2; // the default
+```
+
+- A case that is in no inner switch leaves both and takes the default.
+- Go's compiler (`cmd/compile` built with `GOOS=wasip1`) has a function
+  with 12,132 resume points, one case each: as one switch statement csc
+  ended with `OutOfMemoryException` above 13 GB; as nested switches the
+  module's 360 MB of C# compile in under 3 minutes on 4 cores.
+- Such a function gets no second method for its resume entries
+  ([`--no-resume-split`](cli.md#code-generation) names them).
 
 ## Dead-code elimination
 
